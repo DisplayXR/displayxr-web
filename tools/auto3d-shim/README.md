@@ -333,7 +333,7 @@ only once decoded (`decoding = 'sync'`): inserted earlier, its box paints its ba
 | render-on-demand (draws only on input) | **3D**, idle frames replayed |
 | reversed-depth renderer (`reversedDepthBuffer: true`) | **3D** (eye projection converted to reversed-Z) |
 | extra screen passes after the scene (HUD, overlay) | **3D** scene, flat overlay |
-| a second full-view perspective pass over the scene with a camera of its own, `autoClear` off and `scene.background` null for it, both restored after (lepoly.com's gizmo pass) | **3D** since v0.8.3: both passes per eye; the scene camera (the pass that drew the most) stays the page camera, and idle replays draw each pass with the `autoClear` flags, background and camera layer mask it ran with. Harness case `a-gizmo`. Before: replays ran the overlay with the restored `autoClear`, which cleared each eye (only the background showed), and its camera became the page camera (rig FOV, a convergence estimator that saw nothing) |
+| a second full-view perspective pass over the scene with a camera of its own, `autoClear` off and `scene.background` null for it, both restored after (a gizmo pass) | **3D** since v0.8.3 on an announced renderer (an unannounced `WebGPURenderer` stays 2D, see *Known open* under v0.8.3): both passes per eye; the scene camera (the pass that drew the most) stays the page camera, and idle replays draw each pass with the `autoClear` flags, background and camera layer mask it ran with. Harness case `a-gizmo`. Before: replays ran the overlay with the restored `autoClear`, which cleared each eye (only the background showed), and its camera became the page camera (rig FOV, a convergence estimator that saw nothing) |
 | several viewports in one canvas | flat per viewport |
 | post-processing chain: the scene into a render target, full-screen passes, a final pass to the screen (EffectComposer, pmndrs postprocessing, a page's own) | **3D** through per-eye render-target twins (below). Harness case `e-postfx`; **not yet seen on the panel** |
 | a camera the page frames with `setViewOffset` and keeps (a lens shift, a crop zoom: `visual-learning.app/sandworm`, `/strandbeest`, `/robotic-bee`), through a chain or straight to the screen | **3D** since v0.6.3: the view window is carried into each eye's projection (see [view windows](#view-windows-setviewoffset-v063)). Harness cases `e-postfx-view0`, `e-postfx-shift`, `e-postfx-crop`, `e-direct-shift`. Before: a chain stayed 2D (`not converting … the screen camera is not a PerspectiveCamera`), and a direct draw converted but never drew a stereo frame |
@@ -1190,6 +1190,22 @@ second one blanked the left eye (atlas capture, 2026-11-28). Until that is under
 replayed with the state it ran with; the scene camera is the stereo draw that drew the most, not the
 last; and the scale waits for a page that is still loading (`scaleLoadMaxMs`, a camera whose `far` is
 not finite yet bounds nothing). Cases `three-webgpu-norev`, `a-gizmo`.
+
+**Known open (v0.8.3): the unannounced-`WebGPURenderer` asset hub is not converted.** What was
+established on the panel (2026-11-28), for whoever picks it up:
+
+- The page draws two full-view, clearing screen passes per frame with the same scene and camera
+  (fov 20), the camera's layer mask set to 21 and then to 10; a Color background; `info.autoReset` on.
+- Pass 1 alone gives a correct stereo pair. Pass 2 alone gives the background only (it draws one
+  triangle). With both, per eye, the LEFT eye is blank and the right eye is complete.
+- The right eye survives only because `eyeFrame` reuses `info.render.frame` for eye 1; without that
+  reuse both eyes are blank. So three treats the second pass differently by frame number, and the
+  page's own 2D frame is not blanked by it. Why is not understood.
+- Ruled out: the per-pass viewport (both are full view), the order of the passes in the replay (it
+  stays 21 then 10), eye 1 skipping its clear (both eyes then come out empty).
+- To reproduce: `cfg: { gpuUnannounced: true }` (dev build: the same key in the stored tuning), then an
+  atlas capture with a viewer seated or simulated. Enable `gpuUnannounced` by default only once the
+  pair is complete in both eyes.
 
 ### v0.8.2: three.js WebGPU post-processing per eye
 
