@@ -1245,6 +1245,7 @@ function dxrCore(cfg, cap, S) {
     V.tgt = [F.tx, F.ty, F.tz];
     V.moved = now() - V.tgtAt < T.settleMs;
     try { set = st.ad.coreSet(st, s, { d }); } catch (e) { set = null; }
+    if (set && set.none) return finish(false, false, set.none); // the adapter knows it cannot read this scene's surface
     if (set !== V.set) { V.set = set; V.since = t; }
     const quiet = !(guard.loading && guard.loading(t));
     if (!late && (!set || t - V.since < T.settleMs || !quiet || V.moved)) return null;

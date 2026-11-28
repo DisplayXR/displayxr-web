@@ -27,7 +27,7 @@ const pollRig = (ms, until) => new Function(`return (async () => {
     pz: rig && rig.position && rig.position.z * (R && R.rigNow && R.rigNow.k || 1), diopters: rig && rig.convergenceDiopters, scale: R && R.rigScale, waited: Math.round(performance.now() - t0) };
 })();`);
 
-function rigCase(id, name, url, want, why, extra) {
+export function rigCase(id, name, url, want, why, extra) {
   const x = extra || {};
   const until = x.until || `R.rigScale && R.verdict && S.rigMode === ${JSON.stringify(want)}`;
   return {

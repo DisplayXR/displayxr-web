@@ -56,7 +56,7 @@ async function glFrame() {
   }
   return null;
 }
-const stateOf = (f) => f.evaluate(() => { const r = window.__dxrAuto3D.state().renderers.find((x) => x.engine === 'WebGL'); return r && { active: r.active, why: r.why, flat: r.flatReason, real: r.real, eye: r.eye, page: r.page, conv: r.convergence, src: r.convergenceSource, via: r.convergenceVia, rig: r.rigNow, verdict: r.verdict, stats: r.stats, gl: r.gl, rampK: r.rampK }; });
+const stateOf = (f) => f.evaluate(() => { const r = window.__dxrAuto3D.state().renderers.find((x) => x.engine === 'WebGL'); return r && { active: r.active, why: r.why, flat: r.flatReason, real: r.real, eye: r.eye, page: r.page, conv: r.convergence, src: r.convergenceSource, via: r.convergenceVia, rig: r.rigNow, verdict: r.verdict, glass: r.glass, rigScale: r.rigScale, rigMode: window.__dxrAuto3D.state().rigMode, stats: r.stats, gl: r.gl, rampK: r.rampK }; });
 let f = null, st = null;
 const tEnd = Date.now() + secs * 1000;
 while (Date.now() < tEnd) {
@@ -116,6 +116,6 @@ report.log = log;
 report.canvasBox = box;
 writeFileSync(join(out, `${tag}-report.json`), JSON.stringify(report, null, 1));
 await page.screenshot({ path: join(out, `${tag}-screen.png`) });
-console.log(JSON.stringify({ live: report.live, why: st && (st.why || st.flat), state: st && { real: st.real, eye: st.eye, page: st.page, conv: st.conv, src: st.src, via: st.via, verdict: st.verdict, gl: st.gl }, shots: Object.keys(report.shots), fps: report.fps }, null, 1));
+console.log(JSON.stringify({ live: report.live, why: st && (st.why || st.flat), state: st && { real: st.real, eye: st.eye, page: st.page, conv: st.conv, src: st.src, via: st.via, verdict: st.verdict, rigMode: st.rigMode, glass: st.glass, rigScale: st.rigScale, gl: st.gl }, shots: Object.keys(report.shots), fps: report.fps }, null, 1));
 console.log(log.join('\n'));
 await browser.close();

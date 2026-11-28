@@ -1,4 +1,4 @@
-// DisplayXR auto-3D — the GL-LEVEL adapter (v0.9.0). PROTOTYPE, not a product.
+// DisplayXR auto-3D — the GL-LEVEL adapter (v0.9.0; the surface v0.9.1). PROTOTYPE, not a product.
 //
 // `function dxrGl(core)`, a part of the core bundle (build.mjs). The fallback for a WebGL2 canvas whose
 // engine no other adapter recognises (Sketchfab's own engine, a hand-written renderer): it converts by
@@ -38,9 +38,8 @@
 // They are plain functions on one object so another engine's file can replace one without forking this.
 //
 // THE CORE'S MACHINERY, unchanged: one session per document, the go-live cover and the layer after the
-// commit, the 2:1 store, wovenState, the rig (camera rig: the display rig's strict object test needs a
-// surface, which the WebGL stream does not give, so objectVerdict says 'this engine gives no surface to
-// read' and the rig stays the camera's), the convergence tiers (the orbit pivot as the page's target,
+// commit, the 2:1 store, wovenState, the rig (decided by the strict object test, on the surface read back
+// through the page's own vertex shader: see 'the surface' below, v0.9.1), the convergence tiers (the orbit pivot as the page's target,
 // else the estimator over the draws' origins), the depth fade, the out-cover, the guard.
 //
 // REDRAW EVERY FRAME: the default framebuffer is copied (blit) at the end of every page frame; a session
@@ -155,6 +154,7 @@ function dxrGl(core) {
     st.camBuf = [];
     st.g = newGlState(gl);
     st.depth = 0;
+    st.sf = newSurf(gl);
     states.set(gl, st);
     hook(st);
     info(`WebGL canvas ${core.desc(canvas)} handed to the GL-level adapter (no engine adapter claimed it): watching its draws`);
@@ -171,6 +171,7 @@ function dxrGl(core) {
     if (st.dead) return;
     if (st.active || st.pending || st.armed) core.stand(st, why);
     unhook(st);
+    freeSurf(st);
     st.dead = true; st.flatReason = why;
     try { st.rec.unwrap(); } catch (e) { /* ignore */ }
     states.delete(st.gl);
@@ -509,11 +510,11 @@ function dxrGl(core) {
     clearBufferuiv(st, o, gl, a) { return onClear(st, o, gl, a); },
     clearBufferfi(st, o, gl, a) { return onClear(st, o, gl, a); },
     blitFramebuffer(st, o, gl, a) { return onBlit(st, o, gl, a); },
-    drawArrays(st, o, gl, a) { return onDraw(st, o, gl, a); },
-    drawElements(st, o, gl, a) { return onDraw(st, o, gl, a); },
-    drawArraysInstanced(st, o, gl, a) { return onDraw(st, o, gl, a); },
-    drawElementsInstanced(st, o, gl, a) { return onDraw(st, o, gl, a); },
-    drawRangeElements(st, o, gl, a) { return onDraw(st, o, gl, a); },
+    drawArrays(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'A'); return r; },
+    drawElements(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'E'); return r; },
+    drawArraysInstanced(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'I'); return r; },
+    drawElementsInstanced(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'I'); return r; },
+    drawRangeElements(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'R'); return r; },
   };
   // The page re-attached something to the bound framebuffer: its facts are read again; a twin is rebuilt.
   function refb(st, o, gl, a) {
@@ -551,6 +552,7 @@ function dxrGl(core) {
     if (g.trace) { st.lastTrace = g.trace; g.trace = null; }
     if (g.traceNext) { g.traceNext = false; g.trace = []; }
     orbitTick(st);
+    surfFrame(st);
     if (!st.active) {
       if (!st.pending && !st.armed) st.L = { w: realW(st.canvas), h: realH(st.canvas), pr: 1 };
       core.considerActivation(st);
@@ -574,6 +576,7 @@ function dxrGl(core) {
   function onDraw(st, o, gl, a) {
     const g = st.g, f = g.frame;
     f.draws++;
+    g.sdraw = null;
     const tgt = g.dfb, prog = g.prog;
     if (!prog) return apply(o, gl, a);
     const pi = progInfo(st, prog);
@@ -592,6 +595,7 @@ function dxrGl(core) {
     let aspect = st.L.w / (st.L.h || 1);
     if (tgt) { const i2 = fi || fboInfo(st, tgt); if (i2.w > 0 && i2.h > 0) aspect = i2.w / i2.h; } else if (g.vp[2] > 0 && g.vp[3] > 0) aspect = g.vp[2] / g.vp[3];
     const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect) : (st.camBuf.length = 0, st.camBuf);
+    if (cam.length && st.sf && st.sf.on) g.sdraw = pi; // a camera draw: its vertices may be read back once (surfAfter)
     if (DEV && pi.clip.size && f.draws < 4000) { // diagnostics (dev builds only) (state().renderers[].gl.last.clip): what projecting matrices the draws carry, per target size
       const key = (tgt ? `${(fi || fboInfo(st, tgt)).w}x${(fi || fboInfo(st, tgt)).h}` : 'screen') + (chain ? '*' : '');
       for (const e of pi.clip.values()) { const k = `${key} ${e.kind}${e.vs ? '' : '(fs)'} ${(e.kind === 'P' ? Math.abs(e.m[5] / (e.m[0] || 1)) : Math.hypot(e.m[1], e.m[5], e.m[9]) / (Math.hypot(e.m[0], e.m[4], e.m[8]) || 1)).toFixed(3)}`; f.clip[k] = (f.clip[k] || 0) + 1; }
@@ -924,6 +928,475 @@ function dxrGl(core) {
     for (const [loc, e] of pi.aff) { const k = pi.id + ':' + (st.rec.loc.get(loc) || '?'); if (!g.aff.has(k)) g.aff.set(k, Float32Array.from(e.m)); }
   }
 
+  // ------------------------------------------------------------ the surface: the drawn vertices, read back (v0.9.1)
+  // The strict object test and the core glass need the subject's SURFACE (core.objectVerdict, core.coreGlass,
+  // adapters' coreSet). A raw WebGL page has no scene graph, and its vertex data may be quantised and decoded
+  // in the shader (or by a matrix): the bytes the page uploads are not positions. So the positions are taken
+  // where the page itself makes them, from its own VERTEX SHADER, run once more per geometry through transform
+  // feedback. For each camera draw (one that carries the camera; not a skybox, not instanced; triangles):
+  //   - a COPY of the draw's program: the page's vertex shader with its main renamed and a new main that calls
+  //     it and writes gl_Position to one more output, a trivial fragment shader, the page's attribute
+  //     locations. Linked once per program (KHR_parallel_shader_compile when the context has it, else looked
+  //     at a frame later); never page-visible;
+  //   - right after the page's draw, in the page's own state (its vertex array, buffers, textures, uniform
+  //     blocks), the copy takes the program's uniform values (getUniform: the vertex shader's only) and draws
+  //     the draw's vertex range as POINTS, rasterizer discarded, into a buffer of ours (at most SURF.CAP_V
+  //     vertices); a fence after it;
+  //   - frames later, once the fence has passed (nothing waits on the GPU), the clip positions and the draw's
+  //     indices are read back (the indices through a vertex array of ours, so the page's bindings never move),
+  //     brought to the page camera's space with the inverse of the frame's projection, and spread BY AREA
+  //     over the draw's triangles (core.sampleSurface; SURF.PART_PTS points kept per draw).
+  // So the points are what the GPU rasterised for that draw: dequantisation, skinning and morphs included.
+  // Each draw is read once, keyed by its vertex array, index buffer, range, mode and its occurrence in the frame
+  // (a mesh redrawn with another model matrix is another instance; one instance redrawn by several passes reads
+  // back the same points and is merged in coreSet); at most SURF.BUDGET_MS of captures and SURF.READ_MS of
+  // read-backs per page frame, and only until the object test has decided (the set is then frozen and nothing
+  // more is read). The parts follow the camera through the
+  // motion of the page's rigid model-view matrices since their capture (motion(), as the orbit pivot reads
+  // it), so a turn needs no new read.
+  // Checked before it is trusted: every position finite, the frame's P to undo, at least half of the draw's
+  // triangles inside the captured range. A draw that fails, an instanced draw, or one past SURF.MAX_PARTS is
+  // UNREAD and counts as other geometry (the page is then object-like at most). No transform feedback, or no
+  // draw that could be read: the core is told why (set.none) and the rig stays the camera's.
+  const SURF = { CAP_V: 131072, MAX_IDX: 600000, PART_PTS: 2048, PART_TRIS: 24000, POINTS: 12000, BUDGET_MS: 4, READ_MS: 4, MAX_PARTS: 256, LINKS_PER_FRAME: 2, FLAT_TRIS: 16, APART: 0.02, KEEP: 30 };
+  const TFB = 0x8C8E, TFO = 0x8E22, RAST_DISCARD = 0x8C89, COPY_READ = 0x8F36, ELEMENT = 0x8893, VAO_BINDING = 0x85B5, ELEMENT_BINDING = 0x8895;
+  const TF_BINDING = 0x8E25, TF_ACTIVE = 0x8E24, TFB_BINDING = 0x8C8F, SYNC_STATUS = 0x9114, SIGNALED = 0x9119;
+  function newSurf(gl) {
+    const S = { on: !!(GL2 && GL2.transformFeedbackVaryings && GL2.fenceSync), why: null, copies: new WeakMap(), parts: new Map(), keys: new Set(), lastKeys: null, seen: new Map(), camf: 0, pollFrame: -1, occ: new Map(), capMs: 0, rms: 0, tries: 0, firstAt: -1, readMs: 0, skipBudget: 0,
+      overflow: 0, tf: null, vao: null, par: null, ms: 0, links: 0, set: null, setKey: '', frozen: null, D: new Map(), Dframe: -1, captured: 0, reads: 0 };
+    if (!S.on) S.why = 'this context cannot read its vertices back (no transform feedback)';
+    try { S.par = S.on && GL2.getExtension.call(gl, 'KHR_parallel_shader_compile') ? 0x91B1 /* COMPLETION_STATUS_KHR */ : null; } catch (e) { S.par = null; }
+    return S;
+  }
+  function freeSurf(st) {
+    const S = st.sf, gl = st.gl;
+    if (!S) return;
+    S.on = false;
+    for (const p of S.parts.values()) dropCapture(gl, p);
+    try { if (S.tf) GL2.deleteTransformFeedback.call(gl, S.tf); if (S.vao) GL2.deleteVertexArray.call(gl, S.vao); } catch (e) { /* lost */ }
+    S.tf = S.vao = null;
+  }
+  function dropCapture(gl, p) {
+    try { if (p.buf) GL2.deleteBuffer.call(gl, p.buf); if (p.fence) GL2.deleteSync.call(gl, p.fence); } catch (e) { /* lost */ }
+    p.buf = p.fence = null;
+  }
+  // After a camera draw (onDraw set g.sdraw): note it for this frame, and read it back if it is new.
+  function surfAfter(st, gl, a, kind) {
+    const S = st.sf, g = st.g, pi = g.sdraw;
+    g.sdraw = null;
+    if (!S || !S.on || !pi || pi.infinite) return; // a skybox (gl_Position.xyww) is stage by construction
+    const mode = a[0];
+    if (!(mode >= 4 && mode <= 6)) return; // points and lines carry no surface
+    let key, vao, ebo = null, geo;
+    try {
+      vao = gl.getParameter(VAO_BINDING);
+      if (kind === 'E' || kind === 'R') ebo = gl.getParameter(ELEMENT_BINDING);
+      // the vertex array names the geometry; on the default one, attribute 0's buffer and offset do
+      if (vao) geo = 'v' + idOf(vao);
+      else { const b0 = gl.getVertexAttrib(0, 0x889F); geo = 'b' + (b0 ? idOf(b0) : 0) + '+' + gl.getVertexAttribOffset(0, 0x8645); }
+    } catch (e) { return; }
+    if (kind === 'A') key = `A${geo}:${mode}:${a[1]}:${a[2]}`;
+    else if (kind === 'E') key = `E${geo}:${ebo ? idOf(ebo) : 0}:${mode}:${a[1]}:${a[2]}:${a[3]}`;
+    else if (kind === 'R') key = `E${geo}:${ebo ? idOf(ebo) : 0}:${mode}:${a[3]}:${a[4]}:${a[5]}`;
+    else key = `I${geo}:${mode}`;
+    // the same geometry drawn again in a frame is another instance of it (a mesh reused with another model
+    // matrix); a pass that redraws the same instance (a depth pre-pass) is merged after the read (coreSet)
+    const nth = S.occ.get(key) || 0;
+    S.occ.set(key, nth + 1);
+    key += '#' + nth;
+    S.keys.add(key);
+    let p = S.parts.get(key);
+    if (!p) {
+      if (S.parts.size >= SURF.MAX_PARTS) { S.overflow++; return; }
+      S.parts.set(key, (p = { key, st: kind === 'I' ? 'bad' : 'new', why: kind === 'I' ? 'instanced' : null }));
+    }
+    if (p.st !== 'new') return;
+    if (S.ms > SURF.BUDGET_MS) { S.skipBudget++; return; }
+    const t0 = performance.now();
+    g.internal++;
+    try { capture(st, gl, p, a, kind, ebo); } catch (e) { p.st = 'bad'; p.why = 'capture failed: ' + (e && e.message); dropCapture(gl, p); } finally { g.internal--; }
+    const dt = performance.now() - t0;
+    S.ms += dt; S.capMs += dt; S.tries++;
+    if (S.firstAt < 0) S.firstAt = now();
+  }
+  const TYPE_BYTES = { 0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x140B: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140C: 4 };
+  // How many vertices every enabled per-vertex attribute can supply (a range past it is a GL error).
+  function vertexLimit(gl) {
+    let n = Infinity;
+    const nA = Math.min(16, gl.getParameter(0x8869) | 0); // MAX_VERTEX_ATTRIBS
+    const prev = gl.getParameter(COPY_READ);
+    try {
+      for (let i = 0; i < nA; i++) {
+        if (!gl.getVertexAttrib(i, 0x8622)) continue; // ENABLED
+        const b = gl.getVertexAttrib(i, 0x889F); // BUFFER_BINDING
+        if (!b) return 0;
+        if (gl.getVertexAttrib(i, 0x88FE)) continue; // DIVISOR: per instance
+        const type = gl.getVertexAttrib(i, 0x8625), size = gl.getVertexAttrib(i, 0x8623);
+        const bytes = type === 0x8D9F || type === 0x8368 ? 4 : size * (TYPE_BYTES[type] || 4), stride = gl.getVertexAttrib(i, 0x8624) || bytes;
+        const off = gl.getVertexAttribOffset(i, 0x8645);
+        GL2.bindBuffer.call(gl, COPY_READ, b);
+        const len = gl.getBufferParameter(COPY_READ, 0x8764) | 0; // BUFFER_SIZE
+        n = Math.min(n, len >= off + bytes ? Math.floor((len - off - bytes) / stride) + 1 : 0);
+      }
+    } finally { GL2.bindBuffer.call(gl, COPY_READ, prev); }
+    return n === Infinity ? 0 : n;
+  }
+  function capture(st, gl, p, a, kind, ebo) {
+    const S = st.sf, g = st.g;
+    const c = copyOf(st, gl, g.prog);
+    if (c === false) { p.st = 'bad'; p.why = 'its program could not be copied'; return; }
+    if (!c) return; // still linking: the next time it is drawn
+    if (!g.P || g.Pframe !== g.frames) return; // no projection in this frame (yet) to undo
+    let first, n;
+    if (kind === 'A') { first = a[1] | 0; n = a[2] | 0; }
+    else if (kind === 'R') { first = a[1] | 0; n = (a[2] | 0) - first + 1; }
+    else { first = 0; n = Infinity; }
+    n = Math.min(n, Math.max(0, vertexLimit(gl) - first), SURF.CAP_V);
+    if (!(n >= 3)) { p.st = 'bad'; p.why = 'no vertex range'; return; }
+    if (gl.getParameter(TF_ACTIVE) || gl.isEnabled(RAST_DISCARD)) return; // the page's own transform feedback: not now
+    if (!S.tf) S.tf = GL2.createTransformFeedback.call(gl);
+    const prevTf = gl.getParameter(TF_BINDING), prevTfb = gl.getParameter(TFB_BINDING);
+    const buf = GL2.createBuffer.call(gl);
+    p.buf = buf;
+    try {
+      GL2.bindBuffer.call(gl, TFB, buf);
+      GL2.bufferData.call(gl, TFB, n * 16, 0x88E1 /* STREAM_READ */);
+      GL2.useProgram.call(gl, c.prog);
+      for (const u of c.unis) { const v = gl.getUniform(g.prog, u.lp); if (v !== null && v !== undefined) setUniform(gl, u.type, u.lc, v); }
+      for (const b of c.blocks) GL2.uniformBlockBinding.call(gl, c.prog, b.ci, gl.getActiveUniformBlockParameter(g.prog, b.pi, 0x8A3F /* UNIFORM_BLOCK_BINDING */));
+      GL2.bindTransformFeedback.call(gl, TFO, S.tf);
+      GL2.bindBufferBase.call(gl, TFB, 0, buf);
+      GL2.enable.call(gl, RAST_DISCARD);
+      GL2.beginTransformFeedback.call(gl, 0 /* POINTS */);
+      GL2.drawArrays.call(gl, 0, first, n);
+      GL2.endTransformFeedback.call(gl);
+    } finally {
+      GL2.disable.call(gl, RAST_DISCARD);
+      try { GL2.bindBufferBase.call(gl, TFB, 0, null); GL2.bindBuffer.call(gl, TFB, null); } catch (e) { /* ignore */ }
+      GL2.bindTransformFeedback.call(gl, TFO, prevTf);
+      GL2.bindBuffer.call(gl, TFB, prevTfb);
+      GL2.useProgram.call(gl, g.prog);
+    }
+    p.fence = GL2.fenceSync.call(gl, 0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0); p.first = first; p.n = n; p.mode = a[0];
+    p.Pinv = core.invert4(g.P); p.ref = g.aff;
+    if (kind === 'E' || kind === 'R') { p.ebo = ebo; p.count = kind === 'E' ? a[1] | 0 : a[3] | 0; p.itype = kind === 'E' ? a[2] : a[4]; p.ioff = kind === 'E' ? a[3] | 0 : a[5] | 0; }
+    else { p.ebo = null; p.count = n; }
+    if (!p.ebo && (kind === 'E' || kind === 'R')) { p.st = 'bad'; p.why = 'no index buffer'; dropCapture(gl, p); return; }
+    p.st = 'capt';
+    S.captured++;
+  }
+  // The program's copy: null while it links (or before it is made), false when it cannot be made.
+  function copyOf(st, gl, prog) {
+    const S = st.sf;
+    let c = S.copies.get(prog);
+    if (c === undefined) {
+      if (S.links >= SURF.LINKS_PER_FRAME) return null;
+      S.links++;
+      c = makeCopy(gl, prog);
+      if (c) c.at = st.g.frames;
+      S.copies.set(prog, c);
+      if (!c) warnOnce('gl-surf-copy', 'GL-level: a camera program could not be copied to read its vertices back: those draws stay unread');
+      return c ? null : false;
+    }
+    if (!c) return false;
+    if (!c.ready) {
+      if (S.par && !gl.getProgramParameter(c.prog, S.par)) return null;
+      if (!S.par && c.at === st.g.frames) return null; // at least a frame to link
+      if (!gl.getProgramParameter(c.prog, 0x8B82 /* LINK_STATUS */)) {
+        warnOnce('gl-surf-link', 'GL-level: a copied camera program did not link: those draws stay unread', gl.getProgramInfoLog(c.prog));
+        try { GL2.deleteProgram.call(gl, c.prog); } catch (e) { /* ignore */ }
+        S.copies.set(prog, false);
+        return false;
+      }
+      finishCopy(gl, prog, c);
+      c.ready = true;
+    }
+    return c;
+  }
+  function makeCopy(gl, prog) {
+    let src = '';
+    for (const sh of gl.getAttachedShaders(prog) || []) if (gl.getShaderParameter(sh, SHADER_TYPE) === VERTEX_SHADER) src = gl.getShaderSource(sh) || '';
+    const MAIN = /\bvoid\s+main\s*\(\s*(?:void\s*)?\)/;
+    if (!MAIN.test(src)) return false;
+    const v3 = /^\s*#\s*version\s+300\s+es/.test(src);
+    const vs = src.replace(MAIN, 'void dxr_tf_main()') + (v3 ? '\nout highp vec4 dxr_tf_p;\n' : '\nvarying highp vec4 dxr_tf_p;\n') + 'void main(){dxr_tf_main();dxr_tf_p=gl_Position;}\n';
+    const fs = v3 ? '#version 300 es\nprecision mediump float;\nout vec4 dxr_tf_o;\nvoid main(){dxr_tf_o=vec4(0.0);}\n' : 'precision mediump float;\nvoid main(){gl_FragColor=vec4(0.0);}\n';
+    const p = GL2.createProgram.call(gl);
+    for (const [type, s] of [[VERTEX_SHADER, vs], [0x8B30 /* FRAGMENT_SHADER */, fs]]) {
+      const sh = GL2.createShader.call(gl, type);
+      GL2.shaderSource.call(gl, sh, s); GL2.compileShader.call(gl, sh); GL2.attachShader.call(gl, p, sh); GL2.deleteShader.call(gl, sh);
+    }
+    const nA = gl.getProgramParameter(prog, 0x8B89) | 0; // ACTIVE_ATTRIBUTES: the page's locations
+    for (let i = 0; i < nA; i++) {
+      const at = gl.getActiveAttrib(prog, i);
+      if (!at || /^gl_/.test(at.name)) continue;
+      const l = gl.getAttribLocation(prog, at.name);
+      if (l >= 0) GL2.bindAttribLocation.call(gl, p, l, at.name);
+    }
+    GL2.transformFeedbackVaryings.call(gl, p, ['dxr_tf_p'], 0x8C8D /* SEPARATE_ATTRIBS */);
+    GL2.linkProgram.call(gl, p);
+    return { prog: p, ready: false, at: -1, unis: [], blocks: [] };
+  }
+  // The copy's active uniforms (the vertex shader's: its fragment shader has none), paired with the page
+  // program's locations; its uniform blocks, paired by name.
+  function finishCopy(gl, prog, c) {
+    const n = gl.getProgramParameter(c.prog, ACTIVE_UNIFORMS) | 0;
+    const idx = [];
+    for (let i = 0; i < n; i++) idx.push(i);
+    const inBlock = n ? gl.getActiveUniforms(c.prog, idx, 0x8A3A /* UNIFORM_BLOCK_INDEX */) : [];
+    let budget = 1024;
+    for (let i = 0; i < n && budget > 0; i++) {
+      if (inBlock[i] !== -1) continue;
+      const u = gl.getActiveUniform(c.prog, i);
+      if (!u) continue;
+      const base = u.name.replace(/\[0\]$/, '');
+      for (let k = 0; k < Math.max(1, u.size) && budget > 0; k++, budget--) {
+        const name = u.size > 1 ? `${base}[${k}]` : u.name;
+        const lc = GL2.getUniformLocation.call(gl, c.prog, name), lp = GL2.getUniformLocation.call(gl, prog, name);
+        if (lc && lp) c.unis.push({ type: u.type, lc, lp });
+      }
+    }
+    const nb = gl.getProgramParameter(c.prog, 0x8A36 /* ACTIVE_UNIFORM_BLOCKS */) | 0;
+    for (let i = 0; i < nb; i++) {
+      const pb = gl.getUniformBlockIndex(prog, gl.getActiveUniformBlockName(c.prog, i));
+      if (pb !== 0xFFFFFFFF) c.blocks.push({ ci: i, pi: pb });
+    }
+  }
+  function setUniform(gl, type, l, v) {
+    const iv = (x) => (typeof x === 'number' || typeof x === 'boolean' ? +x : Int32Array.from(x, Number));
+    switch (type) {
+      case 0x1406: return GL2.uniform1f.call(gl, l, v);
+      case 0x8B50: return GL2.uniform2fv.call(gl, l, v);
+      case 0x8B51: return GL2.uniform3fv.call(gl, l, v);
+      case 0x8B52: return GL2.uniform4fv.call(gl, l, v);
+      case 0x8B53: case 0x8B57: return GL2.uniform2iv.call(gl, l, iv(v));
+      case 0x8B54: case 0x8B58: return GL2.uniform3iv.call(gl, l, iv(v));
+      case 0x8B55: case 0x8B59: return GL2.uniform4iv.call(gl, l, iv(v));
+      case 0x1405: return GL2.uniform1ui.call(gl, l, v);
+      case 0x8DC6: return GL2.uniform2uiv.call(gl, l, v);
+      case 0x8DC7: return GL2.uniform3uiv.call(gl, l, v);
+      case 0x8DC8: return GL2.uniform4uiv.call(gl, l, v);
+      case 0x8B5A: return GL2.uniformMatrix2fv.call(gl, l, false, v);
+      case 0x8B5B: return GL2.uniformMatrix3fv.call(gl, l, false, v);
+      case 0x8B5C: return GL2.uniformMatrix4fv.call(gl, l, false, v);
+      case 0x8B65: return GL2.uniformMatrix2x3fv.call(gl, l, false, v);
+      case 0x8B66: return GL2.uniformMatrix2x4fv.call(gl, l, false, v);
+      case 0x8B67: return GL2.uniformMatrix3x2fv.call(gl, l, false, v);
+      case 0x8B68: return GL2.uniformMatrix3x4fv.call(gl, l, false, v);
+      case 0x8B69: return GL2.uniformMatrix4x2fv.call(gl, l, false, v);
+      case 0x8B6A: return GL2.uniformMatrix4x3fv.call(gl, l, false, v);
+      default: return GL2.uniform1i.call(gl, l, iv(v)); // int, bool, the samplers
+    }
+  }
+  // Per page frame: the frame's draw keys, the frame budget, and the read-backs whose fence has passed
+  // (coreSet polls too, for a page that stopped drawing).
+  function surfFrame(st) {
+    const S = st.sf;
+    if (!S) return;
+    S.ms = 0; S.rms = 0; S.links = 0; S.occ.clear();
+    // the scene: the draws of the last SURF.KEEP frames that drew with the camera (a viewer may draw a pass only
+    // on some frames: one frame alone would make the set flicker and never settle)
+    if (S.keys.size) {
+      S.camf++;
+      for (const k of S.keys) S.seen.set(k, S.camf);
+      S.keys = new Set();
+      const keep = [];
+      for (const [k, f] of S.seen) { if (S.camf - f < SURF.KEEP) keep.push(k); else S.seen.delete(k); }
+      S.lastKeys = keep.sort();
+    }
+    surfPoll(st);
+  }
+  function surfPoll(st) {
+    const S = st.sf, gl = st.gl;
+    if (!S || !S.on) return;
+    for (const p of S.parts.values()) {
+      if (p.st !== 'capt' || S.rms > SURF.READ_MS) continue;
+      let ok = false;
+      try { ok = gl.getSyncParameter(p.fence, SYNC_STATUS) === SIGNALED; } catch (e) { p.st = 'bad'; p.why = 'fence lost'; dropCapture(gl, p); continue; }
+      if (!ok) continue;
+      const t0 = performance.now();
+      st.g.internal++;
+      try { readBack(st, gl, p); } catch (e) { p.st = 'bad'; p.why = 'read-back failed: ' + (e && e.message); } finally { st.g.internal--; dropCapture(gl, p); }
+      S.rms += performance.now() - t0; S.readMs += performance.now() - t0;
+    }
+  }
+  function readBack(st, gl, p) {
+    const S = st.sf;
+    const clip = new Float32Array(p.n * 4);
+    const prev = gl.getParameter(COPY_READ);
+    try { GL2.bindBuffer.call(gl, COPY_READ, p.buf); GL2.getBufferSubData.call(gl, COPY_READ, 0, clip); } finally { GL2.bindBuffer.call(gl, COPY_READ, prev); }
+    // the draw's indices (made relative to the captured range), as a triangle list
+    let I = null;
+    if (p.ebo) {
+      const cnt = Math.min(p.count, SURF.MAX_IDX), T = p.itype === 0x1401 ? Uint8Array : p.itype === 0x1403 ? Uint16Array : Uint32Array;
+      I = new T(cnt);
+      if (!S.vao) S.vao = GL2.createVertexArray.call(gl);
+      const pv = gl.getParameter(VAO_BINDING);
+      try { GL2.bindVertexArray.call(gl, S.vao); GL2.bindBuffer.call(gl, ELEMENT, p.ebo); GL2.getBufferSubData.call(gl, ELEMENT, p.ioff, I); GL2.bindBuffer.call(gl, ELEMENT, null); } finally { GL2.bindVertexArray.call(gl, pv); }
+    }
+    const tri = [];
+    let total = 0;
+    const nIdx = I ? I.length : p.count;
+    const at = I ? (i) => I[i] - p.first : (i) => i;
+    const push = (x, y, z) => { total++; if (x >= 0 && y >= 0 && z >= 0 && x < p.n && y < p.n && z < p.n) tri.push(x, y, z); };
+    if (p.mode === 4) for (let i = 0; i + 2 < nIdx; i += 3) push(at(i), at(i + 1), at(i + 2));
+    else if (p.mode === 5) for (let i = 0; i + 2 < nIdx; i++) push(at(i), at(i + 1), at(i + 2));
+    else for (let i = 1; i + 1 < nIdx; i++) push(at(0), at(i), at(i + 1));
+    p.tris = total;
+    if (!total || tri.length / 3 < 0.5 * total) { p.st = 'bad'; p.why = `only ${tri.length / 3} of ${total} triangle(s) inside the captured range`; return; }
+    // clip -> the page camera's space (the frame's P undone)
+    const M = p.Pinv, P3 = new Float32Array(p.n * 3);
+    let bad = 0, inView = 0;
+    for (let v = 0; v < p.n; v++) {
+      const x = clip[v * 4], y = clip[v * 4 + 1], z = clip[v * 4 + 2], w = clip[v * 4 + 3];
+      const hw = M[3] * x + M[7] * y + M[11] * z + M[15] * w;
+      if (!isFinite(x + y + z + w) || !(Math.abs(hw) > 1e-12)) { bad++; continue; }
+      P3[v * 3] = (M[0] * x + M[4] * y + M[8] * z + M[12] * w) / hw;
+      P3[v * 3 + 1] = (M[1] * x + M[5] * y + M[9] * z + M[13] * w) / hw;
+      P3[v * 3 + 2] = (M[2] * x + M[6] * y + M[10] * z + M[14] * w) / hw;
+      if (w > 0 && Math.abs(x) <= 1.05 * w && Math.abs(y) <= 1.05 * w) inView++;
+    }
+    if (bad) { p.st = 'bad'; p.why = `${bad} vertex position(s) not finite`; return; }
+    const cand = { m: IDENT, P: P3, I: Uint32Array.from(tri) };
+    const parts = core.sampleSurface([cand], SURF.PART_PTS, SURF.PART_TRIS);
+    if (!parts.length || !(cand.area > 0)) { p.st = 'bad'; p.why = 'no area'; return; }
+    const q = parts[0].pts, k = parts[0].k;
+    // centre, radius and principal extents (the stage test: a flat part reads thin at any orientation)
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < k * 3; i += 3) { cx += q[i]; cy += q[i + 1]; cz += q[i + 2]; }
+    cx /= k; cy /= k; cz /= k;
+    let r = 0;
+    const C = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < k * 3; i += 3) {
+      const x = q[i] - cx, y = q[i + 1] - cy, z = q[i + 2] - cz;
+      r = Math.max(r, Math.hypot(x, y, z));
+      C[0] += x * x; C[1] += y * y; C[2] += z * z; C[3] += x * y; C[4] += x * z; C[5] += y * z;
+    }
+    p.pts = q; p.k = k; p.area = cand.area; p.c = [cx, cy, cz]; p.r = r; p.ext = eig3(C.map((x) => x / k)).map((x) => Math.sqrt(Math.max(0, x)));
+    p.inView = +(inView / p.n).toFixed(3);
+    p.st = 'done';
+    S.reads++;
+  }
+  // Eigenvalues of a symmetric 3x3 (xx, yy, zz, xy, xz, yz): Jacobi sweeps.
+  function eig3(c) {
+    const a = [[c[0], c[3], c[4]], [c[3], c[1], c[5]], [c[4], c[5], c[2]]];
+    for (let sweep = 0; sweep < 12; sweep++) {
+      for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
+        if (Math.abs(a[i][j]) < 1e-30) continue;
+        const th = 0.5 * Math.atan2(2 * a[i][j], a[j][j] - a[i][i]), cs = Math.cos(th), sn = Math.sin(th);
+        for (let k = 0; k < 3; k++) { const x = a[k][i], y = a[k][j]; a[k][i] = cs * x - sn * y; a[k][j] = sn * x + cs * y; }
+        for (let k = 0; k < 3; k++) { const x = a[i][k], y = a[j][k]; a[i][k] = cs * x - sn * y; a[j][k] = sn * x + cs * y; }
+      }
+    }
+    return [a[0][0], a[1][1], a[2][2]];
+  }
+  // The camera's motion since a part was captured, as a matrix on page-camera-space points: the rigid
+  // model-view matrices of the capture frame against the last frame's (motion(): the change most of them
+  // agree on); identity when the camera has not moved or nothing tells.
+  function sinceCapture(st, ref) {
+    const S = st.sf, g = st.g;
+    if (S.Dframe !== g.frames) { S.D.clear(); S.Dframe = g.frames; }
+    let D = S.D.get(ref);
+    if (D === undefined) {
+      D = (ref && g.affPrev && ref !== g.affPrev && motion(g.affPrev, ref)) || IDENT;
+      S.D.set(ref, D);
+    }
+    return D;
+  }
+  // adapters' coreSet (core.objectVerdict, core.coreGlass, core.cursorTick): the subject's surface, in the
+  // page camera's space (the sampler's camera is the identity).
+  function coreSet(st, s, ref) {
+    const S = st.sf;
+    if (!S) return null;
+    if (S.why) return { none: S.why };
+    if (st.g.frames === S.pollFrame) S.rms = 0; // a page that stopped drawing: the budget is per session frame then
+    S.pollFrame = st.g.frames;
+    const done = st.verdict && st.verdict.done;
+    if (done && !S.frozen) { S.frozen = S.set || true; S.on = false; for (const p of S.parts.values()) if (p.st === 'capt') dropCapture(st.gl, p); }
+    if (done) { if (S.frozen === true) return null; livePose(st, S.frozen); return S.frozen; }
+    surfPoll(st);
+    const keys = S.lastKeys;
+    if (!keys || !keys.length) return null;
+    let pending = 0, unread = S.overflow ? 1 : 0;
+    const use = [];
+    for (const k of keys) {
+      const p = S.parts.get(k);
+      if (!p) unread++;
+      else if (p.st === 'new' || p.st === 'capt') pending++;
+      else if (p.st === 'bad') unread++;
+      else use.push(p);
+    }
+    if (pending) return null; // the whole frame is read before anything is decided from it
+    // one instance drawn by several passes: the same geometry with the same points (centre, size, area) is one part
+    const live = (p) => { const m = sinceCapture(st, p.ref), c = p.c; return [m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13], m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]]; };
+    for (const p of use) p.lc = live(p);
+    for (let i = use.length - 1; i > 0; i--) {
+      const a = use[i], base = a.key.replace(/#\d+$/, '');
+      const same = (b) => b.key.replace(/#\d+$/, '') === base && Math.abs(b.area - a.area) <= 1e-4 * a.area && Math.abs(b.r - a.r) <= 1e-4 * a.r &&
+        Math.hypot(b.lc[0] - a.lc[0], b.lc[1] - a.lc[1], b.lc[2] - a.lc[2]) <= 1e-3 * (a.r + Math.hypot(a.lc[0], a.lc[1], a.lc[2]));
+      if (use.slice(0, i).some(same)) use.splice(i, 1);
+    }
+    if (!use.length) {
+      const why = [...S.parts.values()].map((p) => p.why).filter(Boolean)[0] || 'unread';
+      return { none: `none of the scene's draws could be read back (${why})` };
+    }
+    const setKey = use.map((p) => p.key).join('|') + '#' + unread;
+    if (S.set && S.setKey === setKey) { livePose(st, S.set); return S.set; }
+    const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    const subj = [];
+    let skipped = 0, other = 0, total = 0;
+    for (const p of use) {
+      const m = p.m || (p.m = new Float32Array(16));
+      m.set(sinceCapture(st, p.ref));
+      const x = m[0] * p.c[0] + m[4] * p.c[1] + m[8] * p.c[2] + m[12], y = m[1] * p.c[0] + m[5] * p.c[1] + m[9] * p.c[2] + m[13], z = m[2] * p.c[0] + m[6] * p.c[1] + m[10] * p.c[2] + m[14];
+      let sg = core.isStage(x, y, z, p.r, p.ext[0], p.ext[1], p.ext[2], F);
+      // a few flat triangles, not small, beside other geometry (a floor, a shadow catcher, a backdrop card): a viewer's furniture
+      if (!sg && use.length > 1 && p.tris <= SURF.FLAT_TRIS && p.r >= 0.1 * F.Rf && Math.min(...p.ext) < 0.03 * Math.max(...p.ext)) sg = 3;
+      p.stage = sg;
+      p.wc = [x, y, z];
+      if (sg) { skipped++; if (sg === 2 || sg === 4) other++; continue; }
+      subj.push(p); total += p.area;
+    }
+    // SEPARATE OBJECTS. A page's draws are parts (a body, its wheels, its glass), not objects: the parts whose
+    // bounding spheres touch are joined, and every further group holding SURF.APART of the area is another
+    // object in the scene (set.other: the page is then object-like at most).
+    const apart = groups(subj, total);
+    other += apart;
+    const parts = subj.map((p) => {
+      const k = Math.min(p.k, Math.max(8, Math.round((SURF.POINTS * p.area) / total)));
+      return { pts: k === p.k ? p.pts : p.pts.subarray(0, k * 3), k, stride: 3, m: p.m, name: p.key };
+    });
+    const set = parts.length ? { parts, other: other + unread, note: `${use.length} draw(s) read back from the page's vertex shader, ${skipped} left out as stage (${other - apart} of them other geometry)${apart ? `, ${apart + 1} separate objects` : ''}${unread ? `, ${unread} unread` : ''}` } : null;
+    S.set = set; S.setKey = setKey;
+    return set;
+  }
+  // How many groups of touching parts beyond the largest hold at least SURF.APART of the subject's area.
+  function groups(subj, total) {
+    const n = subj.length, up = subj.map((_, i) => i);
+    const find = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of subj) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p.wc[c] - p.r); hi[c] = Math.max(hi[c], p.wc[c] + p.r); }
+    const gap = 0.02 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = subj[i], b = subj[j];
+      if (Math.hypot(a.wc[0] - b.wc[0], a.wc[1] - b.wc[1], a.wc[2] - b.wc[2]) <= a.r + b.r + gap) up[find(i)] = find(j);
+    }
+    const area = new Map();
+    subj.forEach((p, i) => { const r = find(i); area.set(r, (area.get(r) || 0) + p.area); });
+    const big = [...area.values()].filter((x) => x >= SURF.APART * total).length;
+    return Math.max(0, big - 1);
+  }
+  function livePose(st, set) { for (const q of set.parts) { const p = st.sf.parts.get(q.name); if (p) q.m.set(sinceCapture(st, p.ref)); } }
+  function surfStats(st) {
+    const S = st.sf;
+    if (!S) return null;
+    const n = { new: 0, capt: 0, done: 0, bad: 0 }, why = {};
+    for (const p of S.parts.values()) { n[p.st]++; if (p.why) why[p.why] = (why[p.why] || 0) + 1; }
+    const parts = DEV ? [...S.parts.values()].filter((p) => p.st === 'done').slice(0, 40).map((p) => ({ key: p.key, tris: p.tris, area: +p.area.toPrecision(3), c: p.c.map((x) => +x.toPrecision(4)), r: +p.r.toPrecision(3), ext: p.ext.map((x) => +x.toPrecision(3)), inView: p.inView, stage: p.stage })) : undefined;
+    return { on: S.on, why: S.why, parts: S.parts.size, ...n, frameKeys: S.lastKeys ? S.lastKeys.length : 0, overflow: S.overflow, captured: S.captured, reads: S.reads, unread: why, tries: S.tries, capMs: +S.capMs.toFixed(1), readMs: +S.readMs.toFixed(1), skipBudget: S.skipBudget, sinceFirst: S.firstAt < 0 ? null : Math.round(now() - S.firstAt), camf: S.camf,
+      set: S.set ? S.set.note : null, frozen: !!S.frozen, list: parts };
+  }
+
   // ------------------------------------------------------------ the adapter hooks the core calls
   const ad = {
     label: () => 'WebGL2 (GL level)',
@@ -961,6 +1434,7 @@ function dxrGl(core) {
       };
     },
     target: (st) => GLX.target(st),
+    coreSet: (st, s, ref) => coreSet(st, s, ref),
     fakeViewParams(st) { const f = frustumOf(st.g.P || IDENT); return { near: f.near, far: f.far, t: f.near * f.tan, aspect: st.L.w / (st.L.h || 1) }; },
     beforeActive(st) {
       st.L = { w: realW(st.canvas), h: realH(st.canvas), pr: 1 };
@@ -1036,6 +1510,7 @@ function dxrGl(core) {
       frames: g.frames, camFrames: g.camFrames, calls: g.calls, P: g.P ? Array.from(g.P, (x) => +x.toPrecision(5)) : null,
       last: { clip: f.clip, draws: f.draws, cam: f.cam, camScreen: f.camScreen, camChain: f.camChain, doubled: f.doubled, single: f.single, screen: f.screen, viewports: [...f.vps] },
       ow: g.ow, affKeys: g.affPrev ? [...g.affPrev.keys()] : null, twins: (st.made || []).length, target: g.tgt ? g.tgt.map((x) => +x.toPrecision(4)) : null, msaa: st.msaa === undefined ? null : st.msaa,
+      surface: surfStats(st),
     };
   }
   // The 2:1 store (core.realSizeFor), the page keeping its mono view of it.

@@ -1,0 +1,138 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>raw WebGL2 object viewer (GL-level surface test page)</title>
+<style>html,body{margin:0;height:100%;background:#303236;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+</head><body>
+<canvas id="c"></canvas>
+<script>
+// TEST PAGE for the GL-level adapter's SURFACE (gl-adapter.js, v0.9.1: the drawn vertices read back through the
+// page's own vertex shader, for the strict object test and the core glass). No engine, raw WebGL2, the shape of a
+// model viewer's renderer: a background pass with no camera (a gradient), then the scene with the camera's P and a
+// model-view as their own uniforms, indexed (drawElements, 16-bit) and interleaved (position + normal in one
+// buffer), the camera turning about its target for 150 frames (a turntable: the orbit pivot), then resting.
+// Query:
+//   ?scene=one     one object (a torus, ~4.6k triangles) — the point of the page (default)
+//          many    five separate objects spread through the frame
+//          inside  the camera inside a closed room (one mesh) with pillars around it
+//   ?floor=1       + a large ground quad and a small shadow quad under the object (drawArrays, 2 triangles each)
+//   ?sky=1         + a skybox cube drawn at infinity (gl_Position = (...).xyww)
+//   ?dome=1        + an environment sphere around everything (radius 60, drawn like any mesh: it holds the camera)
+//   ?quant=1       positions stored as normalized SHORTs, decoded in the shader (pos = a * uQScale + uQOffset)
+//   ?quant=mat     the same, decoded by a matrix (gl_Position = P * MV * uDecode * a)
+const Q = new URLSearchParams(location.search);
+const SCENE = Q.get('scene') || 'one', FLOOR = Q.get('floor') === '1', SKY = Q.get('sky') === '1', DOME = Q.get('dome') === '1', QUANT = Q.get('quant') || '';
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function prog(vs, fs, attrs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); (attrs || []).forEach((a, i) => gl.bindAttribLocation(p, i, a)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+const H = '#version 300 es\nprecision highp float;\n';
+const DECODE = QUANT === '1' ? 'uniform vec3 uQScale;uniform vec3 uQOffset;vec3 pos(){return aPos*uQScale+uQOffset;}' : QUANT === 'mat' ? 'uniform mat4 uDecode;vec3 pos(){return (uDecode*vec4(aPos,1.0)).xyz;}' : 'vec3 pos(){return aPos;}';
+const FS_LIT = H + 'in vec3 vN;uniform vec3 uColor;out vec4 o;void main(){vec3 L=normalize(vec3(0.4,1.0,0.6));float k=0.3+0.7*max(dot(normalize(vN),L),0.0);o=vec4(uColor*k,1.0);}';
+const pScene = prog(H + `in vec3 aPos;in vec3 aNrm;uniform mat4 uModelViewMatrix;uniform mat4 uProjectionMatrix;${DECODE}out vec3 vN;
+void main(){vN=mat3(uModelViewMatrix)*aNrm;gl_Position=uProjectionMatrix*(uModelViewMatrix*vec4(pos(),1.0));}`, FS_LIT, ['aPos', 'aNrm']);
+const pPlain = prog(H + 'in vec3 aPos;in vec3 aNrm;uniform mat4 uModelViewMatrix;uniform mat4 uProjectionMatrix;out vec3 vN;void main(){vN=mat3(uModelViewMatrix)*aNrm;gl_Position=uProjectionMatrix*(uModelViewMatrix*vec4(aPos,1.0));}', FS_LIT, ['aPos', 'aNrm']);
+const pSky = prog(H + 'in vec3 aPos;uniform mat4 uViewRot;uniform mat4 uProjectionMatrix;out vec3 vD;void main(){vD=aPos;gl_Position=(uProjectionMatrix*(uViewRot*vec4(aPos,1.0))).xyww;}',
+  H + 'in vec3 vD;out vec4 o;void main(){float t=normalize(vD).y*0.5+0.5;o=vec4(mix(vec3(0.25,0.22,0.2),vec3(0.45,0.6,0.85),t),1.0);}', ['aPos']);
+const pBack = prog(H + 'out vec2 uv;void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));uv=p;gl_Position=vec4(p*2.0-1.0,0.999,1.0);}',
+  H + 'in vec2 uv;out vec4 o;void main(){o=vec4(mix(vec3(0.16,0.17,0.19),vec3(0.3,0.31,0.34),uv.y),1.0);}');
+// geometry
+function torus(R, r, nu, nv) { const p = [], n = [], idx = [];
+  for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const u = (i / nu) * 2 * Math.PI, v = (j / nv) * 2 * Math.PI;
+    const cx = Math.cos(u), cz = Math.sin(u); p.push((R + r * Math.cos(v)) * cx, r * Math.sin(v), (R + r * Math.cos(v)) * cz); n.push(Math.cos(v) * cx, Math.sin(v), Math.cos(v) * cz); }
+  for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) { const a = i * (nv + 1) + j, b = a + nv + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  return { p, n, idx }; }
+function sphere(rad, nu, nv, inward) { const p = [], n = [], idx = [];
+  for (let i = 0; i <= nv; i++) for (let j = 0; j <= nu; j++) { const th = (i / nv) * Math.PI, ph = (j / nu) * 2 * Math.PI; const x = Math.sin(th) * Math.cos(ph), y = Math.cos(th), z = Math.sin(th) * Math.sin(ph);
+    p.push(rad * x, rad * y, rad * z); n.push(inward ? -x : x, inward ? -y : y, inward ? -z : z); }
+  for (let i = 0; i < nv; i++) for (let j = 0; j < nu; j++) { const a = i * (nu + 1) + j, b = a + nu + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  return { p, n, idx }; }
+function box(sx, sy, sz, inward) { const p = [], n = [], idx = []; const F = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+  for (const f of F) { const u = f[1] ? [1,0,0] : [0,1,0], v = [f[1]*u[2]-f[2]*u[1], f[2]*u[0]-f[0]*u[2], f[0]*u[1]-f[1]*u[0]], b = p.length / 3;
+    for (const [a, c] of [[-1,-1],[1,-1],[1,1],[-1,1]]) { p.push(sx * 0.5 * (f[0] + a*u[0] + c*v[0]), sy * 0.5 * (f[1] + a*u[1] + c*v[1]), sz * 0.5 * (f[2] + a*u[2] + c*v[2])); n.push(inward ? -f[0] : f[0], inward ? -f[1] : f[1], inward ? -f[2] : f[2]); }
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3); }
+  return { p, n, idx }; }
+// An indexed mesh, position + normal INTERLEAVED in one buffer (float: stride 24; quantised: SHORT x4 + float normal, stride 20).
+function mesh(d, quant) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const nV = d.p.length / 3, out = { vao, count: d.idx.length, q: null };
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  if (quant) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < nV; i++) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], d.p[i * 3 + c]); hi[c] = Math.max(hi[c], d.p[i * 3 + c]); }
+    const sc = [0, 1, 2].map((c) => Math.max(1e-6, (hi[c] - lo[c]) / 2)), of = [0, 1, 2].map((c) => (hi[c] + lo[c]) / 2);
+    const ab = new ArrayBuffer(nV * 20), dv = new DataView(ab);
+    for (let i = 0; i < nV; i++) { for (let c = 0; c < 3; c++) dv.setInt16(i * 20 + c * 2, Math.round(((d.p[i * 3 + c] - of[c]) / sc[c]) * 32767), true); dv.setInt16(i * 20 + 6, 0, true);
+      for (let c = 0; c < 3; c++) dv.setFloat32(i * 20 + 8 + c * 4, d.n[i * 3 + c], true); }
+    gl.bufferData(gl.ARRAY_BUFFER, ab, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.SHORT, true, 20, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+    out.q = { sc, of };
+  } else {
+    const f = new Float32Array(nV * 6);
+    for (let i = 0; i < nV; i++) for (let c = 0; c < 3; c++) { f[i * 6 + c] = d.p[i * 3 + c]; f[i * 6 + 3 + c] = d.n[i * 3 + c]; }
+    gl.bufferData(gl.ARRAY_BUFFER, f, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+  }
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(d.idx), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return out;
+}
+// a quad drawn with drawArrays (2 triangles), no index buffer
+function quad(s, y) { const vao = gl.createVertexArray(); gl.bindVertexArray(vao); const f = [];
+  for (const [x, z] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]]) f.push(x * s, y, z * s, 0, 1, 0);
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(f), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0); gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12); gl.bindVertexArray(null); return { vao, n: 6 }; }
+const m4 = { mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c*4+r] = a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3]; return o; },
+  persp(fovy, asp, n, f) { const t = 1 / Math.tan(fovy / 2); return new Float32Array([t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0]); },
+  look(e, c, up) { const z = norm(sub(e, c)), x = norm(cross(up, z)), y = cross(z, x); return new Float32Array([x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -dot(x,e),-dot(y,e),-dot(z,e),1]); },
+  tr(x, y, z, s = 1) { return new Float32Array([s,0,0,0, 0,s,0,0, 0,0,s,0, x,y,z,1]); } };
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]], dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2], cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]], norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
+// the scene: [mesh, model matrix, colour]
+const objs = [];
+const Q1 = !!QUANT;
+if (SCENE === 'one') objs.push([mesh(torus(1.0, 0.38, 64, 36), Q1), m4.tr(0, 0, 0), [0.85, 0.35, 0.25]]);
+else if (SCENE === 'many') {
+  const T = mesh(torus(0.45, 0.17, 40, 20), Q1);
+  for (const [x, y, z, c] of [[0, 0, 0, [0.85, 0.35, 0.25]], [-2.6, 0.3, -1.4, [0.3, 0.7, 0.35]], [2.5, -0.2, 1.0, [0.3, 0.45, 0.9]], [1.2, 0.9, -2.6, [0.9, 0.8, 0.3]], [-1.4, -0.6, 2.0, [0.7, 0.4, 0.8]]]) objs.push([T, m4.tr(x, y, z), c]);
+} else if (SCENE === 'inside') {
+  objs.push([mesh(box(12, 5, 12, true), Q1), m4.tr(0, 0.5, 0), [0.6, 0.58, 0.55]]);
+  const pillar = mesh(box(0.5, 4, 0.5, false), Q1);
+  for (let i = 0; i < 6; i++) objs.push([pillar, m4.tr(3.5 * Math.cos(i * 1.047), 0.5, 3.5 * Math.sin(i * 1.047)), [0.8, 0.5, 0.3]]);
+}
+const GROUND = FLOOR ? quad(15, -0.6) : null, SHADOW = FLOOR ? quad(1.7, -0.58) : null;
+const SKYBOX = SKY ? mesh(box(2, 2, 2, true), false) : null, DOMEM = DOME ? mesh(sphere(60, 48, 24, true), false) : null;
+const empty = gl.createVertexArray();
+const U = (p, n) => gl.getUniformLocation(p, n);
+window.__cam = SCENE === 'inside' ? { yaw: 0.3, pitch: 0.05, dist: 0.3, target: [0, 0.5, 0] } : SCENE === 'many' ? { yaw: 0.5, pitch: 0.3, dist: 9, target: [0, 0, 0] } : { yaw: 0.5, pitch: 0.35, dist: 4.5, target: [0, 0, 0] };
+window.__pageFrames = 0;
+function resize() { const w = Math.round(canvas.clientWidth * devicePixelRatio), h = Math.round(canvas.clientHeight * devicePixelRatio); if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; }
+function frame() {
+  requestAnimationFrame(frame);
+  resize(); window.__pageFrames++;
+  const w = canvas.width, h = canvas.height, c = window.__cam;
+  if (!window.__ready) { c.yaw += 0.004; if (window.__pageFrames > 150) window.__ready = true; }
+  const eye = [c.target[0] + c.dist * Math.cos(c.pitch) * Math.sin(c.yaw), c.target[1] + c.dist * Math.sin(c.pitch), c.target[2] + c.dist * Math.cos(c.pitch) * Math.cos(c.yaw)];
+  const V = m4.look(eye, c.target, [0, 1, 0]), P = m4.persp(0.8, w / h, SCENE === 'inside' ? 0.05 : 0.1, 200);
+  window.__expectedConvergence = c.dist;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, w, h);
+  gl.clearColor(0.2, 0.2, 0.22, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  // background: no camera
+  gl.disable(gl.DEPTH_TEST); gl.useProgram(pBack); gl.bindVertexArray(empty); gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  if (SKYBOX) { const R = V.slice(); R[12] = R[13] = R[14] = 0; gl.depthMask(false); gl.useProgram(pSky); gl.uniformMatrix4fv(U(pSky, 'uViewRot'), false, R); gl.uniformMatrix4fv(U(pSky, 'uProjectionMatrix'), false, P); gl.bindVertexArray(SKYBOX.vao); gl.drawElements(gl.TRIANGLES, SKYBOX.count, gl.UNSIGNED_SHORT, 0); gl.depthMask(true); }
+  const plain = (g, M, col, arrays) => { gl.useProgram(pPlain); gl.uniformMatrix4fv(U(pPlain, 'uProjectionMatrix'), false, P); gl.uniformMatrix4fv(U(pPlain, 'uModelViewMatrix'), false, m4.mul(V, M)); gl.uniform3fv(U(pPlain, 'uColor'), col); gl.bindVertexArray(g.vao); if (arrays) gl.drawArrays(gl.TRIANGLES, 0, g.n); else gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_SHORT, 0); };
+  if (DOMEM) plain(DOMEM, m4.tr(0, 0, 0), [0.35, 0.36, 0.4]);
+  if (GROUND) plain(GROUND, m4.tr(0, 0, 0), [0.5, 0.5, 0.52], true);
+  if (SHADOW) plain(SHADOW, m4.tr(0, 0, 0), [0.25, 0.25, 0.27], true);
+  gl.useProgram(pScene); gl.uniformMatrix4fv(U(pScene, 'uProjectionMatrix'), false, P);
+  for (const [g, M, col] of objs) {
+    gl.uniformMatrix4fv(U(pScene, 'uModelViewMatrix'), false, m4.mul(V, M)); gl.uniform3fv(U(pScene, 'uColor'), col);
+    if (g.q && QUANT === '1') { gl.uniform3fv(U(pScene, 'uQScale'), g.q.sc); gl.uniform3fv(U(pScene, 'uQOffset'), g.q.of); }
+    if (g.q && QUANT === 'mat') gl.uniformMatrix4fv(U(pScene, 'uDecode'), false, new Float32Array([g.q.sc[0],0,0,0, 0,g.q.sc[1],0,0, 0,0,g.q.sc[2],0, g.q.of[0],g.q.of[1],g.q.of[2],1]));
+    gl.bindVertexArray(g.vao); gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_SHORT, 0);
+  }
+  gl.bindVertexArray(null);
+}
+requestAnimationFrame(frame);
+</script>
+</body></html>
