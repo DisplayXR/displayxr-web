@@ -33,6 +33,20 @@ export default function cases({ P, NEW }) {
   return [
     { ...base, id: 'gl-multipass', name: 'raw WebGL2 multi-pass page: the GL-level adapter converts it (shadow once, scene + bloom per eye, composite per half); go-live committed', commits: true,
       alsoCheck: (r, t) => passes(r, t) },
+    // A SQUARE canvas (v0.9.1): the light's square perspective P matches a square shadow map by aspect alone. Before, the
+    // shadow map was taken for a picture target and redrawn per eye with the light's P rewritten as the eyes' (a
+    // narrow window on a car model: blocky dark patches in both eyes, kept in 2D). 1024: larger than the 720 px canvas;
+    // 512: inside the picture-size range, so only the focal test (the page camera's, learned on the 720x720 target) holds it.
+    ...[1024, 512].map((n) => ({ ...base, id: `gl-square-shadow${n === 1024 ? '' : '-' + n}`, name: `raw WebGL2 multi-pass page on a SQUARE canvas, light P + view split, ${n}x${n} shadow map: the shadow pass stays single (never a picture target, the light P never an eye)`,
+      url: page + `?spin=1&square=1&shadow=${n}`,
+      alsoCheck(r, t) {
+        const G = glOf(r);
+        t('the GL-level adapter drives it (engine WebGL)', !!G, G ? `frames ${G.frames}` : 'no WebGL renderer');
+        if (!G) return;
+        t('shadow pass drawn once, the camera passes twice', G.last.single === 6 && G.last.doubled === 9, JSON.stringify(G.last));
+        t('the camera P is the page camera (focal 1/tan(0.4)), not the light (1/tan(0.5))', G.P && Math.abs(G.P[5] - 1 / Math.tan(0.4)) < 0.01 && Math.abs(G.P[5] / G.P[0] - 1) < 0.02, JSON.stringify(G.P));
+        t('twins: scene colour + depth + framebuffer, bloom colour + framebuffer (no shadow twin)', G.twins === 5, `twins ${G.twins}`);
+      } })),
     { ...base, id: 'gl-21', name: 'raw WebGL2 multi-pass page on the product 2:1 store (eyeScale 1): each eye the element\'s full device width', cfg: { eyeScale: 1 },
       alsoCheck(r, t, H, R) { passes(r, t); t('2:1 store: eye = element device width', R && R.eye[0] === 1280 && R.real[0] === 2560, R && `store ${R.real}, eye ${R.eye}`); } },
     { ...base, id: 'gl-static', name: 'raw WebGL2 multi-pass page, camera at rest: convergence from the estimator over the draws\' origins', url: page, ready: 'true' },

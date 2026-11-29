@@ -129,24 +129,49 @@ function dxrGl(core) {
   const GLX = {
     // The camera matrices of a draw: [[loc, value, kind], ...] among the program's projecting mat4s in the
     // vertex shader whose y : x focal ratio is the target's aspect (2 %; 5 % for a VP / MVP).
-    cameraOf(st, pi, aspect) {
+    // fi: the target's framebuffer facts (null: the screen). THE PAGE CAMERA, NOT ANOTHER CAMERA OF THE SAME ASPECT
+    // (v0.9.1): on a target that is not the page's drawing-buffer size, a projection counts only when its focal is the
+    // page camera's (st.g.P, learned from draws to the screen or a target of exactly the drawing buffer's size). Aspect
+    // alone cannot tell them apart when the canvas is square: a spot light's square shadow projection then matches a
+    // square shadow map, the shadow map was redrawn per eye from the eyes (both eyes' shadows wrong: blocky dark
+    // patches on a car body, kept in the 2D picture too, since the page draws its shadow maps only when they change).
+    cameraOf(st, pi, aspect, fi) {
       const out = st.camBuf; out.length = 0;
+      const ref = fi && !isPictureSize(st, fi) ? st.g.P : null;
       for (const [loc, e] of pi.clip) {
         if (!e.vs) continue;
         const m = e.m;
         let r;
         if (e.kind === 'P') r = Math.abs(m[5] / (m[0] || 1e-9));
         else { const n0 = Math.hypot(m[0], m[4], m[8]), n1 = Math.hypot(m[1], m[5], m[9]); r = n1 / (n0 || 1e-9); }
-        if (Math.abs(r / aspect - 1) <= (e.kind === 'P' ? 0.02 : 0.05)) out.push(e.loc || loc, e);
+        if (Math.abs(r / aspect - 1) > (e.kind === 'P' ? 0.02 : 0.05)) continue;
+        if (fi && !isPictureSize(st, fi) && !sameFocal(e, ref)) continue;
+        out.push(e.loc || loc, e);
       }
       return out;
     },
-    isSeedTarget: (st, fi) => fi.w > 0 && fi.h > 0 && Math.abs((fi.w / fi.h) / (st.L.w / st.L.h) - 1) < 0.03 && fi.w >= 0.45 * st.L.w,
+    // A target that holds the page's picture: the screen's aspect, at least 0.45 x and at most the drawing buffer's size
+    // (v0.9.1: the upper bound; a target larger than the screen with its aspect is a coincidence, a power-of-two shadow
+    // or environment map on a square canvas, and the picture is drawn at or below the canvas's resolution).
+    isSeedTarget: (st, fi) => fi.w > 0 && fi.h > 0 && Math.abs((fi.w / fi.h) / (st.L.w / st.L.h) - 1) < 0.03 && fi.w >= 0.45 * st.L.w && fi.w <= 1.02 * st.L.w + 2 && fi.h <= 1.02 * st.L.h + 2,
     isInfinite: (pi) => pi.infinite,
     single: () => false,
     target: (st) => orbitTarget(st),
   };
 
+  // A target of exactly the page's drawing-buffer size (1 px of rounding): where the page camera's projection is learned.
+  const isPictureSize = (st, fi) => Math.abs(fi.w - st.L.w) <= 1 && Math.abs(fi.h - st.L.h) <= 1;
+  // Is camera-matrix entry e drawn with the page camera's focal (ref: its P; null: not learned yet, so no)? A P: its
+  // x / y focal within 2 %. A VP / MVP: its x / y focal read off the rows (|row.xyz| / |row 3.xyz|) within 5 %.
+  function sameFocal(e, ref) {
+    if (!ref) return false;
+    const m = e.m, fx = Math.abs(ref[0]), fy = Math.abs(ref[5]);
+    let ax, ay;
+    if (e.kind === 'P') { ax = Math.abs(m[0]); ay = Math.abs(m[5]); }
+    else { const n3 = Math.hypot(m[3], m[7], m[11]) || 1; ax = Math.hypot(m[0], m[4], m[8]) / n3; ay = Math.hypot(m[1], m[5], m[9]) / n3; }
+    const tol = e.kind === 'P' ? 0.02 : 0.05;
+    return Math.abs(ax / fx - 1) <= tol && Math.abs(ay / fy - 1) <= tol;
+  }
   const NEAR_LOOSEN = 0.25;
   const DEV = !!core.cfg.dev;
   const states = new Map(); // gl -> st
@@ -713,7 +738,7 @@ function dxrGl(core) {
       if (!chain) {
         fi = fboInfo(st, tgt);
         const aspect = fi.w > 0 ? fi.w / fi.h : 1;
-        const cam = pi.clip.size ? GLX.cameraOf(st, pi, aspect) : st.camBuf;
+        const cam = pi.clip.size ? GLX.cameraOf(st, pi, aspect, fi) : st.camBuf;
         if ((cam.length && GLX.isSeedTarget(st, fi)) || samplesChain(st, pi) || (st.rechain && st.rechain.has(tgt))) { markChain(st, tgt); chain = true; if (st.rechain) st.rechain.delete(tgt); }
       }
     } else noteScreen(st);
@@ -725,7 +750,7 @@ function dxrGl(core) {
     // The camera: by value, for this target's aspect (the page's believed screen for the default framebuffer).
     let aspect = st.L.w / (st.L.h || 1);
     if (tgt) { const i2 = fi || fboInfo(st, tgt); if (i2.w > 0 && i2.h > 0) aspect = i2.w / i2.h; } else if (g.vp[2] > 0 && g.vp[3] > 0) aspect = g.vp[2] / g.vp[3];
-    const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect) : (st.camBuf.length = 0, st.camBuf);
+    const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect, tgt ? fi || fboInfo(st, tgt) : null) : (st.camBuf.length = 0, st.camBuf);
     if (cam.length && st.sf && st.sf.on) g.sdraw = pi; // a camera draw: its vertices may be read back once (surfAfter)
     if (DEV && pi.clip.size && f.draws < 4000) { // diagnostics (dev builds only) (state().renderers[].gl.last.clip): what projecting matrices the draws carry, per target size
       const key = (tgt ? `${(fi || fboInfo(st, tgt)).w}x${(fi || fboInfo(st, tgt)).h}` : 'screen') + (chain ? '*' : '');
