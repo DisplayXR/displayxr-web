@@ -203,7 +203,7 @@ function dxrGl(core) {
     } catch (e) { /* a lost context: the adapter never qualifies */ }
     return g;
   }
-  const newFrame = () => ({ draws: 0, cam: 0, camScreen: 0, camChain: 0, doubled: 0, single: 0, screen: 0, vps: new Set(), clip: {} });
+  const newFrame = () => ({ draws: 0, cam: 0, camScreen: 0, camChain: 0, doubled: 0, single: 0, screen: 0, vps: new Set(), clip: {}, drawn: new Set(), at: new Map(), hist: false });
 
   // Program facts, lazily: the vertex shader's mat4 names, the sampler uniforms and their units, the
   // projecting mat4 values the page has uploaded (by location), the affine ones (for the orbit pivot and
@@ -549,7 +549,7 @@ function dxrGl(core) {
     g.pres = false;
     const f = g.frame;
     g.frames++;
-    recFrame(st);
+    recFrame(st, f);
     if (f.cam > 0) { g.camFrames++; g.lastCamFrame = g.frames; }
     g.lastViewports = f.vps.size;
     st.lastFrame = f;
@@ -599,6 +599,10 @@ function dxrGl(core) {
       }
     } else noteScreen(st);
     if (chain) { const i3 = fi || (fi = fboInfo(st, tgt)); for (const e of i3.atts) if (e.kind === 'tex' && !g.chainTex.has(e.obj)) { g.chainTex.add(e.obj); g.texFbo.set(e.obj, tgt); } }
+    // HISTORY (v0.9.2): a chain texture sampled before anything drew into it this frame is last frame's (a TAA /
+    // accumulation history): in a replay it is substituted (historySub)
+    if (!f.hist && pi.units.size) for (const u of pi.units.values()) { const tx = g.units[u]; if (tx && g.chainTex.has(tx)) { const fb = g.texFbo.get(tx); if (fb && fb !== tgt && !f.drawn.has(fb)) { f.hist = true; break; } } }
+    if (tgt) { f.drawn.add(tgt); f.at.set(tgt, f.draws); }
     // The camera: by value, for this target's aspect (the page's believed screen for the default framebuffer).
     let aspect = st.L.w / (st.L.h || 1);
     if (tgt) { const i2 = fi || fboInfo(st, tgt); if (i2.w > 0 && i2.h > 0) aspect = i2.w / i2.h; } else if (g.vp[2] > 0 && g.vp[3] > 0) aspect = g.vp[2] / g.vp[3];
@@ -625,6 +629,7 @@ function dxrGl(core) {
     if (tgt && !twin) { f.single++; return apply(o, gl, a); }
     const scr = tgt ? null : eyeScreens(st);
     if (!tgt && !scr) { f.single++; return apply(o, gl, a); }
+    const hsub = g.replaying && f.hist && core.T.glReplayHistory !== false ? historySub(st, pi, tgt, f) : null;
     const swaps = chainUnits(st, pi);
     g.internal++;
     let res;
@@ -642,11 +647,59 @@ function dxrGl(core) {
     } finally {
       for (let j = 0; j < cam.length; j += 2) GL2.uniformMatrix4fv.call(gl, cam[j], false, cam[j + 1].m);
       GL2.bindFramebuffer.call(gl, DRAW_FB, tgt);
-      if (swaps.length) { for (const u of swaps) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.units[u]); } GL2.activeTexture.call(gl, TEXTURE0 + g.unit); }
+      if (hsub) for (const [u, tx] of hsub) g.units[u] = tx; // the page's history binding back
+      if (swaps.length || hsub) { for (const u of swaps) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.units[u]); } if (hsub) for (const [u] of hsub) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.units[u]); } GL2.activeTexture.call(gl, TEXTURE0 + g.unit); }
       g.internal--;
     }
     if (!tgt) g.scrDirty = true;
     return res;
+  }
+  // HISTORY IN A REPLAY (v0.9.2). A temporal pass (TAA, a progressive accumulator) blends this frame's picture with
+  // last frame's (a chain texture it samples that nothing drew into yet this frame). Its blend weight is the page's
+  // (an accumulator's 1/n keeps falling while the page's camera rests), so a replay with moved eyes would blend in a
+  // history drawn with other eyes — in the right eye, the left eye's picture (the panel's doubled antenna) — and
+  // never converge. So in a replay the history is THIS frame's picture: the history sampler is bound to the
+  // same-sized chain texture the pass also samples that was drawn this frame (its input; for eye 1, that input's
+  // twin): the pass then outputs its input, sharp, each eye its own (no temporal smoothing in replayed frames).
+  // Returns [[unit, page texture]] to put back, or null.
+  // a texture's internal format, from what the sentinel saw allocated (null when it did not)
+  function texFormat(st, t) {
+    const sp = st.rec.tex.get(t);
+    if (!sp) return null;
+    return sp.k === 'sto' ? sp.ifmt : sp.l && sp.l[0] ? sp.l[0][0] : null;
+  }
+  function historySub(st, pi, tgt, f) {
+    const g = st.g, gl = st.gl;
+    let out = null;
+    for (const u of pi.units.values()) {
+      const tx = g.units[u];
+      if (!tx || !g.chainTex.has(tx)) continue;
+      const fb = g.texFbo.get(tx);
+      if (!fb || fb === tgt || f.drawn.has(fb)) continue; // not a history
+      const fi = fboInfo(st, fb), fmt = texFormat(st, tx);
+      // the input: a same-sized chain texture of the same format drawn this frame; of several (a packed depth and
+      // the lit picture), the one drawn LAST (the picture the temporal pass resolves)
+      let inp = null, best = -1;
+      for (const v of pi.units.values()) {
+        const tv = g.units[v];
+        if (v === u || !tv || !g.chainTex.has(tv)) continue;
+        const fv = g.texFbo.get(tv);
+        if (!fv || fv === tgt || !f.drawn.has(fv)) continue;
+        const iv = fboInfo(st, fv);
+        if (iv.w !== fi.w || iv.h !== fi.h) continue;
+        const fv2 = texFormat(st, tv);
+        if (fmt && fv2 && fmt !== fv2) continue;
+        const at = f.at.get(fv) || 0;
+        if (at > best) { best = at; inp = tv; }
+      }
+      if (!inp) continue;
+      (out || (out = [])).push([u, tx]);
+      g.units[u] = inp;
+      g.internal++;
+      try { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, inp); GL2.activeTexture.call(gl, TEXTURE0 + g.unit); } finally { g.internal--; }
+    }
+    if (out) st.r.hsubs = (st.r.hsubs || 0) + 1;
+    return out;
   }
   const ids = new WeakMap(); let nid = 0;
   const idOf = (o) => { let i = ids.get(o); if (!i) ids.set(o, (i = ++nid)); return i; };
@@ -885,7 +938,16 @@ function dxrGl(core) {
   function recTap(st) {
     const R = st.r, g = st.g;
     return (self, name, args) => {
-      if (self !== st.gl || g.internal > 0 || g.replaying || st.dead) return;
+      if (self !== st.gl || g.internal > 0 || st.dead) return;
+      if (g.replaying) {
+        // a replayed call: not recorded again, but the uniform shadow must follow it, draw by draw (a capture during
+        // a replay reads the value each uniform has AT that draw, not the frame's last one: per-draw model matrices)
+        if (name.charCodeAt(0) === 117 && name.startsWith('uniform') && name !== 'uniformBlockBinding' && g.prog) {
+          const nm = st.rec.loc.get(args[0]);
+          if (nm !== undefined) { let m = g.uv.get(g.prog); if (!m) g.uv.set(g.prog, (m = new Map())); m.set(nm, [name, Array.from(args)]); }
+        }
+        return;
+      }
       const n = args.length;
       let a = null;
       const sp = srcSpan(name);
@@ -920,13 +982,14 @@ function dxrGl(core) {
     };
   }
   // The end of a page frame that drew to the screen: it becomes the frame a replay draws.
-  function recFrame(st) {
+  function recFrame(st, f) {
     const R = st.r;
     if (!R) return;
     // a 'frame' with no draw of the page's (the adapter's own repaint on wake) keeps the last real one
     let drew = R.over;
     for (let i = 0; !drew && i < R.cur.length; i += 2) if (R.cur[i].charCodeAt(0) === 100 /* d */ && R.cur[i].startsWith('draw')) drew = true;
     if (!drew) return;
+    R.lastHist = !!(f && f.hist);
     R.last = R.over ? null : R.cur;
     R.why = R.over ? `the page's frame is over ${REC.MAX_CALLS} calls` : null;
     R.cur = []; R.over = false; R.frames++;
@@ -956,15 +1019,29 @@ function dxrGl(core) {
   // The object test is waiting on the surface read, and the read needs the page's draws issued again.
   function surfWants(st) {
     if (st.verdict && st.verdict.done) return false;
-    return surfPending(st, true);
+    // captures in flight count too: a fence's status reaches the page only as the context keeps presenting frames
+    // (measured: with the page idle and no replay, the last 8 captures of a Sketchfab model sat unread for 15 s+)
+    return surfPending(st, false);
   }
   // Draws of the scene's recent frames not read yet: 'new' (not captured: a copy linking, the frame's budget
   // spent), and with captures in flight too unless onlyNew.
   function surfPending(st, onlyNew) {
     const S = st.sf;
     if (!S || !S.on || S.why || S.frozen || !S.lastKeys) return false;
-    for (const k of S.lastKeys) { const p = S.parts.get(k); if (p && (p.st === 'new' || (!onlyNew && p.st === 'capt'))) return true; }
+    for (const k of S.lastKeys) {
+      const p = S.parts.get(k);
+      if (p ? p.st === 'new' || (!onlyNew && p.st === 'capt') : roomFor(S)) return true;
+    }
     return false;
+  }
+  // A draw of the scene's recent frames that has no part yet can still get one: the table has room, or holds
+  // parts of draws the scene no longer makes (evictParts). Once the window of recent frames has moved past a
+  // loading screen's draws (the replays advance it too), they are forgotten and the scene's own draws are read.
+  function roomFor(S) {
+    if (S.parts.size < SURF.MAX_PARTS) return true;
+    for (const k of S.parts.keys()) if (!S.seen.has(k)) return true;
+    // full of recent draws: those of a loading screen age out of the window as frames (or replays) go by
+    return S.camf - S.fullAt < 2 * SURF.KEEP;
   }
   // The parts table is full: forget the draws the scene no longer makes (a loading screen's, a level of
   // detail since swapped), so the scene's own draws can be read.
@@ -974,6 +1051,8 @@ function dxrGl(core) {
       if (S.seen.has(k) || S.keys.has(k)) continue;
       dropCapture(st.gl, p); S.parts.delete(k); S.evicted++;
     }
+    // the overflow so far was those forgotten draws' (a loading screen): it no longer counts against the scene
+    if (S.parts.size < SURF.MAX_PARTS) { S.fullAt = -1; S.ovfFrame = -1e9; }
   }
   // Replays the last recorded page frame now; the replay's frame stats, or null when there is none.
   // STATE: no query (every getParameter / getError is a round trip to the GPU process; ~0.5-5 ms each on a slow
@@ -992,7 +1071,8 @@ function dxrGl(core) {
     const f0 = g.frame;
     g.frame = newFrame();
     g.replaying = true;
-    const L = R.last, C = R.cur;
+    const C = R.cur, L = R.last;
+    // (a temporal pass's history is this frame's picture in a replay: historySub)
     try {
       for (let i = 0; i < L.length; i += 2) { const fn = gl[L[i]]; try { apply(fn, gl, L[i + 1]); } catch (e) { /* a deleted object: GL drops the call */ } }
       for (let i = 0; i < C.length; i += 2) { if (NO_REAPPLY.test(C[i])) continue; const fn = gl[C[i]]; try { apply(fn, gl, C[i + 1]); } catch (e) { /* ignore */ } }
@@ -1147,12 +1227,12 @@ function dxrGl(core) {
   // triangles inside the captured range. A draw that fails, an instanced draw, or one past SURF.MAX_PARTS is
   // UNREAD and counts as other geometry (the page is then object-like at most). No transform feedback, or no
   // draw that could be read: the core is told why (set.none) and the rig stays the camera's.
-  const SURF = { CAP_V: 131072, MAX_IDX: 600000, PART_PTS: 2048, PART_TRIS: 24000, POINTS: 12000, BUDGET_MS: 4, READ_MS: 4, IDLE_MS: 24, WAIT_MS: 12, STALL_MS: 8000, MAX_PARTS: 256, LINKS_PER_FRAME: 2, FLAT_TRIS: 16, APART: 0.02, KEEP: 30 };
+  const SURF = { CAP_V: 131072, MAX_IDX: 600000, PART_PTS: 2048, PART_TRIS: 24000, POINTS: 12000, BUDGET_MS: 4, READ_MS: 4, IDLE_MS: 24, WAIT_MS: 12, STALL_MS: 15000, MAX_PARTS: 256, LINKS_PER_FRAME: 2, FLAT_TRIS: 16, APART: 0.02, KEEP: 30 };
   const TFB = 0x8C8E, TFO = 0x8E22, RAST_DISCARD = 0x8C89, COPY_READ = 0x8F36, ELEMENT = 0x8893, VAO_BINDING = 0x85B5, ELEMENT_BINDING = 0x8895;
   const TF_BINDING = 0x8E25, TF_ACTIVE = 0x8E24, TFB_BINDING = 0x8C8F, SYNC_STATUS = 0x9114, SIGNALED = 0x9119;
   function newSurf(gl) {
     const S = { on: !!(GL2 && GL2.transformFeedbackVaryings && GL2.fenceSync), why: null, copies: new WeakMap(), parts: new Map(), keys: new Set(), lastKeys: null, seen: new Map(), camf: 0, pollFrame: -1, occ: new Map(), capMs: 0, rms: 0, tries: 0, firstAt: -1, readMs: 0, skipBudget: 0,
-      overflow: 0, ovfFrame: -1e9, tick: 0, evicted: 0, gets: 0, vlim: new Map(), tf: null, vao: null, par: null, ms: 0, links: 0, set: null, setKey: '', frozen: null, D: new Map(), Dframe: -1, captured: 0, reads: 0 };
+      overflow: 0, ovfFrame: -1e9, fullAt: -1, tick: 0, evicted: 0, gets: 0, vlim: new Map(), tf: null, vao: null, par: null, ms: 0, links: 0, set: null, setKey: '', frozen: null, D: new Map(), Dframe: -1, captured: 0, reads: 0 };
     if (!S.on) S.why = 'this context cannot read its vertices back (no transform feedback)';
     try { S.par = S.on && GL2.getExtension.call(gl, 'KHR_parallel_shader_compile') ? 0x91B1 /* COMPLETION_STATUS_KHR */ : null; } catch (e) { S.par = null; }
     return S;
@@ -1197,7 +1277,7 @@ function dxrGl(core) {
     let p = S.parts.get(key);
     if (!p) {
       if (S.parts.size >= SURF.MAX_PARTS) evictParts(st);
-      if (S.parts.size >= SURF.MAX_PARTS) { S.overflow++; S.ovfFrame = S.camf; return; }
+      if (S.parts.size >= SURF.MAX_PARTS) { S.overflow++; S.ovfFrame = S.camf; if (S.fullAt < 0) S.fullAt = S.camf; return; }
       S.parts.set(key, (p = { key, st: kind === 'I' ? 'bad' : 'new', why: kind === 'I' ? 'instanced' : null }));
     }
     if (p.st !== 'new') return;
@@ -1274,7 +1354,9 @@ function dxrGl(core) {
       GL2.bindBuffer.call(gl, TFB, prevTfb);
       GL2.useProgram.call(gl, g.prog);
     }
-    p.fence = GL2.fenceSync.call(gl, 0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0); p.first = first; p.n = n; p.mode = a[0];
+    p.fence = GL2.fenceSync.call(gl, 0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+    GL2.flush.call(gl); // a fence only signals once it reaches the GPU: on an idle page nothing else flushes it
+    p.first = first; p.n = n; p.mode = a[0];
     p.Pinv = core.invert4(g.P); p.ref = g.replaying ? g.affPrev : g.aff; // a replay draws the last page frame's camera
     if (kind === 'E' || kind === 'R') { p.ebo = ebo; p.count = kind === 'E' ? a[1] | 0 : a[3] | 0; p.itype = kind === 'E' ? a[2] : a[4]; p.ioff = kind === 'E' ? a[3] | 0 : a[5] | 0; }
     else { p.ebo = null; p.count = n; }
@@ -1545,17 +1627,17 @@ function dxrGl(core) {
     if (done) { if (S.frozen === true) return null; livePose(st, S.frozen); return S.frozen; }
     surfPoll(st);
     const keys = S.lastKeys;
-    if (!keys || !keys.length) return null;
+    if (!keys || !keys.length) { S.nullWhy = 'no keys'; return null; }
     let pending = 0, unread = S.camf - S.ovfFrame < SURF.KEEP ? 1 : 0; // draws past SURF.MAX_PARTS in the scene's recent frames
     const use = [];
     for (const k of keys) {
       const p = S.parts.get(k);
-      if (!p) unread++;
+      if (!p) { if (roomFor(S)) pending++; else unread++; } // a draw with no part yet: read on a later draw / replay, unless the scene really has too many
       else if (p.st === 'new' || p.st === 'capt') pending++;
       else if (p.st === 'bad') unread++;
       else use.push(p);
     }
-    if (pending) return null; // the whole frame is read before anything is decided from it
+    if (pending) { S.nullWhy = `pending ${pending} of ${keys.length}`; return null; } // the whole frame is read before anything is decided from it
     // one instance drawn by several passes: the same geometry with the same points (centre, size, area) is one part
     const live = (p) => { const m = sinceCapture(st, p.ref), c = p.c; return [m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13], m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]]; };
     for (const p of use) p.lc = live(p);
@@ -1595,6 +1677,7 @@ function dxrGl(core) {
       const k = Math.min(p.k, Math.max(8, Math.round((SURF.POINTS * p.area) / total)));
       return { pts: k === p.k ? p.pts : p.pts.subarray(0, k * 3), k, stride: 3, m: p.m, name: p.key };
     });
+    if (!parts.length) S.nullWhy = `every part is stage (${use.length} read, ${skipped} stage: ${JSON.stringify(use.slice(0, 6).map((p) => [p.stage, +p.r.toPrecision(3), p.wc.map((x) => +x.toPrecision(3))]))})`;
     const set = parts.length ? { parts, other: other + unread, note: `${use.length} draw(s) read back from the page's vertex shader, ${skipped} left out as stage (${other - apart} of them other geometry)${apart ? `, ${apart + 1} separate objects` : ''}${unread ? `, ${unread} unread` : ''}` } : null;
     S.set = set; S.setKey = setKey;
     return set;
@@ -1623,7 +1706,7 @@ function dxrGl(core) {
     for (const p of S.parts.values()) { n[p.st]++; if (p.why) why[p.why] = (why[p.why] || 0) + 1; }
     const parts = DEV ? [...S.parts.values()].filter((p) => p.st === 'done').slice(0, 40).map((p) => ({ key: p.key, tris: p.tris, area: +p.area.toPrecision(3), c: p.c.map((x) => +x.toPrecision(4)), r: +p.r.toPrecision(3), ext: p.ext.map((x) => +x.toPrecision(3)), inView: p.inView, stage: p.stage })) : undefined;
     return { on: S.on, why: S.why, parts: S.parts.size, ...n, frameKeys: S.lastKeys ? S.lastKeys.length : 0, overflow: S.overflow, captured: S.captured, reads: S.reads, unread: why, tries: S.tries, capMs: +S.capMs.toFixed(1), readMs: +S.readMs.toFixed(1), gets: S.gets, evicted: S.evicted, skipBudget: S.skipBudget, sinceFirst: S.firstAt < 0 ? null : Math.round(now() - S.firstAt), camf: S.camf,
-      set: S.set ? S.set.note : null, frozen: !!S.frozen, list: parts };
+      set: S.set ? S.set.note : null, frozen: !!S.frozen, nullWhy: S.nullWhy || null, list: parts };
   }
 
   // ------------------------------------------------------------ the adapter hooks the core calls
@@ -1673,10 +1756,12 @@ function dxrGl(core) {
       if (!S || !surfPending(st, false)) return false;
       let bad = 0;
       for (const p of S.parts.values()) if (p.st === 'bad') bad++;
-      const sig = S.captured * 1e6 + S.reads * 1e3 + bad;
+      const sig = S.captured * 1e6 + S.reads * 1e3 + bad + S.evicted * 1e9 + S.parts.size * 1e12;
       const t = now();
       if (sig !== S.progSig || !S.progAt) { S.progSig = sig; S.progAt = t; }
-      return t - S.progAt < SURF.STALL_MS;
+      const ok = t - S.progAt < SURF.STALL_MS;
+      if (!ok) warnOnce('gl-surf-stall', `GL-level: the surface read made no progress for ${SURF.STALL_MS} ms (${JSON.stringify({ parts: S.parts.size, captured: S.captured, reads: S.reads, bad, keys: S.lastKeys && S.lastKeys.length, camf: S.camf })}): the object test decides from what there is`);
+      return ok;
     },
     fakeViewParams(st) { const f = frustumOf(st.g.P || IDENT); return { near: f.near, far: f.far, t: f.near * f.tan, aspect: st.L.w / (st.L.h || 1) }; },
     beforeActive(st) {
@@ -1702,7 +1787,10 @@ function dxrGl(core) {
       if (g.drewSince) { g.drewSince = false; return; }
       // the page drew nothing since the last session frame: its last frame again, with the current eyes,
       // when the pair it was drawn with moved or the surface read is waiting on its draws (REPLAY, above)
-      if (st.r && st.r.last) { const sw = surfWants(st); if ((sw || keyMoved(st)) && replayFrame(st, sw)) return; }
+      if (st.r && st.r.last) {
+        const R = st.r, sw = surfWants(st), mv = keyMoved(st);
+        if ((sw || mv) && replayFrame(st, sw)) return;
+      }
       const c = g.copy, R = st.R;
       if (!c || !R || c.w !== R.W || c.h !== R.H) return;
       if (paint(st, c, 0, 0, c.w, c.h, 0, 0, c.w, c.h)) {
@@ -1757,7 +1845,7 @@ function dxrGl(core) {
       last: { clip: f.clip, draws: f.draws, cam: f.cam, camScreen: f.camScreen, camChain: f.camChain, doubled: f.doubled, single: f.single, screen: f.screen, viewports: [...f.vps] },
       ow: g.ow, affKeys: g.affPrev ? [...g.affPrev.keys()] : null, twins: (st.made || []).length, target: g.tgt ? g.tgt.map((x) => +x.toPrecision(4)) : null, msaa: st.msaa === undefined ? null : st.msaa,
       surface: surfStats(st),
-      replay: st.r ? { frames: st.r.frames, calls: st.r.calls, last: st.r.last ? st.r.last.length / 2 : 0, lossy: st.r.lossy, replays: st.r.replays, ms: +st.r.ms.toFixed(1), cur: st.r.cur.length / 2, why: st.r.why, lastFrame: st.lastReplay ? { draws: st.lastReplay.draws, cam: st.lastReplay.cam, doubled: st.lastReplay.doubled, screen: st.lastReplay.screen } : null } : null,
+      replay: st.r ? { frames: st.r.frames, calls: st.r.calls, last: st.r.last ? st.r.last.length / 2 : 0, lossy: st.r.lossy, hist: !!st.r.lastHist, hsubs: st.r.hsubs || 0, replays: st.r.replays, ms: +st.r.ms.toFixed(1), cur: st.r.cur.length / 2, why: st.r.why, lastFrame: st.lastReplay ? { draws: st.lastReplay.draws, cam: st.lastReplay.cam, doubled: st.lastReplay.doubled, screen: st.lastReplay.screen } : null } : null,
     };
   }
   // The 2:1 store (core.realSizeFor), the page keeping its mono view of it.
@@ -1781,6 +1869,7 @@ function dxrGl(core) {
   if (core.cfg.dev) {
     window.__dxrGlState = () => [...states.values()][0];
     window.__dxrGlId = (o) => idOf(o);
+    window.__dxrGlReplayTrace = () => { const st = [...states.values()][0]; if (!st) return null; st.g.trace = []; replayFrame(st, false); const t = st.g.trace; st.g.trace = null; return t; };
     window.__dxrGlKey = () => { const st = [...states.values()][0]; if (!st) return null; const k = eyeKey(st), o = st.g.drawnKey; return { now: k && Array.from(k), drawn: o && Array.from(o), moved: keyMoved(st) }; };
     window.__dxrGlTrace = (fetch) => { for (const st of states.values()) { if (fetch) return st.lastTrace || null; st.g.traceNext = true; } return null; };
     window.__dxrGlGrab = (which) => {

@@ -47,7 +47,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const stateOf = () => page.evaluate(() => {
   const A = window.__dxrAuto3D; if (!A) return null;
   const S = A.state(), r = S.renderers.find((x) => x.engine === 'WebGL');
-  return r && { active: r.active, why: r.why, flat: r.flatReason, verdict: r.verdict, rig: S.rigMode, glass: r.glass, rampK: r.rampK, src: r.convergenceSource, conv: r.convergence, stats: r.stats, surface: r.gl && r.gl.surface && { ...r.gl.surface, list: undefined }, frames: r.gl && r.gl.frames, rigScale: r.rigScale };
+  return r && { active: r.active, why: r.why, flat: r.flatReason, verdict: r.verdict, rig: S.rigMode, glass: r.glass && { d: r.glass.d, lo: r.glass.lo, hi: r.glass.hi, note: r.glass.note }, rampK: r.rampK, src: r.convergenceSource, via: r.convergenceVia, conv: r.convergence, tgt: r.gl && r.gl.target, ow: r.gl && r.gl.ow, stats: r.stats, surface: r.gl && r.gl.surface && { ...r.gl.surface, list: undefined }, frames: r.gl && r.gl.frames, rigScale: r.rigScale };
 });
 // the copy (side by side), and how the two halves differ: mean |L - R| over the eye, and its signature
 const grab = (tag) => page.evaluate(() => {

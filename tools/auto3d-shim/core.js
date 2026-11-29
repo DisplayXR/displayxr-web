@@ -107,6 +107,8 @@ function dxrCore(cfg, cap, S) {
     strictObject: true,  // false: any page target not in an open scene is an object, as 0.7.13 (A/B)
     settleMs: 1000,      // the surface set must be unchanged for this long before the verdict ...
     settleMaxMs: 8000,   // ... or this long since the activation's first look (a page that never settles: not an object)
+    settleMoveMs: 12000, // ... and while the camera target still moves (an intro, an easing convergence), up to this long (v0.9.2)
+    glReplayHistory: true, // GL level: in a replay, a temporal pass's history is this frame's picture (historySub, v0.9.2; false: A/B)
     settleHoldMs: 90000, // ... unless the adapter's surface read is still under way (ad.surfacePending: progressing): held up to this long (v0.9.2)
     objFitMax: 1.3,      // the subject's radius about the target is at most this x the frame's half-size there ...
     objFitMin: 0.08,     // ... at least this x (a speck is not the point of the page) ...
@@ -1242,7 +1244,8 @@ function dxrCore(cfg, cap, S) {
     let held = false;
     try { held = typeof st.ad.surfacePending === 'function' && now() - V.t0 < T.settleHoldMs && !!st.ad.surfacePending(st); } catch (e) { held = false; }
     const t = now(), late = t - V.t0 >= T.settleMaxMs && !held, d = st.conv.d || 0;
-    if (!s || !(d > 0)) return late ? finish(false, false, 'no camera target to measure from') : null;
+    const capped = t - V.t0 >= T.settleHoldMs;
+    if (!s || !(d > 0)) return late && !(held && !capped) ? finish(false, false, 'no camera target to measure from') : null;
     const F = stageFrame(s, d);
     // The target must have been STILL for the settle time. A page that sets its camera and its controls'
     // target while it loads moves it once or twice (three.js's glTF example): that restarts the wait, it
@@ -1253,7 +1256,15 @@ function dxrCore(cfg, cap, S) {
     if (!V.tgt || Math.hypot(F.tx - V.tgt[0], F.ty - V.tgt[1], F.tz - V.tgt[2]) > 0.001 * d) V.tgtAt = now();
     V.tgt = [F.tx, F.ty, F.tz];
     V.moved = now() - V.tgtAt < T.settleMs;
-    try { set = st.ad.coreSet(st, s, { d }); } catch (e) { set = null; }
+    // the motion clock: from the last time the target was at rest for the settle time (it starts at the first look)
+    if (!V.moved || !V.moveT0) V.moveT0 = t;
+    if (held && !capped) return null; // v0.9.2: never a verdict from a partial set while the read progresses
+    // AT REST (v0.9.2): the test measures a settled scene with its target at rest. A viewer that plays an intro
+    // (an orbit, a dolly in) or whose convergence is still easing has a target that moves for a while and then
+    // rests: the verdict WAITS for it (the rig flat meanwhile), up to T.settleMoveMs; only a target still
+    // moving then is 'a target that moves' (a follow camera, a scripted path).
+    if (V.moved && t - V.moveT0 < T.settleMoveMs && !capped) return null;
+    try { set = st.ad.coreSet(st, s, { d }); } catch (e) { set = null; warnOnce('verdict-set', 'object test: reading the scene surface threw', e); }
     if (set && set.none) return finish(false, false, set.none); // the adapter knows it cannot read this scene's surface
     if (set !== V.set) { V.set = set; V.since = t; }
     const quiet = !(guard.loading && guard.loading(t));
@@ -1261,7 +1272,7 @@ function dxrCore(cfg, cap, S) {
     // The overlay watch needs three looks to see page elements follow the camera: wait for them (at
     // most until the cap), so a page with hotspots never starts on the display rig.
     if (!late && !st.overlayTracked && !(st.ovl && st.ovl.looks >= 3) && t - V.t0 < 2500) return null;
-    if (!set) return finish(false, false, 'no subject found in the scene');
+    if (!set) return finish(false, false, `no subject found in the scene${held ? '' : capped ? ' (the surface read did not finish in time)' : ''}`);
     if (V.moved) return finish(false, false, 'the camera target moves (a follow camera, a pan or a scripted path)');
     // The subject's radius about the target: the 95th percentile of its points' distance.
     let n = 0;
@@ -1279,6 +1290,7 @@ function dxrCore(cfg, cap, S) {
     }
     const R = selectKth(r, n, Math.min(n - 1, Math.floor(0.95 * (n - 1))));
     V.R = R; V.Rf = F.Rf;
+    V.d = d; V.src = st.conv.src;
     V.F = F; // the frame the subject was recognised in: the stage test keeps using it (a zoom must not change which parts count)
     const fit = R / F.Rf;
     if (!(fit <= T.objFitMax)) return finish(false, false, `the scene is larger than the frame (${fit.toFixed(2)} x)`);

@@ -1159,9 +1159,13 @@ last value of each, kept by name from its own calls) instead of a `getUniform` r
 vertex range is read once per vertex array, from the buffer sizes the sentinel saw uploaded. **The read does not depend
 on the page continuing to draw** (v0.9.2): a draw not captured yet is captured from the adapter's own replay of the
 page's last frame (below), and the strict object test **holds its verdict** past its 8 s cap while the read is still
-making progress (`ad.surfacePending`: a draw captured, read or given up on within the last 8 s; at most 90 s,
+making progress (`ad.surfacePending`: a draw captured, read or given up on within the last 15 s; at most 90 s,
 `T.settleHoldMs`). v0.9.1 froze the set at the 8 s cap, so a viewer that went idle within a few frames of load (a
-cached reload of a Sketchfab embed) had most of its draws unread and got `no subject found in the scene`, camera rig. Measured on a Sketchfab car model (188 camera draws, 121
+cached reload of a Sketchfab embed) had most of its draws unread and got `no subject found in the scene`, camera rig.
+The verdict is also taken **at rest** (v0.9.2): while the camera target moves (a viewer's intro orbit or dolly, or the
+estimator's convergence still easing) the test waits, the rig flat, up to `T.settleMoveMs` (12 s), and only a target
+still moving then is `the camera target moves`. A capture made during a replay takes each uniform's value AT that
+draw (the uniform shadow follows the replayed calls too), so per-draw model matrices are right. Measured on a Sketchfab car model (188 camera draws, 121
 parts after merging): all read in ~7 s of its load, ~0.8 s of capture and ~0.5 s of read-back spread over ~120 page
 frames; its frame rate converted afterwards unchanged (59.5 vs 59.5 fps in 2D, headless). Between reads the parts follow the
 camera through the motion of the page's rigid model-view matrices since their capture (the change most of them agree
@@ -1200,9 +1204,16 @@ views arriving, every step of the depth fade, a head move) or the object test is
 state is queried around it (each query is a round trip to the GPU process): the replay ends where the page's frame
 left the context, and the page's calls since that frame (state only) are applied again, so the context is as the
 page left it; one `getError` drains what a replayed call on an object the page deleted since may raise. Otherwise the
-copy is repainted. Harness: `gl-od-rest` (the page idle from before the eyes: a correct pair at rest, following the
+copy is repainted. **A temporal pass** (TAA, a progressive accumulator: a chain texture sampled before anything drew into it in
+the frame, i.e. last frame's history) cannot be replayed as recorded: its blend weight is the page's (an accumulator's
+1/n keeps falling while the page's camera rests), so it would blend a history drawn with other eyes into each eye
+forever (the panel's doubled antenna: the left eye's picture in the right eye). In a replay the history sampler is
+bound to the same-sized chain texture the pass also samples that was drawn this frame (its input; for eye 1, its
+twin), so the pass outputs its input: sharp, each eye its own, no temporal smoothing in replayed frames (`historySub`;
+page frames keep the page's TAA). Harness: `gl-od-taa` (`DXR_AB=1` adds `gl-od-taa-ab`, `T.glReplayHistory` false: the
+ghost); `gl-od-rest` (the page idle from before the eyes: a correct pair at rest, following the
 eyes with no page frame), `gl-od-object` (the surface read finished from replays: object, display rig);
-`test/gl-level/probe-rest.mjs` runs the same checks on a live page, first load and reloads.
+`test/gl-level/probe-rest.mjs` runs the same checks on a live page, first load and reloads; `probe-taa.mjs` saves both eyes' crops of a region and a trace of one replay.
 
 **Extension points** (`GLX` in `gl-adapter.js`, for another renderer folded in later): `cameraOf` (which uniform
 values are the camera), `isSeedTarget` (which framebuffers hold the picture), `isInfinite`, `single` (a draw that
