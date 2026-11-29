@@ -56,8 +56,9 @@ no engine: no other window key, no other prototype descriptor, no timer, `'pc' i
    never on a page without Babylon).
 
 5. (v0.9.0, the GL-level fallback, `cfg.engines.gl !== false`) on each **WebGL2** context, from its creation:
-   own-property wrappers for the calls the GL-level adapter hooks (`GL_HOOKS` in `sentinel.js`), which only
-   forward until a context is converted, and one 2 s timer per such context (re-armed every 2 s while its
+   own-property wrappers for the calls the GL-level adapter hooks (`GL_HOOKS` in `sentinel.js`) and, since v0.9.2,
+   for every other call that changes state (not queries, object creation / deletion, shader compilation or pixel
+   uploads: `GL_NO_REC`), which only forward until a context is converted, and one 2 s timer per such context (re-armed every 2 s while its
    canvas is small or detached, at most 30 times). They come off when an engine adapter claims the canvas.
 
 Plus one `MutationObserver` on the document (not page-visible; it arms `<canvas>` elements as they are
@@ -121,7 +122,7 @@ the v0.3 single-depth migration); `window.__dxrAuto3DTestCfg` is read only there
 | `babylon-adapter.js` | `dxrBabylon(core)` (v0.7.0): takes the engine the sentinel found (`consider(engine, how, ns)`), hooks its scenes as they are created, and renders both eyes through the engine's own camera-rig path (two eye cameras on `RIG_MODE_CUSTOM`, as Babylon's WebXR camera does). Sizes the store to the element's device pixels through the engine's hardware scaling level (picking is in store pixels), supplies bounds from the scene's meshes. See [Babylon.js](#babylonjs-7--9x-webgl2-webgl1-webgpu-v070) |
 | `gl-tap.js` | `dxrGlTap(core)` (v0.8.4): the GENERIC WebGL tap, engine-agnostic. `tap(gl, hooks)` wraps ONE context (own, non-enumerable properties on that context and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` / `WEBGL_multi_draw` objects; no prototype), reports each page frame (draws on screen, draws carrying a clip matrix, each tile's model-origin clip position, sampled vertex positions) and, while `tap.stereo = { k: [kL, kR], C }`, issues every screen draw once per eye into the halves: clip matrices get `row0 += k · (row3 − C · e_w)` (an off-axis eye, the shear in the matrix: no seam), matrix-less draws (labels, icons, full-screen passes) go into both halves unchanged (at the glass), a draw sampling a texture the tap filled side by side is copied through once. `tap.replay()` redraws the page's last screen frame from its recorded calls (state saved and restored around it). See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
 | `globe-adapter.js` | `dxrGlobe(core, glTap)` (v0.8.4): the globe-specific part on that tap: recognition of a TILED WORLD by behaviour (many per-draw clip matrices, their tiles on one surface with relief in view), the world rig (`ad.world()`: open scene, camera rig, fixed focus), the focus rule (the surface at the centre of the view, from sampled vertices, capped at 2 × the nearest surface), replay where the core needs a frame the page did not draw. See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
-| `gl-adapter.js` | `dxrGl(core)` (v0.9.0): the GL-level fallback for a WebGL2 canvas no engine adapter claims (`consider(canvas, gl, rec)` from the sentinel). Per-eye twins of the page's screen-shaped render targets, the camera matrix recognised by value, the orbit pivot read from the camera's motion, the surface read back through the page's vertex shader (v0.9.1). See [the GL level](#pages-no-engine-adapter-recognises-the-gl-level-v090-gl-adapterjs-the-surface-v091) |
+| `gl-adapter.js` | `dxrGl(core)` (v0.9.0): the GL-level fallback for a WebGL2 canvas no engine adapter claims (`consider(canvas, gl, rec)` from the sentinel). Per-eye twins of the page's screen-shaped render targets, the camera matrix recognised by value, the orbit pivot read from the camera's motion, the surface read back through the page's vertex shader (v0.9.1), the page's last frame recorded and replayed with the current eyes when it stops drawing (v0.9.2). See [the GL level](#pages-no-engine-adapter-recognises-the-gl-level-v090-gl-adapterjs-the-surface-v091-replay-v092) |
 | `build.mjs` | the build above; `--check` for drift |
 
 **Convergence: the page's target first.** When the page says what it is looking at, that is the
@@ -1081,7 +1082,7 @@ vanish: the projection is not the last word on the position there. Converting it
 shader's data flow (which matrix reaches `gl_Position`), uniform names for programs linked before the
 tap is installed, and a recognition of its own: out of scope here.
 
-### Pages no engine adapter recognises: the GL level (v0.9.0, `gl-adapter.js`; the surface v0.9.1)
+### Pages no engine adapter recognises: the GL level (v0.9.0, `gl-adapter.js`; the surface v0.9.1; replay v0.9.2)
 
 The fallback for a **WebGL2** canvas whose engine none of the adapters above recognises (first target:
 Sketchfab's viewer, its own engine, embed iframe and model page). Decided by **behaviour**, never by a site
@@ -1089,9 +1090,12 @@ list: the adapter watches the canvas's WebGL calls and converts only a canvas dr
 
 **Taking a canvas.** The sentinel wraps the hooked calls (`GL_HOOKS`) on every WebGL2 context **at its
 creation** (own properties of that context, never a prototype): engines cache method references when they
-build their programs (Sketchfab does), so a wrapper installed later never sees their uniform uploads. Until
-the core attaches handlers the wrappers only forward, and record three things that cannot be read back later
-(a texture's size and format, a uniform location's name). 2 s after the context was created (re-checked every
+build their programs (Sketchfab does), so a wrapper installed later never sees their uniform uploads. Since
+v0.9.2 every other state-setting call is wrapped the same way, for the replay below (measured on Sketchfab:
+every `uniform*()` setter but `uniformMatrix4fv` went past an own property installed 8 s after load,
+`test/gl-level/probe-cache.mjs`). Until the core attaches handlers the wrappers only forward, and record four
+things that cannot be read back later without a round trip (a texture's size and format, a uniform location's
+name, a buffer's size). 2 s after the context was created (re-checked every
 2 s, 30 times), a canvas in the document bigger than 300 × 150 that no adapter has claimed is handed to the
 core's GL-level adapter (`signal('WebGL')`: on such a page the core is parsed). An engine adapter that claims
 the canvas later wins: the GL-level adapter backs off for good (`core.claims`, harness `gl-three-untouched`).
@@ -1147,8 +1151,17 @@ format or decode is assumed. A draw is read **once**, keyed by its vertex array,
 its occurrence in the frame (the same mesh drawn again with another model matrix is another instance; the same
 instance redrawn by a depth pre-pass and a colour pass reads back the same points and is merged into one part). The
 scene is the draws of the last 30 frames that drew with the camera. At most 4 ms of captures and 4 ms of read-backs
-per page frame (one capture can overrun it: its cost is mostly the uniform reads), and only until the object test has
-decided: the set is then frozen and nothing more is read. Measured on a Sketchfab car model (188 camera draws, 121
+per page frame (one capture can overrun it), 24 ms per replay and 12 ms per page frame while the object test waits on
+the read (the depth is flat until it decides), and only until the object test has decided: the set is then frozen and
+nothing more is read. Since v0.9.2 the copy gets the vertex shader's uniforms from the **uniform shadow** (the page's
+last value of each, kept by name from its own calls) instead of a `getUniform` round trip per uniform per capture
+(`getUniform` once per program for a uniform the page has not set since the adapter took the context), and a geometry's
+vertex range is read once per vertex array, from the buffer sizes the sentinel saw uploaded. **The read does not depend
+on the page continuing to draw** (v0.9.2): a draw not captured yet is captured from the adapter's own replay of the
+page's last frame (below), and the strict object test **holds its verdict** past its 8 s cap while the read is still
+making progress (`ad.surfacePending`: a draw captured, read or given up on within the last 8 s; at most 90 s,
+`T.settleHoldMs`). v0.9.1 froze the set at the 8 s cap, so a viewer that went idle within a few frames of load (a
+cached reload of a Sketchfab embed) had most of its draws unread and got `no subject found in the scene`, camera rig. Measured on a Sketchfab car model (188 camera draws, 121
 parts after merging): all read in ~7 s of its load, ~0.8 s of capture and ~0.5 s of read-back spread over ~120 page
 frames; its frame rate converted afterwards unchanged (59.5 vs 59.5 fps in 2D, headless). Between reads the parts follow the
 camera through the motion of the page's rigid model-view matrices since their capture (the change most of them agree
@@ -1163,22 +1176,40 @@ flat part larger than the frame, far larger, off the frame), plus two that a dra
   (within 2 % of the subject's size) are one group, and every further group holding 2 % or more of the area is
   another object: the page is then object-like at most (camera rig, core focus). Detached specks below 2 % are ignored.
 
-Unread draws (instanced, a program that would not copy or link, past 256 distinct draws) count as other geometry, so a
-page with any is never on the display rig. A context with no transform feedback, or a scene none of whose draws can be
+Unread draws (instanced, a program that would not copy or link, past 256 distinct draws in the scene's recent frames:
+the table forgets the draws the scene no longer makes, a loading screen's, before it counts one) count as other
+geometry, so a page with any is never on the display rig. A context with no transform feedback, or a scene none of whose draws can be
 read, tells the core why (`set.none`, logged as the object test's reason) and keeps the camera rig. The diagnostics are
 in `state().renderers[].gl.surface` (parts read, unread and why, the set's note). Not done: a bounding-volume fallback
 (the raw vertex bytes cannot be trusted without the decode, which only the shader knows).
 
-**Redraw every frame.** The composed store is copied at the end of every page frame and replayed on a session
+**Redraw every frame.** The composed store is copied at the end of every page frame and repainted on a session
 frame the page drew nothing for; the copy also gives the go-live cover (on `flipIdle`), the mono frame at
 turn-off and the out-cover.
+
+**Replay (v0.9.2): a page that renders on demand.** A viewer that stops drawing once its picture settles
+(Sketchfab) often draws its last frame before the session has located any eyes, or before the scale and the depth
+fade: the copy of it is a flat pair, and it stays flat, and frozen while the viewer's head moves, until the user
+drags (the panel, 2026-11-28: "no depth until I started dragging"). So the adapter **records** the page's frame
+(every state-setting call through the sentinel's wrappers, arguments copied, only the range a `srcOffset` / length
+names; not queries, creation / deletion, shader compilation, pixel uploads, a `bufferData` that only allocates, or
+an upload over 512 KB, which keep what the page put there) and, on a session frame the page drew nothing for,
+**replays** it through its own handlers, i.e. with the camera draws doubled with the **current** eyes, whenever the
+eye pair the store was drawn with has moved (the located eyes, the runtime's shears, the rig's focal, over 2e-4: the
+views arriving, every step of the depth fade, a head move) or the object test is waiting on draws not read yet. No
+state is queried around it (each query is a round trip to the GPU process): the replay ends where the page's frame
+left the context, and the page's calls since that frame (state only) are applied again, so the context is as the
+page left it; one `getError` drains what a replayed call on an object the page deleted since may raise. Otherwise the
+copy is repainted. Harness: `gl-od-rest` (the page idle from before the eyes: a correct pair at rest, following the
+eyes with no page frame), `gl-od-object` (the surface read finished from replays: object, display rig);
+`test/gl-level/probe-rest.mjs` runs the same checks on a live page, first load and reloads.
 
 **Extension points** (`GLX` in `gl-adapter.js`, for another renderer folded in later): `cameraOf` (which uniform
 values are the camera), `isSeedTarget` (which framebuffers hold the picture), `isInfinite`, `single` (a draw that
 must stay single on a chain target), `target` (the convergence target).
 
-**What a page can see of it, beyond the core's usual items:** the `GL_HOOKS` own-property wrappers on its WebGL2
-contexts (from creation; removed when another adapter claims the canvas), `drawingBufferWidth` /
+**What a page can see of it, beyond the core's usual items:** the own-property wrappers on its WebGL2
+contexts (`GL_HOOKS` and the state-setting calls; from creation; removed when another adapter claims the canvas), `drawingBufferWidth` /
 `drawingBufferHeight` own accessors on the converted context while live (they report the mono size), the canvas
 `width` / `height` virtualisation and the 2:1 store while live. No DOM element beyond the core's cover, chip and
 `data-dxr-auto3d` marker. While the surface is read (until the object test decides): the

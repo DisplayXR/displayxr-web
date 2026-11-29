@@ -107,6 +107,7 @@ function dxrCore(cfg, cap, S) {
     strictObject: true,  // false: any page target not in an open scene is an object, as 0.7.13 (A/B)
     settleMs: 1000,      // the surface set must be unchanged for this long before the verdict ...
     settleMaxMs: 8000,   // ... or this long since the activation's first look (a page that never settles: not an object)
+    settleHoldMs: 90000, // ... unless the adapter's surface read is still under way (ad.surfacePending: progressing): held up to this long (v0.9.2)
     objFitMax: 1.3,      // the subject's radius about the target is at most this x the frame's half-size there ...
     objFitMin: 0.08,     // ... at least this x (a speck is not the point of the page) ...
     objStandoff: 1.2,    // ... and the camera stands at least this x that radius from the target
@@ -313,6 +314,9 @@ function dxrCore(cfg, cap, S) {
   //                               the camera moves through (the globe part: a tiled globe / map), or null.
   //                               The open scene then latches at once with that reason (fixed focus, real
   //                               scale, camera rig: one rig per page), with no estimator and no object test
+  //   coreSet(s, ref)?         -> OPTIONAL: the subject's surface points (objectVerdict, coreGlass), or null
+  //   surfacePending()?        -> OPTIONAL (v0.9.2): true while that surface read is still under way; the
+  //                               strict object test then holds its verdict past T.settleMaxMs (T.settleHoldMs)
   //   describe()             -> { page, real } for state()
   //   surface()                -> the canvas's graphics-API SURFACE (surface.js): core.surfaces.gl(gl) or
   //                               core.surfaces.gpu({ device, context, flush, alphaMode }), or null while
@@ -1141,7 +1145,7 @@ function dxrCore(cfg, cap, S) {
       const waitMs = med > 0 || (quiet && st.inView > 0) ? T.scaleMaxWaitMs : Math.max(T.scaleMaxWaitMs, +T.scaleLoadMaxMs || 0);
       const late = t - W.t0 >= waitMs; // from this activation's first estimate (the flip)
       if (!(consistent && quiet) && !late) return;
-      if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !late && !objectVerdict(st)) return;
+      if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !objectVerdict(st)) return; // v0.9.2: also when late (the verdict caps itself): the rig is never decided ahead of it
       const d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
       st.rigScale = { d, basis: consistent && quiet ? `estimator: ${xs.length} consistent samples` : `estimator after ${(waitMs / 1000).toFixed(0)} s${med > 0 ? (quiet ? ', samples not consistent' : ', page still loading') : ', no estimate'}` };
     }
@@ -1232,7 +1236,12 @@ function dxrCore(cfg, cap, S) {
     if (typeof st.ad.coreSet !== 'function') return finish(false, false, 'this engine gives no surface to read');
     let s = null, set = null;
     try { s = st.ad.sampler(st); } catch (e) { s = null; }
-    const t = now(), late = t - V.t0 >= T.settleMaxMs, d = st.conv.d || 0;
+    // HELD (v0.9.2): an adapter whose surface read is still under way (ad.surfacePending: draws not read back yet)
+    // keeps the verdict open past the settle cap, up to T.settleHoldMs: a page that went idle before its draws
+    // were read is not 'no subject' — the adapter reads them from its own replays. Decided once, when it can be.
+    let held = false;
+    try { held = typeof st.ad.surfacePending === 'function' && now() - V.t0 < T.settleHoldMs && !!st.ad.surfacePending(st); } catch (e) { held = false; }
+    const t = now(), late = t - V.t0 >= T.settleMaxMs && !held, d = st.conv.d || 0;
     if (!s || !(d > 0)) return late ? finish(false, false, 'no camera target to measure from') : null;
     const F = stageFrame(s, d);
     // The target must have been STILL for the settle time. A page that sets its camera and its controls'

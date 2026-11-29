@@ -102,7 +102,8 @@
 //      Babylon engine created its WebGL (WebGPU) context, a one-shot non-enumerable `_gl` (`_context`)
 //      setter on Object.prototype (only when cfg.engines.babylon !== false; never on a page without Babylon);
 //   5. (cfg.engines.gl !== false) on each WebGL2 context, from its creation, own-property wrappers for
-//      GL_HOOKS (they forward until the GL-level adapter converts the context), and one GL check timer per
+//      GL_HOOKS and, since v0.9.2, every other state-setting call (GL_NO_REC: not queries, creation / deletion,
+//      shader compilation, pixel uploads) (they forward until the GL-level adapter converts the context), and one GL check timer per
 //      such context (GL_WAIT_MS, at most GL_TRIES times); off when an engine adapter claims the canvas;
 //   and the value-only symbol marker above. No timer (other than item 5's, and, on a page that creates a WebGL
 //   context, the globe route's one-shot look above), no listener beyond one 'readystatechange' and
@@ -119,6 +120,7 @@ function dxrSentinel(cfg, cap) {
   // the captured Reflect.apply (never `.call`, which a page can patch).
   const apply = Reflect.apply;
   const defProp = Object.defineProperty;
+  const ownNames = Object.getOwnPropertyNames;
   const qsa = Document.prototype.querySelectorAll;
   const byTag = Document.prototype.getElementsByTagName;
   const getAttr = Element.prototype.getAttribute;
@@ -551,7 +553,7 @@ function dxrSentinel(cfg, cap) {
   // references still goes through them. Until the core takes the context they forward, and record what
   // cannot be read back later: texImage2D / texStorage2D (a render target's size and format, to twin it)
   // and getUniformLocation (a uniform's name, to tell the vertex shader's matrices). Cost on a WebGL2 page
-  // with no engine adapter: one extra JS call per hooked GL call. They come off (unwrap) when an engine
+  // with no engine adapter: one extra JS call per wrapped GL call (and ~300 own properties defined per context). They come off (unwrap) when an engine
   // adapter claims the canvas or the GL check gives up (a reference the page cached keeps forwarding).
   const GL_WAIT_MS = 2000, GL_TRIES = 30;
   // WebGL2RenderingContext is read only once a WebGL2 context exists: touching the interface object at document
@@ -567,12 +569,32 @@ function dxrSentinel(cfg, cap) {
     'uniformMatrix4fv', 'uniform1i', 'uniform1iv', 'drawBuffers', 'framebufferTexture2D', 'framebufferRenderbuffer', 'texImage2D', 'texStorage2D',
     'getUniformLocation', 'generateMipmap', 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer',
     'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+  // v0.9.2, the REPLAY: every other call that changes what a draw does (uniforms, buffers, vertex arrays, blend /
+  // depth / stencil state, samplers, ...) is wrapped the same way, at creation, because engines cache those too
+  // (Sketchfab: every uniform*() setter but uniformMatrix4fv went past an own property installed 8 s after load).
+  // Those wrappers only forward, and hand the call to rec.tap when the adapter has set it (the adapter records
+  // the page's last frame there, to replay it with new eyes on a page that has stopped drawing). Queries,
+  // object creation / deletion, shader compilation and pixel uploads are not wrapped (GL_NO_REC).
+  const GL_NO_REC = /^(get|is[A-Z]|check|readPixels|create|delete|finish|flush|compile|link|attach|detach|shaderSource|bindAttribLocation|transformFeedbackVaryings|validate|fenceSync|clientWaitSync|waitSync|beginQuery|endQuery|makeXRCompatible|getExtension|tex(Image|SubImage|Storage)|compressedTex|copyTex|pixelStorei|renderbufferStorage|drawingBufferStorage|constructor$)/;
+  let GL_ALL = null; // [name, records?] for every wrapped method (GL_HOOKS first)
+  // buffer target -> its binding's getParameter name (client-side state: no round trip)
+  const BUF_BINDING = { 0x8892: 0x8894, 0x8893: 0x8895, 0x8F36: 0x8F36, 0x8F37: 0x8F37, 0x88EB: 0x88ED, 0x88EC: 0x88EF, 0x8C8E: 0x8C8F, 0x8A11: 0x8A28 };
   function glRecord(canvas, ctx) {
     if (!ctx || glSeenCtx.has(ctx)) return;
     if (!GL2P) { GL2P = WebGL2RenderingContext.prototype; getParam = GL2P.getParameter; }
     if (!(ctx instanceof WebGL2RenderingContext)) return;
     glSeenCtx.add(ctx);
-    const tex = new WeakMap(), loc = new WeakMap(), own = [], slot = Object.create(null), base = Object.create(null);
+    if (!GL_ALL) {
+      const seen = new Set(GL_HOOKS);
+      GL_ALL = GL_HOOKS.map((n) => [n, !GL_NO_REC.test(n)]);
+      for (const n of ownNames(GL2P)) {
+        if (seen.has(n) || GL_NO_REC.test(n)) continue;
+        const d = gopd(GL2P, n);
+        if (d && typeof d.value === 'function') GL_ALL.push([n, true]);
+      }
+    }
+    const tex = new WeakMap(), loc = new WeakMap(), bufs = new WeakMap(), own = [], slot = Object.create(null), base = Object.create(null);
+    const R = { tex, loc, bufs, slot, base, tap: null, unwrap() { R.tap = null; for (const n in slot) delete slot[n]; for (const n of own) { try { delete ctx[n]; } catch (e) { /* ignore */ } } own.length = 0; } };
     const post = {
       texImage2D(gl, a) {
         if (a[0] !== 0x0DE1 || a.length < 8 || typeof a[3] !== 'number' || typeof a[4] !== 'number') return; // TEXTURE_2D, the sized form
@@ -588,8 +610,20 @@ function dxrSentinel(cfg, cap) {
         if (t) tex.set(t, { k: 'sto', levels: a[1], ifmt: a[2], w: a[3], h: a[4] });
       },
       getUniformLocation(gl, a, r) { if (r) loc.set(r, String(a[1])); },
+      // a buffer's size in bytes (v0.9.2: the surface read's vertex range, with no getBufferParameter round trip)
+      bufferData(gl, a) {
+        const bind = BUF_BINDING[a[0]];
+        if (!bind) return;
+        const b = apply(getParam, gl, [bind]);
+        if (!b) return;
+        const d = a[1];
+        let n = 0;
+        if (typeof d === 'number') n = d;
+        else if (d && typeof d.byteLength === 'number') n = typeof d.BYTES_PER_ELEMENT === 'number' ? ((a[4] | 0) > 0 ? a[4] : d.length - (a[3] | 0)) * d.BYTES_PER_ELEMENT : d.byteLength;
+        bufs.set(b, n);
+      },
     };
-    for (const name of GL_HOOKS) {
+    for (const [name, records] of GL_ALL) {
       const orig = GL2P[name];
       if (typeof orig !== 'function') continue;
       const p = post[name];
@@ -597,14 +631,19 @@ function dxrSentinel(cfg, cap) {
       const b = p ? function () { const r = apply(orig, this, arguments); try { p(this, arguments, r); } catch (e) { /* never break the page's call */ } return r; } : orig;
       base[name] = b;
       try {
-        defProp(ctx, name, { configurable: true, writable: true, enumerable: false, value: function () {
+        defProp(ctx, name, { configurable: true, writable: true, enumerable: false, value: records ? function () {
+          const t = R.tap;
+          if (t !== null) t(this, name, arguments);
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } : function () {
           const h = slot[name];
           return h ? h(this, arguments) : apply(b, this, arguments);
         } });
         own.push(name);
       } catch (e) { /* a frozen context: nothing recorded */ }
     }
-    const r = { canvas, ctx, tries: 0, t: 0, dead: false, rec: { tex, loc, slot, base, unwrap() { for (const n in slot) delete slot[n]; for (const n of own) { try { delete ctx[n]; } catch (e) { /* ignore */ } } own.length = 0; } } };
+    const r = { canvas, ctx, tries: 0, t: 0, dead: false, rec: R };
     r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
   }
   function glDrop(r) { r.dead = true; if (r.t) { cTimeout(r.t); r.t = 0; } try { r.rec.unwrap(); } catch (e) { /* ignore */ } }
