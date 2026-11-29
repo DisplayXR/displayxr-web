@@ -45,6 +45,60 @@
 // SBS pair was considered and rejected for v1: it would mean re-encoding the source through a
 // canvas-captured MediaStream into a second hidden `<video>`, which is out of scope here.
 
+// ── VR projection (VR180 / VR360 / fisheye) ───────────────────────────────────────────────────
+//
+// `projection` (default 'flat') adds one stage in front of `addVideo`: js/player/vr-projector.js
+// renders each eye's window into its own half of a spherical source, into a side-by-side canvas
+// that `addVideo` weaves exactly like a <video> — every fallback, lifecycle and woven signal is the
+// same path. The geometry, file-name tokens and the comfort fit are js/player/vr.js; the DeoVR JSON
+// reader is js/player/deovr.js. A player built without `projection` never loads a WebGL context.
+
+import { createVrProjector } from './player/vr-projector.js';
+import { parseVrFilename, projectionLabel } from './player/vr.js';
+import { displayMetricsFrom } from './inline3d-display-metrics.js';
+
+export {
+  parseVrFilename,
+  resolveVrLayout,
+  packingFromAspect,
+  aspectPlausible,
+  computeWindow,
+  sampleUV,
+  rayDir,
+  dirToLocalUV,
+  clampView,
+  lifeSizeHFovDeg,
+  fitComfort,
+  disparityRange,
+  projectionLabel,
+  COMFORT_FRONT,
+  COMFORT_BEHIND,
+  VR_LIMITS,
+} from './player/vr.js';
+export { parseDeoVR, deovrProjection, pickDeoVRSource, deovrToPlayer, loadDeoVR, resolveDeoVRUrl, looksLikeDeoVR } from './player/deovr.js';
+
+const VALID_PROJECTIONS = new Set(['flat', 'equirect180', 'equirect360', 'fisheye', 'auto']);
+const VALID_COMFORT = new Set(['fit', 'hit', 'off']);
+
+/**
+ * What a source is, for a player with a `projection`: `{ projection, fisheyeFovDeg, layout,
+ * tokenLayout, tokens }`, or null for a flat source (`projection: 'auto'` and no DeoVR flag in the
+ * file name). Pure. `o` is normalizePlayerOptions' output; `src` a URL, or a File (its name).
+ */
+export function resolveVrSource(o, src) {
+  if (!o || o.projection === 'flat') return null;
+  const name = typeof src === 'string' ? src : src && typeof src.name === 'string' ? src.name : '';
+  const tok = parseVrFilename(name);
+  let projection = o.projection;
+  if (projection === 'auto') {
+    if (!tok.projection) return null;
+    projection = tok.projection;
+  }
+  let fisheyeFovDeg = o.fisheyeFovDeg || 180;
+  if (projection === 'fisheye' && !o.fisheyeFovDeg && tok.projection === 'fisheye') fisheyeFovDeg = tok.fisheyeFovDeg;
+  return { projection, fisheyeFovDeg, layout: o.formatExplicit ? o.format : null, tokenLayout: tok.layout, tokens: tok.tokens };
+}
+
 /** @typedef {'sbs'|'mono'} PlayerFormat */
 
 // 'tb' (top/bottom: left eye on top) matches ./splat setVideo's format vocabulary.
@@ -178,6 +232,16 @@ export function resolveTransition(opts = {}, base = null) {
 export function normalizePlayerOptions(opts = {}) {
   return {
     format: pickEnum(opts.format, VALID_FORMATS, 'sbs', 'format'),
+    // With a projection, an unset format means "from the file name, then the frame's aspect".
+    formatExplicit: opts.format !== undefined && VALID_FORMATS.has(opts.format),
+    // VR (PREVIEW): 'flat' (default) | 'equirect180' | 'equirect360' | 'fisheye' | 'auto' (DeoVR
+    // file-name flags; no flag = flat). See js/player/vr.js.
+    projection: pickEnum(opts.projection, VALID_PROJECTIONS, 'flat', 'projection'),
+    fisheyeFovDeg: typeof opts.fisheyeFovDeg === 'number' && opts.fisheyeFovDeg >= 90 && opts.fisheyeFovDeg <= 300 ? opts.fisheyeFovDeg : null,
+    // The comfort fit for a VR source: 'fit' (HIT + widen the window as needed), 'hit' (shift
+    // only), 'off' (the source's raw disparity: infinity on the glass, everything in front).
+    comfort: pickEnum(opts.comfort, VALID_COMFORT, 'fit', 'comfort'),
+    view: opts.view && typeof opts.view === 'object' ? { ...opts.view } : null,
     controls: pickEnum(opts.controls, VALID_CONTROLS, 'sdk', 'controls'),
     // The transport's look. 'classic': a full-width bottom band. 'dock': a floating rounded dock
     // with lit round buttons. Same controls, same overlay rules, CSS only.
@@ -2183,6 +2247,7 @@ export function addPlayer(wall, canvas, src, opts = {}) {
       ownLoop?.stop();
       mixerLoop?.stop();
       posterPoll?.stop();
+      projector?.destroy();
     },
     afterControls: () => innerHandle?.remove(),
   }, ui);
@@ -2196,6 +2261,13 @@ export function addPlayer(wall, canvas, src, opts = {}) {
     if (sOpts.poster !== undefined) loadPoster(sOpts.poster);
     if (sOpts.title !== undefined) ui.setTitle?.(sOpts.title);
     newSrc = pickSource(newSrc);
+    if (projector) {
+      // A VR player stays a VR player: a new title's flags re-resolve its projection and packing
+      // (an 'auto' title with no flag keeps the last projection; build a flat player for flat titles).
+      const next = resolveVrSource(o, newSrc);
+      if (next) projector.setSource(next);
+      else projector.setSource({});
+    }
     const nextCross = resolveCrossOrigin(newSrc, o.crossOrigin);
     if (nextCross) video.crossOrigin = nextCross;
     video.src = resolveSrcUrl(newSrc);
@@ -2234,7 +2306,11 @@ export function addPlayer(wall, canvas, src, opts = {}) {
     img.src = url;
   }
 
-  const wantWeave = (o.format === 'sbs' || o.format === 'tb') && !!(wall && wall.supported);
+  // VR: a spherical source gets the projector stage (see the VR section at the top). An explicit
+  // `format: 'mono'` VR source is one picture: drawn flat, never woven.
+  const vrSrc = resolveVrSource(o, src);
+  const vrMono = !!vrSrc && vrSrc.layout === 'mono';
+  const wantWeave = (vrSrc ? !vrMono : o.format === 'sbs' || o.format === 'tb') && !!(wall && wall.supported);
   const look = { fit: o.fit, band: o.band, posterFormat: o.posterFormat };
   let innerHandle = null;
   let ownLoop = null;
@@ -2243,11 +2319,43 @@ export function addPlayer(wall, canvas, src, opts = {}) {
   // Opt-in: no fade asked for at construction => no mixer, and the woven path stays the
   // byte-identical `addVideo(canvas, video)` it is today. See the dissolve section above.
   const dissolve = o.transition.type === 'crossfade' ? createDissolve(video) : null;
+  let projector = null;
+  let liveMetrics = null;
+  if (vrSrc) {
+    // The tile in physical units: from the window's own displayMetrics() once its layer is live
+    // (read below), until then from wall.displayInfo (or the SDK's stated defaults). The canvas's
+    // CSS width is re-read each call, so a resize needs no new read.
+    const metrics = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (liveMetrics) {
+        const w = rect.width * liveMetrics.metersPerCssPx;
+        return { windowWidthM: w, viewerM: liveMetrics.nominalViewerM, windowFrac: liveMetrics.displaySizeM[0] > 0 ? w / liveMetrics.displaySizeM[0] : 1 };
+      }
+      const m = displayMetricsFrom(wall && wall.displayInfo, rect, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+      return { windowWidthM: m.canvasSizeM[0], viewerM: m.nominalViewerM, windowFrac: m.displaySizeM[0] > 0 ? m.canvasSizeM[0] / m.displaySizeM[0] : 1 };
+    };
+    projector = createVrProjector({
+      upstream: () => (dissolve ? dissolve.el : video),
+      tile: canvas,
+      projection: vrSrc.projection,
+      fisheyeFovDeg: vrSrc.fisheyeFovDeg,
+      layout: vrSrc.layout,
+      tokenLayout: vrSrc.tokenLayout,
+      // Not woven (no session, or a mono source): there is no depth to fit, keep the asked view.
+      comfort: wantWeave ? o.comfort : 'off',
+      view: o.view || undefined,
+      metrics,
+    });
+    projector.attachInput(canvas, container);
+    // Keyboard focus for R (re-centre) without the page having to add a tabindex.
+    if (!canvas.hasAttribute('tabindex')) canvas.tabIndex = 0;
+  }
   // The woven path's fit stage sits after the mixer (it fits whatever the mixer composed).
   // It is also what repacks a top/bottom source into the SBS pair the SDK weaves, and what lays a
-  // band slot out — so it exists for any of fit, band or 'tb'.
+  // band slot out — so it exists for any of fit, band or 'tb'. A VR source is rendered at the
+  // tile's aspect by the projector, so it needs none.
   const fitter =
-    wantWeave && (o.fit || o.band || o.format === 'tb')
+    wantWeave && !projector && (o.fit || o.band || o.format === 'tb')
       ? createFitter(() => (dissolve ? dissolve.el : video), canvas, o.fit, o.format, o.band)
       : null;
 
@@ -2258,15 +2366,32 @@ export function addPlayer(wall, canvas, src, opts = {}) {
   }
 
   if (wantWeave) {
-    innerHandle = wall.addVideo(canvas, fitter ? fitter.el : dissolve ? dissolve.el : video, {
+    innerHandle = wall.addVideo(canvas, projector ? projector.el : fitter ? fitter.el : dissolve ? dissolve.el : video, {
       width: o.width,
       height: o.height,
       cornerRadius: o.cornerRadius,
       feather: o.feather,
       ...(o.observe ? { observe: o.observe } : {}),
     });
-    if (dissolve || fitter) mixerLoop = driveMixer(video, [dissolve, fitter].filter(Boolean));
+    if (dissolve || fitter || projector) mixerLoop = driveMixer(video, [dissolve, fitter, projector].filter(Boolean));
     posterPoll = startPosterPoll(canvas, () => posterImg, () => video.readyState >= 2, look);
+  } else if (projector) {
+    // VR without a weave (no DisplayXR, or a mono VR source): the left eye's window, flat. The
+    // projector is the paint source; the crossfade mixer (if any) is driven in front of it.
+    const stages = [dissolve, projector].filter(Boolean);
+    ownLoop = attachFlatPaint(canvas, video, {
+      mode: 'sbs-fallback',
+      layout: 'sbs',
+      getPoster: () => posterImg,
+      dissolve: {
+        get el() { return projector.el; },
+        get active() { return true; },
+        paint: (now) => { for (const st of stages) st.paint(now); },
+      },
+      fit: null,
+      band: null,
+      posterFormat: o.posterFormat,
+    });
   } else {
     // The flat loop paints the mixer itself rather than running a second loop beside it.
     ownLoop = attachFlatPaint(canvas, video, {
@@ -2317,8 +2442,27 @@ export function addPlayer(wall, canvas, src, opts = {}) {
   // A page's own cover over the player releases on this, exactly like any other woven window
   // (woven-canvas rule 5) — NOT on 'ready' / 'loadeddata' / the first decoded frame.
   const woven = playerWovenSignals(innerHandle);
+  if (projector && innerHandle && typeof innerHandle.displayMetrics === 'function') {
+    woven.firstWoven.then(() => innerHandle.displayMetrics()).then((m) => {
+      if (m && m.source && m.source.size === 'display') liveMetrics = m;
+    }).catch(() => {});
+  }
   Object.defineProperty(handle, 'firstWoven', { value: woven.firstWoven, enumerable: true });
   Object.defineProperty(handle, 'rewoven', { value: woven.rewoven, enumerable: true });
+  // VR (PREVIEW): null for a flat player.
+  const vr = projector
+    ? Object.freeze({
+        state: () => ({ ...projector.state(), label: projectionLabel(projector.state().projection, projector.state().fisheyeFovDeg), woven: wantWeave }),
+        getView: () => projector.getView(),
+        setView: (v) => projector.setView(v),
+        recenter: () => projector.recenter(),
+        setComfort: (m) => {
+          if (!VALID_COMFORT.has(m)) throw new TypeError(`@displayxr/inline3d/player: comfort must be 'fit' | 'hit' | 'off', got "${m}".`);
+          projector.setComfort(m);
+        },
+      })
+    : null;
+  Object.defineProperty(handle, 'vr', { value: vr, enumerable: true });
 
   return handle;
 }
@@ -2433,7 +2577,7 @@ export function createVideoProxy() {
 
 let warnedSurfaceIgnored = false;
 /** Options that mean something only on a surface the player owns (A1, A4's parity table). */
-const SURFACE_IGNORED = ['poster', 'posterFormat', 'width', 'height', 'cornerRadius', 'feather', 'observe'];
+const SURFACE_IGNORED = ['poster', 'posterFormat', 'width', 'height', 'cornerRadius', 'feather', 'observe', 'projection', 'fisheyeFovDeg', 'comfort', 'view'];
 
 /**
  * Play titles on an EXISTING splat handle's video slot, with the same transport, playlist and
@@ -2671,5 +2815,7 @@ export function attachPlayer(splat, src, opts = {}) {
     handle.remove();
     return Promise.resolve();
   };
+  // Surface mode draws through the splat's video slot: no VR projection there (yet).
+  if (!('vr' in handle)) Object.defineProperty(handle, 'vr', { value: null, enumerable: true });
   return handle;
 }

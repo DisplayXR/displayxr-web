@@ -139,6 +139,84 @@ export interface PlayerOptions {
   feather?: number;
   /** Element whose visibility gates the lazy create/close lifecycle (`'sbs'` path only). */
   observe?: Element;
+  /**
+   * PREVIEW. What the frame IS: `'flat'` (default — a picture, everything above applies), or a
+   * spherical VR source each eye of which is that eye's picture of the sphere: `'equirect180'`
+   * (VR180), `'equirect360'` (VR360), `'fisheye'` (equidistant, {@link fisheyeFovDeg}). `'auto'`
+   * reads DeoVR's file-name flags (`_180`, `_360`, `_fisheye`, `_fisheye190`, `_mkx200`,
+   * `_mkx220`, `_vrca220`, `_rf52`; stereo `_LR`/`_3dh`/`_SBS`, `_TB`/`_3dv`/`_OverUnder`) and
+   * plays a name with no projection flag flat. Each eye samples its own half through a window the
+   * viewer steers (drag to look, wheel to zoom, R to re-centre); the pair stays rectified (an
+   * off-axis pan for stereo 180 / fisheye, a cylindrical window for stereo 360). With a
+   * projection, an unset `format` comes from the file name, then the frame's aspect. `fit`, `band`
+   * and `posterFormat` do not apply to the projected picture. Needs WebGL; a cross-origin source
+   * needs CORS. The player's kind (VR or flat) is fixed at construction. See {@link PlayerComfort}.
+   */
+  projection?: PlayerProjection;
+  /** A `'fisheye'` source's field of view, degrees (default 180, or the file-name flag's). */
+  fisheyeFovDeg?: number;
+  /**
+   * PREVIEW. How a VR source's depth is fitted to the display's comfort budget (0.14 % of the
+   * panel width in front of the glass, 0.42 % behind), from a measurement of what the eyes are
+   * shown. Default `'fit'`.
+   */
+  comfort?: PlayerComfort;
+  /** PREVIEW. The initial VR view. `fovDeg` 0 / unset = life-size (the window's real angular width). */
+  view?: { yawDeg?: number; pitchDeg?: number; fovDeg?: number };
+}
+
+/** PREVIEW. {@link PlayerOptions.projection}. */
+export type PlayerProjection = 'flat' | 'equirect180' | 'equirect360' | 'fisheye' | 'auto';
+
+/**
+ * PREVIEW. A parallel-camera VR video has zero disparity at infinity and everything nearer in
+ * front; shown life-size, its disparity is the full eye-separation scale, many times the budget.
+ * - `'fit'`: shift the eyes' windows (HIT) to split the budget in proportion, and widen the window
+ *   (zoom out: never narrower than the viewer asked, at most 120°) as far as the measured range
+ *   needs. When even 120° is not enough, the near end sits at the front limit and the far end is
+ *   over the behind budget — `handle.vr.state().comfort.fits` is then false.
+ * - `'hit'`: the shift only, at the asked FOV (life-size by default).
+ * - `'off'`: the source's own disparity (infinity on the glass, everything in front).
+ */
+export type PlayerComfort = 'fit' | 'hit' | 'off';
+
+/** PREVIEW. What `handle.vr.state()` reports. */
+export interface PlayerVrState {
+  readonly projection: 'equirect180' | 'equirect360' | 'fisheye';
+  readonly label: string;
+  readonly fisheyeFovDeg: number;
+  readonly layout: 'sbs' | 'tb' | 'mono';
+  readonly model: 'plane' | 'cylinder' | 'free';
+  readonly stereo: boolean;
+  /** True when the projected pair is woven (a supported wall and a stereo source). */
+  readonly woven: boolean;
+  /** The applied per-eye window shift, fraction of the eye width (+ moves the left eye's picture right). */
+  readonly shiftFrac: number;
+  readonly effectiveFovDeg: number;
+  readonly view: { yawDeg: number; pitchDeg: number; fovDeg: number };
+  readonly sourceSize: [number, number];
+  /** The last comfort fit; null before the first measurement. */
+  readonly comfort: {
+    mode: PlayerComfort;
+    measured: boolean;
+    /** Predicted displayed disparity of the near / far ends, % of the panel width (+ in front). */
+    nearPct?: number;
+    farPct?: number;
+    fits?: boolean;
+    fovDeg?: number;
+    shiftFrac?: number;
+    blocks?: number;
+  } | null;
+}
+
+/** PREVIEW. `handle.vr` for a player with a projection (null for a flat one). */
+export interface PlayerVr {
+  state(): PlayerVrState;
+  getView(): { yawDeg: number; pitchDeg: number; fovDeg: number; effectiveFovDeg: number; requestedFovDeg: number };
+  setView(v: { yawDeg?: number; pitchDeg?: number; fovDeg?: number }): void;
+  /** Back to the initial view (the R key). */
+  recenter(): void;
+  setComfort(mode: PlayerComfort): void;
 }
 
 export type PlayerEvent = 'play' | 'pause' | 'ended' | 'timeupdate' | 'ready' | 'error' | 'titlechange' | 'detached';
@@ -221,6 +299,9 @@ export interface PlayerHandle {
 
   /** Stop the paint loop / weave window, tear down the transport, release the `<video>`. */
   remove(): void;
+
+  /** PREVIEW. The VR view and comfort fit; null for a flat player. */
+  readonly vr: PlayerVr | null;
 
   /** Returns an unsubscribe function, like {@link Inline3D.on}. */
   on(event: PlayerEvent, fn: (payload?: unknown) => void): () => void;
@@ -335,3 +416,97 @@ export declare function playerWovenSignals(innerHandle: { firstWoven?: Promise<i
   firstWoven: Promise<import('./index.js').FirstWovenResult>;
   rewoven: () => Promise<import('./index.js').FirstWovenResult>;
 };
+
+// ── VR projection and DeoVR (PREVIEW) ───────────────────────────────────────────────────────────
+
+/** DeoVR file-name flags: projection (null = none named), lens FOV, packing (null = none named). */
+export function parseVrFilename(name: string): {
+  projection: 'equirect180' | 'equirect360' | 'fisheye' | null;
+  fisheyeFovDeg: number;
+  layout: 'sbs' | 'tb' | null;
+  tokens: string[];
+  camera: string | null;
+};
+
+/** The packing a VR frame's aspect implies (180: SBS 2:1, mono 1:1, TB 1:2; 360: SBS 4:1, mono 2:1, TB 1:1). */
+export function packingFromAspect(projection: string, frameAspect: number): 'sbs' | 'tb' | 'mono';
+
+/** The comfort budget, fractions of the whole panel's width (in front of / behind the glass). */
+export const COMFORT_FRONT: number;
+export const COMFORT_BEHIND: number;
+
+/**
+ * The comfort fit as a pure function (see {@link PlayerComfort}): disparities are fractions of the
+ * window's width at shift 0 (+ = in front), measured at `hfovDeg`; `windowFrac` = window / panel width.
+ */
+export function fitComfort(p: {
+  near: number;
+  far: number;
+  hfovDeg: number;
+  requestedFovDeg?: number;
+  windowFrac: number;
+  mode?: PlayerComfort;
+  front?: number;
+  behind?: number;
+  fovMaxDeg?: number;
+  fovMinDeg?: number;
+}): { shiftFrac: number; fovDeg: number; nearPct: number; farPct: number; fits: boolean; mode: string };
+
+/** A parsed DeoVR library. */
+export interface DeoVRLibrary {
+  kind: 'library';
+  scenes: Array<{ name: string; items: Array<{ title: string; duration: number | null; thumbnail: string | null; url: string }> }>;
+}
+
+/** A parsed DeoVR video. */
+export interface DeoVRVideo {
+  kind: 'video';
+  id: unknown;
+  title: string;
+  duration: number | null;
+  is3d: boolean;
+  screenType: string;
+  stereoMode: string | null;
+  projection: 'flat' | 'equirect180' | 'equirect360' | 'fisheye';
+  fisheyeFovDeg: number;
+  format: 'sbs' | 'tb' | 'mono';
+  poster: string | null;
+  chapters: Array<{ t: number; name: string }>;
+  sources: Array<{ encoding: string; resolution: number; url: string; type: string | null }>;
+  /** An image or HLS path, when the document has one (neither is played; see `unsupported`). */
+  path: string | null;
+  /** What this player does not handle in the document, in words. */
+  unsupported: string[];
+}
+
+/** Parse a DeoVR document (object or JSON text); relative URLs resolve against `baseUrl`. Throws on neither shape. */
+export function parseDeoVR(json: unknown, opts?: { baseUrl?: string }): DeoVRLibrary | DeoVRVideo;
+
+/** DeoVR screenType / stereoMode / is3d → projection, lens FOV and packing. */
+export function deovrProjection(screenType: string | undefined, stereoMode: string | undefined, is3d: boolean | undefined): {
+  projection: DeoVRVideo['projection'];
+  fisheyeFovDeg: number;
+  format: DeoVRVideo['format'];
+  unsupported: string[];
+};
+
+/** The smallest source at or above `targetLines` (else the largest), among playable ones. */
+export function pickDeoVRSource(video: DeoVRVideo, opts?: { targetLines?: number; maxLines?: number; canPlayType?: (type: string) => string }): DeoVRVideo['sources'][number] | null;
+
+/** A parsed video → `addPlayer(wall, canvas, src, options)` arguments, the source picked for the display. */
+export function deovrToPlayer(video: DeoVRVideo, opts?: { pixelHeight?: number; maxLines?: number; canPlayType?: (type: string) => string }): {
+  src: string | null;
+  options: PlayerOptions;
+  chapters: DeoVRVideo['chapters'];
+  unsupported: string[];
+  source: DeoVRVideo['sources'][number] | null;
+};
+
+/** Fetch and parse a DeoVR document (`deovr://https://…` or a JSON URL). */
+export function loadDeoVR(url: string, opts?: { fetch?: typeof fetch }): Promise<DeoVRLibrary | DeoVRVideo>;
+
+/** `deovr://https://…` → `https://…`. */
+export function resolveDeoVRUrl(s: string): string;
+
+/** A `deovr://` link or a `.json` URL. */
+export function looksLikeDeoVR(s: string): boolean;

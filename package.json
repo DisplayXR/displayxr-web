@@ -137,6 +137,7 @@
     "js/inline3d-call.js",
     "js/inline3d-call-full.js",
     "js/camera/",
+    "js/player/",
     "js/call/",
     "js/lift/",
     "signaling/README.md",

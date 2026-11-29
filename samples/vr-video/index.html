@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR video — DisplayXR inline-3D sample</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body{margin:0;font:15px/1.6 system-ui,-apple-system,Segoe UI,sans-serif;background:#1b1c20;color:#e8e8ea}
+  .wrap{max-width:1100px;margin:0 auto;padding:28px 20px 64px}
+  a{color:#5aa8ff}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{opacity:.75;margin:0 0 18px;max-width:78ch}
+  code,kbd{background:#ffffff14;padding:1px 5px;border-radius:4px;font-size:.92em}
+  form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
+  form input[type=url]{flex:1 1 420px;min-width:0;font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #ffffff2a;background:#ffffff0a;color:inherit}
+  form button,label.file{font:600 13px/1 system-ui;padding:10px 14px;border-radius:8px;border:1px solid #ffffff2a;background:#ffffff12;color:inherit;cursor:pointer}
+  label.file input{display:none}
+  .facts{display:flex;flex-wrap:wrap;gap:6px 8px;margin:0 0 12px;min-height:30px}
+  .facts span{font:13px/1.4 system-ui;padding:5px 10px;border-radius:99px;background:#ffffff0d;border:1px solid #ffffff1c}
+  .facts .ok{background:#134e2a66;border-color:#24a05a66;color:#8ee8b0}
+  .facts .warn{background:#4a321166;border-color:#a0742466;color:#f0c987}
+  /* The stage is bare (no border, radius or shadow: they would be woven with the pair) and opaque
+     mid grey, the colour the projector draws outside the picture. No text ever sits over it except
+     the player's own partial transport. position:relative anchors the transport. */
+  .stage{position:relative;width:100%;aspect-ratio:16/9;background:#808080}
+  .stage canvas{display:block;width:100%;height:100%;outline:none}
+  .cover{position:absolute;inset:0;background:#808080}
+  .cover[hidden]{display:none}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+  .chips button{font:13px/1 system-ui;padding:7px 12px;border-radius:99px;cursor:pointer;border:1px solid #ffffff2a;background:#ffffff0d;color:inherit}
+  .lib{margin:18px 0 0}
+  .lib h2{font-size:15px;margin:14px 0 6px}
+  .lib ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
+  .lib button{width:100%;text-align:left;font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #ffffff1c;background:#ffffff0a;color:inherit;cursor:pointer}
+  .help{margin-top:20px;font-size:13px;opacity:.7;max-width:80ch}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>VR video</h1>
+  <p class="sub">VR180 and VR360 video (equirect or fisheye, side by side or top/bottom) in a 3D window. Each
+     eye shows its own half of the frame through a window you steer, and the depth is fitted to the
+     display's comfort range. Load a file, a video URL whose name carries DeoVR's flags
+     (<code>_180</code>, <code>_360</code>, <code>_fisheye</code>, <code>_mkx200</code>, <code>_LR</code>,
+     <code>_TB</code>…), or a DeoVR JSON link (<code>?src=</code> works too).</p>
+
+  <form id="form">
+    <input type="url" id="url" placeholder="https://…/clip_180_LR.mp4, a DeoVR .json, or deovr://https://…" aria-label="Video or DeoVR JSON URL">
+    <button type="submit">Load</button>
+    <label class="file">Open file…<input type="file" id="file" accept="video/*"></label>
+  </form>
+
+  <div class="facts" id="facts" aria-live="polite"><span>Nothing loaded</span></div>
+
+  <div class="stage" id="stage">
+    <canvas id="tile"></canvas>
+    <div class="cover" id="cover" hidden></div>
+  </div>
+  <div class="chips" id="chapters" role="group" aria-label="Chapters"></div>
+  <div class="lib" id="library"></div>
+
+  <p class="help">Drag to look around, wheel to zoom, <kbd>R</kbd> to re-centre; <kbd>Space</kbd> plays and pauses.
+     Depth: <em>fit</em> moves the picture's depth so the nearest and farthest parts stay within 0.14 % / 0.42 %
+     of the panel's width in front of / behind the screen, widening the view as far as that needs (at most
+     120°). A video whose depth does not fit even then is labelled "over the comfort range".
+     Preview: built on <code>@displayxr/inline3d/player</code> (<code>projection</code>), see
+     <a href="../../docs/sdk-stability.md">sdk-stability.md</a>.</p>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "@displayxr/inline3d": "../../js/inline3d.js",
+  "@displayxr/inline3d/player": "../../js/inline3d-player.js"
+} }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
