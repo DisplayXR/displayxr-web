@@ -646,7 +646,7 @@ Browser, verify:
    the flat page. Measure it woven, on the target machine, and tune the backing store — not the
    pixel ratio. A slow page still stays in 3D: dropping to 2D and retrying read as the scene leaving
    and coming back ([rule 11](making-3d-look-right.md)).
-10. **Someone seated, at several positions.** With nobody seated the two views are identical, so a
+10. **Someone seated, at several positions.** With nobody seated a tracked panel can hand the page two identical views, so a
    capture taken then shows no depth at all and proves nothing. Measure the pair (an atlas capture,
    or `inline3d-tools check`) with a viewer seated, then judge by eye at several positions, including
    well above the panel's centre: a laptop seen from above is the normal case, and a build that
