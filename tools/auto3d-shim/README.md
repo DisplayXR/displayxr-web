@@ -1576,6 +1576,39 @@ On the camera rig that is `metersToVirtual` (it scales both); on the display rig
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
 
+### v0.9.1: the GL level keeps a square shadow map out of the eyes
+
+**The defect (seen on the panel).** A model viewer in a narrow window (its canvas about square) showed large blocky,
+stair-stepped dark patches on a car body in both eyes, at rest and in the 2D picture after Ctrl+Alt+3. The page draws
+its shadow maps into square power-of-two targets (1024, 2048) with a spot light's square perspective projection. With
+the canvas square, the GL level's two tests that are by aspect alone both matched: the shadow map was taken for a
+picture target (screen aspect, at least 0.45 x the drawing buffer, no upper bound) and the light's projection for the
+camera (its focal ratio = the target's aspect). The shadow map was then twinned and redrawn per eye with the light's
+projection replaced by the eyes', so every lit pass read a wrong shadow. The page redraws its shadow maps only when they
+change, so the damage stayed until then, in 3D and in 2D. In a wide window the aspects differ and only the hood / roof
+specks below remained.
+
+**The fix, by behaviour:**
+- a picture target is at most the drawing buffer's size (2 % + 2 px): the picture is drawn at or below the canvas's
+  resolution, and a larger target with the screen's aspect is a coincidence;
+- on a target that is not exactly the drawing buffer's size (1 px of rounding), a projecting matrix counts as the
+  camera only when its focal is the page camera's (2 %; 5 % for a VP / MVP read off its rows), learned from draws to
+  the screen or to a target of exactly the drawing buffer's size. Before one is seen, no other-sized target is seeded
+  (a frame later at most). Half-size post-processing targets are unaffected: they are chained by what they sample.
+
+Harness cases `gl-square-shadow` (1024: above the canvas size) and `gl-square-shadow-512` (512: inside the picture
+range, so only the focal test holds it); `pages/gl-multipass.html?square=1&shadow=N` draws its shadow with a separate
+light P and view, as the viewer does. Both fail on v0.9.0 (the page never converts: the light became the camera).
+
+**Known open: specks on surfaces seen from well above the page camera (display rig).** With a viewer high above the
+canvas (on the display rig the eyes then stand several units above the page camera), the hood and roof show dark /
+rust-coloured specks in both eyes; with the viewer at the canvas's height they are gone. Not a depth-plane or history
+effect (eye focal, history substitution, the near-plane margin and fragment-shader projections were each A/B'd with no
+change). Likely cause, not proven: the GL level moves the eye inside the projection, so the page's shaders still see
+the page camera's view space; its screen-space reflections and other view-dependent shading are computed for the page
+camera's grazing view of those surfaces and then seen from far above. A fix would give the shaders the eye's view space
+(rewrite the model-view, not only the projection).
+
 ### v0.9.0: the GL level (own-engine model viewers), one hand-off for bare WebGL, the return from 2D
 
 **The GL level (`gl-adapter.js`).** A WebGL2 viewer with an engine of its own (no three.js / PlayCanvas / Babylon.js;

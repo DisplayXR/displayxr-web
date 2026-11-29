@@ -19,15 +19,20 @@
 //        ?pdb=0 preserveDrawingBuffer false; ?aa=1 antialias true; ?pr=N pixel ratio (default devicePixelRatio).
 //        ?spin=1 the camera turns about its target by itself (a turntable) for 150 frames, then rests (window.__spun);
 //                window.__expectedConvergence = its distance. ?ortho=1 an orthographic camera (no perspective: stays 2D).
+//        ?square=1 a SQUARE canvas (the viewport's height both ways) whose shadow pass draws with the light's own square
+//                perspective P (uLightProj) and view (uLightView) as separate uniforms, as a model viewer's renderer does: by
+//                aspect alone that light P is a camera for the square shadow map. ?shadow=N the shadow map's size (default 1024).
 const Q = new URLSearchParams(location.search);
+const SQUARE = Q.get('square') === '1', SHADOW = +(Q.get('shadow') || 1024);
 const SPIN = Q.get('spin') === '1', ORTHO = Q.get('ortho') === '1', IDLE = Q.get('idle') === '1', PDB = Q.get('pdb') !== '0', AA = Q.get('aa') === '1';
 const canvas = document.getElementById('c');
+if (SQUARE) { canvas.style.width = '100vh'; canvas.style.height = '100vh'; }
 const gl = canvas.getContext('webgl2', { antialias: AA, preserveDrawingBuffer: PDB });
 const PR = +(Q.get('pr') || devicePixelRatio || 1);
 function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
 function prog(vs, fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
 const H = '#version 300 es\nprecision highp float;\n';
-const pShadow = prog(H + 'in vec3 aPos;uniform mat4 uLightViewProj;uniform mat4 uModel;void main(){gl_Position=uLightViewProj*uModel*vec4(aPos,1.0);}',
+const pShadow = prog(H + (SQUARE ? 'in vec3 aPos;uniform mat4 uLightProj;uniform mat4 uLightView;uniform mat4 uModel;void main(){gl_Position=uLightProj*uLightView*uModel*vec4(aPos,1.0);}' : 'in vec3 aPos;uniform mat4 uLightViewProj;uniform mat4 uModel;void main(){gl_Position=uLightViewProj*uModel*vec4(aPos,1.0);}'),
   H + 'void main(){}');
 const pScene = prog(H + `in vec3 aPos;in vec3 aNrm;uniform mat4 uModelViewMatrix;uniform mat4 uProjectionMatrix;uniform mat4 uModel;uniform mat4 uLightViewProj;
 out vec3 vN;out vec3 vW;out vec4 vS;void main(){vec4 w=uModel*vec4(aPos,1.0);vW=w.xyz;vN=mat3(uModel)*aNrm;vS=uLightViewProj*w;gl_Position=uProjectionMatrix*(uModelViewMatrix*vec4(aPos,1.0));}`,
@@ -53,7 +58,7 @@ const hudVao = gl.createVertexArray(); gl.bindVertexArray(hudVao); const hb = gl
 gl.bindAttribLocation(pHud, 0, 'aP'); gl.linkProgram(pHud); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null);
 const emptyVao = gl.createVertexArray();
 const U = (p, n) => gl.getUniformLocation(p, n);
-const uS = { lvp: U(pShadow, 'uLightViewProj'), m: U(pShadow, 'uModel') };
+const uS = { lvp: U(pShadow, 'uLightViewProj'), lp: U(pShadow, 'uLightProj'), lv: U(pShadow, 'uLightView'), m: U(pShadow, 'uModel') };
 const uC = { mv: U(pScene, 'uModelViewMatrix'), p: U(pScene, 'uProjectionMatrix'), m: U(pScene, 'uModel'), lvp: U(pScene, 'uLightViewProj'), col: U(pScene, 'uColor'), sh: U(pScene, 'uShadow') };
 // math
 const m4 = { mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c*4+r] = a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3]; return o; },
@@ -62,7 +67,7 @@ const m4 = { mul(a, b) { const o = new Float32Array(16); for (let c = 0; c < 4; 
   tr(x, y, z, s = 1, sy = s) { return new Float32Array([s,0,0,0, 0,sy,0,0, 0,0,s,0, x,y,z,1]); } };
 const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]], dot = (a, b) => a[0]*b[0]+a[1]*b[1]+a[2]*b[2], cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]], norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0]/l, a[1]/l, a[2]/l]; };
 // targets (created at the page's size; re-created on resize)
-const shadowTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 1024, 1024);
+const shadowTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, shadowTex); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW, SHADOW);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 const shadowFb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
 let sceneTex, sceneDepth, sceneFb, bloomTex, bloomFb, W = 0, Hh = 0;
@@ -82,7 +87,7 @@ function makeTargets() {
 function resize() { const w = Math.round(canvas.clientWidth * PR), h = Math.round(canvas.clientHeight * PR); if (canvas.width !== w) canvas.width = w; if (canvas.height !== h) canvas.height = h; }
 const OBJ = [[0, 0.5, 0, 1, [0.85, 0.3, 0.25]], [-1.6, 0.4, -1.2, 0.8, [0.3, 0.7, 0.35]], [1.5, 0.35, 0.9, 0.7, [0.3, 0.45, 0.9]], [0.9, 0.3, -2.4, 0.6, [0.9, 0.8, 0.3]], [-1.0, 0.25, 1.6, 0.5, [0.7, 0.4, 0.8]]];
 window.__cam = { yaw: 0.5, pitch: 0.38, dist: 6, target: [0, 0.4, 0] };
-const LIGHT_VP = m4.mul(m4.persp(1.0, 1.0, 2, 20), m4.look([4, 8, 3], [0, 0, 0], [0, 1, 0]));
+const LIGHT_P = m4.persp(1.0, 1.0, 2, 20), LIGHT_V = m4.look([4, 8, 3], [0, 0, 0], [0, 1, 0]), LIGHT_VP = m4.mul(LIGHT_P, LIGHT_V);
 window.__pageFrames = 0;
 let dirty = IDLE ? 240 : 40; // a viewer that draws while it loads / accumulates, then stops
 function frame() { requestAnimationFrame(frame); draw(); }
@@ -102,8 +107,8 @@ function draw() {
   gl.enable(gl.DEPTH_TEST);
   const objs = [[m4.tr(0, 0, 0, 4, 1), GROUND, [0.55, 0.55, 0.6]], ...OBJ.map((o) => [m4.tr(o[0], o[1], o[2], o[3]), CUBE, o[4]])];
   // 1. shadow
-  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFb); gl.viewport(0, 0, 1024, 1024); gl.clear(gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(pShadow); gl.uniformMatrix4fv(uS.lvp, false, LIGHT_VP);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFb); gl.viewport(0, 0, SHADOW, SHADOW); gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(pShadow); if (SQUARE) { gl.uniformMatrix4fv(uS.lp, false, LIGHT_P); gl.uniformMatrix4fv(uS.lv, false, LIGHT_V); } else gl.uniformMatrix4fv(uS.lvp, false, LIGHT_VP);
   for (const [M, g] of objs) { gl.uniformMatrix4fv(uS.m, false, M); gl.bindVertexArray(g.vao); gl.drawArrays(gl.TRIANGLES, 0, g.n); }
   // 2. scene
   gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFb); gl.viewport(0, 0, w, h); gl.clearColor(0.12, 0.13, 0.15, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
