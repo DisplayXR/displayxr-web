@@ -115,9 +115,12 @@ export default function cases({ P, NEW }) {
     // subject the report carries no depth. Nothing is drawn by the script.
     {
       id: 'rig-cursor', name: 'product viewer: the pointer over the subject reports a depth in front of the glass; off it, none',
-      // The camera-rig variant (a hotspot page: object-like, core focus), because the fake models the runtime's
-      // camera rig exactly (fake.nominal + eyeX: two real eyes converged on the glass), not its display rig.
-      url: 'three-turntable.html?still=1&hotspot=1', expect: 'convert', fovDeg: 30, ready: 'window.__ready', cfg: { rig: 'auto', coreGlass: true, eyeScale: 1 }, fake: { nominal: [0, 0.1, 0.6], eyeX: 0.0315 },
+      // The hotspot page decides the DISPLAY rig (a simple object). Until 2026-11-28 the fake drew a pushed display rig
+      // with camera-rig eyes; it now places it as the runtime does (fake-xr.js displayViews: the head relative to the
+      // canvas centre), so the canvas is put at the panel's centre (canvasCentre) with the viewer in front of it: left
+      // at the window's estimate, the headless canvas sits in the 8K panel's top-left corner, the nominal head 27 cm to
+      // its right, and the surface under the display's centre is on the glass from there (0.5 px), as it should be.
+      url: 'three-turntable.html?still=1&hotspot=1', expect: 'convert', fovDeg: 30, ready: 'window.__ready', cfg: { rig: 'auto', coreGlass: true, eyeScale: 1 }, fake: { nominal: [0, 0.1, 0.6], eyeX: 0.0315, canvasCentre: [0, 0] },
       probe: new Function(`return (async () => {
         const live = () => { const S = window.__dxrAuto3D.state(), R = S.renderers.find((x) => x.active); return R && R.glass && R.verdict && R.rampK >= 1 ? R : null; };
         const t0 = performance.now();
@@ -131,16 +134,20 @@ export default function cases({ P, NEW }) {
           const R = live();
           return R && R.cursor ? { support: R.cursor.support, last: R.cursor.last } : null;
         };
-        const centre = await at(0.5, 0.5), corner = await at(0.04, 0.06);
-        return { centre, corner, width: b.width * devicePixelRatio };
+        const centre = await at(0.5, 0.5), grid = [];
+        for (const v of [0.4, 0.5, 0.6]) for (const u of [0.42, 0.5, 0.58]) { const g = await at(u, v); grid.push(g && g.last ? g.last.disparityPx : null); }
+        const corner = await at(0.04, 0.06);
+        return { centre, grid, corner, width: b.width * devicePixelRatio };
       })();`),
       check(r, t) {
         t('converted within 60 s', r.ok, `${r.ms} ms`);
         const P = r.probe || {};
         if (P.error || !P.centre) { t('the cursor state could be read', false, JSON.stringify(P)); return; }
         t('the layer answers that the runtime draws the cursor', P.centre.support === 'runtime', P.centre.support);
-        const d = P.centre.last && P.centre.last.disparityPx;
-        t('over the subject: a depth in front of the glass (crossed, a few px to a few % of the width)', d < -0.5 && d > -0.08 * P.width, `${d} px of ${P.width}`);
+        // over the subject (a 3 x 3 grid round the centre: a torus knot's centre is its hole, whose sides are at the glass
+        // seen from the display rig's distant eyes): somewhere a depth in front of the glass, and nothing absurd
+        const ds = (P.grid || []).filter((x) => typeof x === 'number'), d = ds.length ? Math.min(...ds) : null;
+        t('over the subject: a depth in front of the glass (crossed, a few px to a few % of the width)', d < -0.5 && d > -0.08 * P.width && ds.every((x) => Math.abs(x) < 0.08 * P.width), `${JSON.stringify(P.grid)} px of ${P.width}`);
         t('over the subject: reported at the pointer', P.centre.last && Math.abs(P.centre.last.u - 0.5) < 0.01 && Math.abs(P.centre.last.v - 0.5) < 0.01, JSON.stringify(P.centre.last));
         t('off the subject: the report carries no depth', P.corner && P.corner.last && P.corner.last.disparityPx === undefined, JSON.stringify(P.corner));
       },
