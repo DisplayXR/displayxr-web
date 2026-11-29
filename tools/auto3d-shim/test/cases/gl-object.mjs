@@ -53,6 +53,54 @@ export default function cases({ P, NEW }) {
       };
       return c;
     })(),
+    // v0.9.2 THE DISPLAY RIG'S EYE FRUSTUM: a viewer that fits its near / far tightly round the model (Sketchfab) and a long
+    // lens far away, so the display rig puts the eyes NEARER than the page camera (the panel 2026-11-28: the car's interior
+    // in one eye, no car in the other). The fake runs the runtime's display-rig model on a 345 x 194 mm panel the canvas
+    // fills; the head is put at three positions, the owner's (-8, +17, 71.5 cm) among them. Per eye: the virtual display's
+    // corners land on the clip corners, the read subject is wholly inside the depth clip, no inside of the object (green)
+    // is drawn, and the object is drawn. test/gl-level/probe-frustum.mjs sweeps 60 positions the same way.
+    (() => {
+      const c = one('gl-obj-tight-display', 'raw WebGL2, a tight near / far round one object and a long lens (Sketchfab\'s shape): the display rig\'s eyes nearer than the page camera keep the whole object, the display fills each eye', '?scene=one&tight=1&post=1&fov=12&dist=18', 'display', 'a simple object',
+        { verdict: { object: true, like: true }, glass: 'display', ms: 16000,
+          fake: { nominal: [0, 0.1, 0.6], reportNominal: true, eyeX: 0.032, headM: [0, 0.1, 0.6], panel: { displayWidthMeters: 0.345, displayHeightMeters: 0.194, displayPixelWidth: 1280, displayPixelHeight: 720 }, canvasCentre: [0, 0] } });
+      const probe = c.probe;
+      c.probe = new Function(`return (async () => {
+        const p = await (${probe.toString()})();
+        if (!p) return p;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        for (let i = 0; i < 40; i++) { const R = window.__dxrAuto3D.state().renderers.find((x) => x.engine === 'WebGL'); if (R && R.rampK === 1) break; await sleep(250); }
+        const tf = (M, x, y, z) => [M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14], M[3] * x + M[7] * y + M[11] * z + M[15]];
+        p.eyes = [];
+        for (const h of [[0, 0.1, 0.6], [-0.08, 0.17, 0.715], [0.12, -0.1, 0.45]]) {
+          window.__fakeXROpts.headM = h;
+          await sleep(900);
+          const G = window.__dxrGlEyes(), st = window.__dxrGlState(), S = st.sf, set = S.frozen && S.frozen !== true ? S.frozen : S.set;
+          const g = window.__dxrGlGrab('copy'), im = new Image(); im.src = g.png; await im.decode();
+          const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height; const x = cv.getContext('2d', { willReadFrequently: true }); x.drawImage(im, 0, 0);
+          const d = x.getImageData(0, 0, im.width, im.height).data, ew = im.width >> 1;
+          G.M.forEach((M, e) => {
+            const hh = G.rig.vdh / 2, hw = hh * G.aspect; let cErr = 0;
+            for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const q = tf(M, sx * hw, sy * hh, G.rig.z); cErr = Math.max(cErr, Math.abs(q[0] / q[3] - sx), Math.abs(q[1] / q[3] - sy)); }
+            let n = 0, zin = 0;
+            for (const pt of set ? set.parts : []) for (let i = 0; i < pt.k * 3; i += 3) { const w = tf(pt.m, pt.pts[i], pt.pts[i + 1], pt.pts[i + 2]), q = tf(M, w[0], w[1], w[2]); n++; if (q[3] > 0 && Math.abs(q[2]) <= q[3]) zin++; }
+            let cov = 0, green = 0;
+            for (let yy = 0; yy < im.height; yy += 2) for (let xx = 0; xx < ew; xx += 2) { const k = (yy * im.width + xx + e * ew) * 4, R = d[k], Gc = d[k + 1], B = d[k + 2]; if (Gc - Math.max(R, B) > 60) green++; else if (R - Math.max(Gc, B) > 8) cov++; }
+            p.eyes.push({ head: h, eye: e, cornerErr: +cErr.toFixed(4), clipIn: n ? zin / n : null, cov, green });
+          });
+        }
+        return p;
+      })();`);
+      const chk = c.check;
+      c.check = (r, t, H, R) => {
+        chk(r, t, H, R);
+        const E = (r.probe && r.probe.eyes) || [];
+        t('6 eyes measured (3 head positions)', E.length === 6, String(E.length));
+        t('each eye: the virtual display\'s corners on the clip corners (within 0.01)', E.length && E.every((e) => e.cornerErr < 0.01), JSON.stringify(E.map((e) => e.cornerErr)));
+        t('each eye: the read subject wholly inside the depth clip', E.length && E.every((e) => e.clipIn === 1), JSON.stringify(E.map((e) => e.clipIn)));
+        t('each eye: no inside of the object drawn (no green), the object drawn', E.length && E.every((e) => e.green === 0 && e.cov > 5000), JSON.stringify(E.map((e) => [e.cov, e.green])));
+      };
+      return c;
+    })(),
     one('gl-obj-inside', 'raw WebGL2, the camera inside a room with pillars around it: camera rig', '?scene=inside', 'camera', 'object test: not an object|open scene|surrounded',
       { until: 'R.rigScale && S.rigMode === "camera" && (R.verdict || R.openLatched)', surf: { reads: 1 } }),
   ];

@@ -143,6 +143,8 @@ function dxrCore(cfg, cap, S) {
     guardLoadQuietMs: 1000, // ... no window counts while the page is loading: the document not complete, or a resource
                             // (fetch / XHR / image / script) finished within this long (v0.7.7) ...
     guardLoadMaxMs: 20000,  // ... but only up to this long after the cover drop: a page that never stops loading is judged anyway
+    glEyeFocal: true,   // TEST ONLY (A/B): false gives the GL level's display-rig eyes the page's focal + the runtime's shear only (before 2026-11-28: the display off the image when the eye is not at the page camera's distance)
+    eyeDepth: true,     // TEST ONLY (A/B): false keeps the page's own depth rows in the GL level's eye matrices (before 2026-11-28: a tight near plane cuts the subject for an eye nearer than the page camera)
     glLimit: 0,         // TEST ONLY: > 0 stands in for the surface's size limit (WebGL or WebGPU) in realSizeFor
     gpuDepthRange: true, // TEST ONLY (A/B): false hands a WebGPU engine the runtime's GL-clip projection as is (no surface.toClip)
     gpuVerified: null,   // TEST ONLY: overrides three-adapter's GPU_VERIFIED (case three-webgpu-newer: a revision above it still converts, with the note)

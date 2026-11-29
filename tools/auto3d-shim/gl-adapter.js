@@ -24,9 +24,12 @@
 // (a pure perspective P, or a VP / MVP) and whose x : y focal ratio is the target's aspect (so a square
 // spot-light shadow projection is not the camera). Per eye it becomes P_eye · inv(E_eye) [· inv(P) · C]:
 // E_eye is the core's located eye in the page camera's space (core.eyePose), and P_eye is the page's own P
-// with the runtime's per-eye shears added (rows 2 and 3, the depth convention, are never touched: reversed
-// or logarithmic depth keeps working). A VP / MVP with no P in the frame gets the clip-space form of the
-// same correction (eyeClipFallback).
+// with the runtime's per-eye shears added and its focal made the eye's (display rig: the runtime's own, so the
+// virtual display exactly fills each eye's image; camera rig: the page's times the runtime's lean). Its depth
+// row is re-fitted per eye (eyeDepth): the page's slab moved by the eye's depth offset, widened to hold the read
+// subject from where the eye is, in the page's own depth convention (reversed / infinite far kept); a page's tight
+// near plane never cuts the subject for an eye the rig moved nearer. A VP / MVP with no P in the frame gets the
+// clip-space form of the same correction (eyeClipFallback).
 //
 // EXTENSION POINTS (what a GL-level adapter for another renderer changes, e.g. a map engine):
 //   GLX.cameraOf(st, pi, target)       which uniform values are the camera (default: by value, above)
@@ -106,10 +109,16 @@ function dxrGl(core) {
   // The clip-space form of the eye correction, for a VP / MVP with no P to factor out: the eye's shift t
   // (page camera space) and the runtime's extra shear (sx, sy) applied to the rows, x and y focal read
   // off the matrix (|row.xyz| / |row3.xyz|). Depth (row 2) is left as the page made it.
-  function eyeClipFallback(C, t, sx, sy, o) {
+  // V (display rig): the focal becomes the eye's own (V[0], V[5]), as in eyeMatrix.
+  function eyeClipFallback(C, t, sx, sy, o, V) {
     o.set(C);
     const n3 = Math.hypot(C[3], C[7], C[11]) || 1;
-    const a = Math.hypot(C[0], C[4], C[8]) / n3, b = Math.hypot(C[1], C[5], C[9]) / n3;
+    let a = Math.hypot(C[0], C[4], C[8]) / n3, b = Math.hypot(C[1], C[5], C[9]) / n3;
+    if (V && a > 1e-12 && b > 1e-12) {
+      const kx = V[0] / a, ky = V[5] / b;
+      for (let k = 0; k < 4; k++) { o[k * 4] *= kx; o[k * 4 + 1] *= ky; }
+      a *= kx; b *= ky; C = o.slice();
+    }
     for (let k = 0; k < 4; k++) { o[k * 4] -= sx * C[k * 4 + 3]; o[k * 4 + 1] -= sy * C[k * 4 + 3]; }
     o[12] -= a * t[0] * C[15] + sx * t[2] * C[15]; o[13] -= b * t[1] * C[15] + sy * t[2] * C[15];
     o[15] += t[2] * C[15];
@@ -380,28 +389,127 @@ function dxrGl(core) {
   // Eye i's matrix for a camera uniform value m of kind 'P' or 'clip'. Before the views (or flat under
   // the cover), the page's own value.
   const eyeOut = [new Float32Array(16), new Float32Array(16)], tmpA = new Float32Array(16), tmpB = new Float32Array(16);
+  //
+  // THE EYE'S FRUSTUM (v0.9.2, the display rig on the panel 2026-11-28). x / y: on the DISPLAY rig the eye's image is exactly the virtual display seen from
+  // that eye (the runtime's off-axis projection: its focal AND its shear), so the display's corners land on the
+  // image's corners for any eye position. Until then the eyes kept the page's focal and got only the runtime's shear: right
+  // only when the eye happened to sit at the page camera's distance from the display; with the eyes nearer (a
+  // viewer at 0.6 m and a portal 22 units off) the picture was zoomed in by d / ez and the display centre slid off
+  // the image centre by (1 - d / ez) x the eye's offset (the panel 2026-11-28, eyes 13 cm above the canvas centre:
+  // 0.44 of the half-height). On the camera rig the page's focal times the runtime's lean, as before.
+  // DEPTH (rows 2 / 3): the page's own planes were kept, i.e. measured from the moved eye: a viewer that fits its near
+  // plane tightly round the model (Sketchfab: ~0.9 x the distance to the model's front) then cut the model wherever the
+  // eye stood nearer than the page camera (the display rig puts it several units nearer): the panel saw the car's
+  // interior in one eye and no car in the other. Now (eyeDepth) each eye gets planes that hold the page's slab in
+  // the world (the page's near / far moved by the eye's own depth offset, so a depth buffer still means what the page's
+  // passes think it means up to that offset) widened to hold the read subject from where the eye actually is. The
+  // page's planes only ever widen; nothing is clipped by them. The depth convention (which end maps to -1 / +1,
+  // reversed or infinite far) is kept: the new row maps the eye's planes onto the values the page's planes had.
   function eyeMatrix(st, i, e, pi) {
     const m = e.m, o = eyeOut[i];
     if (!st.haveViews) { o.set(m); return o; }
     const E = core.eyePose(st, i, null) || IDENT;
     const V = st.V[i].proj;
-    const fy = st.rig && st.rig.type === 'camera' && st.rig.verticalFov > 0 ? 1 / Math.tan(st.rig.verticalFov / 2) : 0;
-    const k = fy > 0 && V[5] > 0 ? Math.min(2, Math.max(0.5, V[5] / fy)) : 1; // the runtime's focal change (a lean in), as a ratio
+    const disp = !!(st.rig && st.rig.type === 'display');
     const P = e.kind === 'P' ? m : st.g.P;
-    if (!P) return eyeClipFallback(m, [E[12], E[13], E[14]], V[8], V[9], o);
-    // P_eye: the page's P, the runtime's shears added, its focal scaled by k; rows 2 / 3 untouched.
-    tmpA.set(P); tmpA[0] *= k; tmpA[5] *= k; tmpA[8] += V[8]; tmpA[9] += V[9];
+    if (!P) {
+      eyeClipFallback(m, [E[12], E[13], E[14]], V[8], V[9], o, disp && core.T.glEyeFocal !== false ? V : null);
+      eyeDepth(st, i, E, null, o, m, null);
+      return o;
+    }
+    let kx, ky;
+    if (disp && core.T.glEyeFocal !== false) { kx = Math.abs(P[0]) > 1e-12 ? V[0] / Math.abs(P[0]) : 1; ky = Math.abs(P[5]) > 1e-12 ? V[5] / Math.abs(P[5]) : 1; }
+    else {
+      const fy = st.rig && st.rig.type === 'camera' && st.rig.verticalFov > 0 ? 1 / Math.tan(st.rig.verticalFov / 2) : 0;
+      kx = ky = fy > 0 && V[5] > 0 ? Math.min(2, Math.max(0.5, V[5] / fy)) : 1; // the runtime's focal change (a lean in), as a ratio
+    }
+    // P_eye: the page's P, its focal scaled to the eye's, the runtime's shears added (signed as the page's axes:
+    // a page that flips y into a render target keeps its flip).
+    tmpA.set(P); tmpA[0] *= kx; tmpA[5] *= ky; tmpA[8] += V[8] * (P[0] < 0 ? -1 : 1); tmpA[9] += V[9] * (P[5] < 0 ? -1 : 1);
     if (GLX.isInfinite(pi)) { // at infinity: the shear only (no eye shift reaches a skybox)
       if (e.kind === 'P') { o.set(tmpA); return o; }
     }
     const inv = invRigid(E, tmpB); // inv(E): a rigid eye pose
+    const fr = frXY[i]; fr[0] = tmpA[0]; fr[1] = tmpA[8]; fr[2] = tmpA[5]; fr[3] = tmpA[9];
     mul4(tmpA, inv, o);
-    if (e.kind === 'P') return o;
+    if (e.kind === 'P') { eyeDepth(st, i, E, P, o, null, fr); return o; }
     // VP / MVP with the frame's P: P_eye · inv(E) · inv(P) · C
     const iP = st.g.Pinv || (st.g.Pinv = core.invert4(P));
     mul4(o, iP, tmpA); mul4(tmpA, m, o);
+    eyeDepth(st, i, E, P, o, null, fr);
     return o;
   }
+  // The page's depth mapping as ndc(D) = -a + b / D (D: distance along the view axis; GL clip, w = D): from a
+  // perspective P (a = P[10], b = P[14]), or recovered from a VP / MVP C whose w row is -z_view of an affine model
+  // (row 2 = -a · row 3 + b · [0 0 0 1]). null when the matrix is not of that form.
+  function depthMap(P, C) {
+    if (P) return Math.abs(P[11] + 1) < 1e-4 && Math.abs(P[3]) < 1e-6 && Math.abs(P[7]) < 1e-6 ? { a: P[10], b: P[14] } : null;
+    const r3 = Math.hypot(C[3], C[7], C[11]);
+    if (!(r3 > 1e-12)) return null;
+    const a = -(C[2] * C[3] + C[6] * C[7] + C[10] * C[11]) / (r3 * r3);
+    // the row must really be a multiple of row 3 plus a constant (else it is not a plain perspective depth)
+    if (Math.hypot(C[2] + a * C[3], C[6] + a * C[7], C[10] + a * C[11]) > 1e-4 * Math.hypot(C[2], C[6], C[10], 1e-9)) return null;
+    return { a, b: C[14] + a * C[15] };
+  }
+  // Eye i's planes and the depth row that maps them (see eyeMatrix). Cached per eye on the eye's pose and the
+  // page's mapping, so the parts are walked once per eye per change, not per draw.
+  const frXY = [new Float64Array(4), new Float64Array(4)]; // the eye's x / y projection terms (P_eye[0], [8], [5], [9])
+  const depthCache = [{ key: new Float64Array(8), n: 0, f: 0, ok: false }, { key: new Float64Array(8), n: 0, f: 0, ok: false }];
+  function eyeDepth(st, i, E, P, o, C, fr) {
+    if (core.T.eyeDepth === false) return;
+    const map = P ? depthMap(P, null) : depthMap(null, C);
+    if (!map) return;
+    const { a, b } = map;
+    // the page's slab: the D where ndc = -1 and +1 (either order: reversed depth), far possibly infinite
+    const d1 = b / (a - 1), d2 = b / (a + 1);
+    let Dn, Df;
+    if (d1 > 0 && d2 > 0 && isFinite(d1) && isFinite(d2)) { Dn = Math.min(d1, d2); Df = Math.max(d1, d2); }
+    else if (d1 > 0 && isFinite(d1)) { Dn = d1; Df = Infinity; } else if (d2 > 0 && isFinite(d2)) { Dn = d2; Df = Infinity; } else return;
+    const vN = -a + b / Dn, vF = isFinite(Df) ? -a + b / Df : -a;
+    const S = st.sf, set = S && (S.frozen && S.frozen !== true ? S.frozen : S.set);
+    const c = depthCache[i], K = c.key;
+    const sig = set ? set.parts.length + (S.Dframe || 0) * 1e3 : -1;
+    if (c.ok && K[0] === E[12] && K[1] === E[13] && K[2] === E[14] && K[3] === a && K[4] === b && K[5] === sig && K[6] === E[8] && K[7] === E[9]) { applyDepth(o, c.A, c.B); return; }
+    K[0] = E[12]; K[1] = E[13]; K[2] = E[14]; K[3] = a; K[4] = b; K[5] = sig; K[6] = E[8]; K[7] = E[9];
+    // the eye's depth axis in the page camera's space: D_eye(p) = -(row 2 of inv(E)) · p
+    const r0 = E[8], r1 = E[9], r2 = E[10], rt = -(E[8] * E[12] + E[9] * E[13] + E[10] * E[14]);
+    // the page's planes where they cross the page's axis, as depths along the eye's axis (axis-parallel eye: D + E14)
+    let n = r2 * Dn - rt, f = isFinite(Df) ? r2 * Df - rt : Infinity;
+    if (!(n > 0)) n = Infinity;
+    // the read subject from this eye: its surface points (the set the object test and the glass use, ~2 k points, live
+    // pose) that fall inside the eye's frustum (10 % margin; a point behind the eye or off the image cannot be cut by
+    // its near plane), their depth along the eye's axis, and a margin below for what the sample missed
+    let sn = Infinity, sf = 0;
+    if (set) {
+      const X = [E[0], E[1], E[2], -(E[0] * E[12] + E[1] * E[13] + E[2] * E[14])], Y = [E[4], E[5], E[6], -(E[4] * E[12] + E[5] * E[13] + E[6] * E[14])];
+      for (const q of set.parts) {
+        const M = q.m, P3 = q.pts, s4 = q.stride || 3;
+        const row = (R) => [R[0] * M[0] + R[1] * M[1] + R[2] * M[2], R[0] * M[4] + R[1] * M[5] + R[2] * M[6], R[0] * M[8] + R[1] * M[9] + R[2] * M[10], R[0] * M[12] + R[1] * M[13] + R[2] * M[14] + R[3]];
+        const z = row([r0, r1, r2, rt]), xr = row(X), yr = row(Y);
+        for (let j = 0, end = q.k * s4; j < end; j += s4) {
+          const px = P3[j], py = P3[j + 1], pz = P3[j + 2];
+          const D = -(z[0] * px + z[1] * py + z[2] * pz + z[3]);
+          if (!(D > 0)) continue;
+          if (fr) {
+            const xe = xr[0] * px + xr[1] * py + xr[2] * pz + xr[3], ye = yr[0] * px + yr[1] * py + yr[2] * pz + yr[3];
+            if (Math.abs((fr[0] * xe - fr[1] * D) / D) > 1.1 || Math.abs((fr[2] * ye - fr[3] * D) / D) > 1.1) continue;
+          }
+          if (D < sn) sn = D;
+          if (D > sf) sf = D;
+        }
+      }
+    }
+    if (isFinite(sn)) n = Math.min(n, 0.8 * sn);
+    if (sf > 0 && isFinite(f)) f = Math.max(f, 1.1 * sf);
+    if (!(n > 0) || !isFinite(n)) n = 0.05 * Dn;
+    if (!(f > n * 1.0001)) f = n * 1e3;
+    // ndc(D) = -A + B / D with ndc(n) = vN, ndc(f) = vF
+    const B = (vN - vF) / (1 / n - (isFinite(f) ? 1 / f : 0)), A = B / n - vN;
+    c.A = A; c.B = B; c.n = n; c.f = f; c.ok = true; c.Dn = Dn; c.Df = Df;
+    applyDepth(o, A, B);
+  }
+  // row 2 := -A · row 3 + B · [0 0 0 1]  (z_clip = -A w + B, w = the eye's distance)
+  function applyDepth(o, A, B) { o[2] = -A * o[3]; o[6] = -A * o[7]; o[10] = -A * o[11]; o[14] = -A * o[15] + B; }
   function invRigid(E, o) {
     // transpose the rotation, t' = -R^T t
     o[0] = E[0]; o[1] = E[4]; o[2] = E[8]; o[3] = 0;
@@ -1884,6 +1992,18 @@ function dxrGl(core) {
     window.__dxrGlId = (o) => idOf(o);
     window.__dxrGlReplayTrace = () => { const st = [...states.values()][0]; if (!st) return null; st.g.trace = []; replayFrame(st, false); const t = st.g.trace; st.g.trace = null; return t; };
     window.__dxrGlKey = () => { const st = [...states.values()][0]; if (!st) return null; const k = eyeKey(st), o = st.g.drawnKey; return { now: k && Array.from(k), drawn: o && Array.from(o), moved: keyMoved(st) }; };
+    // Per eye, the matrix eyeMatrix gives the page's last camera P (page camera space -> clip), the eye's planes, and
+    // the rig as drawn: the probes check the display rectangle against the clip corners (test/gl-level/probe-frustum.mjs).
+    window.__dxrGlEyes = () => {
+      const st = [...states.values()][0];
+      if (!st || !st.g.P || !st.haveViews) return null;
+      const e = { m: st.g.P, kind: 'P' }, pi = { infinite: false };
+      const M = [0, 1].map((i) => Array.from(eyeMatrix(st, i, e, pi)));
+      const r = st.rig, k = st.eyeK > 0 ? st.eyeK : 1;
+      return { P: Array.from(st.g.P), M, E: [0, 1].map((i) => Array.from(core.eyePose(st, i, null) || IDENT)), V: [0, 1].map((i) => Array.from(st.V[i].proj)),
+        planes: depthCache.map((c) => ({ n: c.n, f: c.f, Dn: c.Dn, Df: c.Df })),
+        rig: r && { type: r.type, z: r.position && r.position.z * (r.type === 'display' ? k : 1), vdh: r.virtualDisplayHeight * (r.type === 'display' ? k : 1) }, aspect: st.L.w / st.L.h };
+    };
     window.__dxrGlTrace = (fetch) => { for (const st of states.values()) { if (fetch) return st.lastTrace || null; st.g.traceNext = true; } return null; };
     window.__dxrGlGrab = (which) => {
       for (const st of states.values()) {

@@ -1116,9 +1116,33 @@ So each eye has the whole pipeline at the page's own resolution, and post-proces
 MVP) and whose y : x focal ratio is the target's aspect, which keeps a square spot-light shadow projection out
 (Sketchfab uploads one to the same programs). Per eye it becomes `P_eye · inv(E)` (`· inv(P) · C` for a VP / MVP):
 `E` is the core's located eye in the page camera's space (`core.eyePose`), `P_eye` the page's own P with the
-runtime's per-eye shears added and its focal scaled by the runtime's (a lean in). Rows 2 and 3 (depth) are never
-touched. A VP / MVP with no P in the frame gets the clip-space form of the same correction. Programs whose
+runtime's per-eye shears added and its focal made the eye's: on the camera rig the page's times the runtime's (a lean
+in), on the **display rig the runtime's own**, so the virtual display exactly fills each eye's image whatever the
+eye position. The depth row is **re-fitted per eye** (`eyeDepth`): the page's near / far moved by the eye's own
+depth offset (the same planes in the scene, so a pass that linearises the depth with the page's near / far reads
+the eye's depth shifted by that offset), widened until every read subject point inside the eye's frustum lies
+between 0.8 x the nearest and 1.1 x the farthest of them. The page's planes only ever widen; nothing is clipped by
+them. The convention is kept (the new row maps the eye's planes onto the values the page's planes had: reversed or
+infinite far work). A VP / MVP with no P in the frame gets the clip-space form of the same correction. Programs whose
 `gl_Position` is `.xyww` (a skybox) get the shear only.
+
+*The display rig on the panel (2026-11-28), and why the GL level now owns the eye's planes and focal.* Until then
+rows 2 and 3 were never touched and the display rig kept the page's focal. Sketchfab fits its near plane at ~0.9 x
+the distance to the model's front and uses a long lens (a car at 22 units, a 12-degree view), so the display rig puts
+the eyes at the viewer's distance, several units NEARER than the page camera, and 13 cm above the canvas centre:
+the page's near plane, measured from the moved eye, cut the car (the interior in one eye, no car at all in the
+other), and the page's focal zoomed each eye in by d / ez and slid the display centre off the image centre by
+(1 - d / ez) x the eye's offset (0.44 of the half-height there). The harness never saw it: the fake session modelled
+only the camera rig, so a pushed display rig was drawn with camera-rig eyes. `fake-xr.js` now places a display rig as
+the runtime does (`displayViews`: Kooima through the canvas's edges, m2v = virtualDisplayHeight / the canvas's
+physical height); `test/gl-level/probe-frustum.mjs` sweeps the head over x {-12, 0, 12} cm, y {-10, 0, 10, 17, 25} cm,
+z {45, 60, 71.5, 90} cm on a 345 x 194 mm panel, per eye checking the display's corners against the clip corners, the
+read subject against the depth clip, and (on `gl-object.html?tight=1&post=1&fov=12&dist=18`, the viewer's shape) the
+drawn silhouette against the same page with generous planes; case `gl-obj-tight-display`. `T.glEyeFocal` /
+`T.eyeDepth` false are the A/B (the old matrices). Not handled: a page that culls draws on the CPU against its own
+frustum loses what only the moved eye would see (a viewer that frames the whole model loses nothing of it); passes
+that read the camera's matrices in the fragment shader (SSAO kernels projected with the page's P) get the mono
+matrices, as before.
 
 **Convergence and rig.** The page's target is the **orbit pivot read from the camera's own motion**: any static
 object's model-view moves exactly as the view, `MV_t · inv(MV_t-1) = Δ`, and an orbit turns about the point of
