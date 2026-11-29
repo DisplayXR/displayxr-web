@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "DisplayXR for DeoVR (prototype)",
+  "version": "0.1.0",
+  "description": "Plays deovr.com's own VR180 / VR360 / fisheye / 3D videos as a glasses-free 3D window in the DisplayXR Browser, and converts 2D videos live. No change to deovr.com. Prototype, not a product.",
+  "content_scripts": [
+    {
+      "matches": ["https://deovr.com/*", "https://*.deovr.com/*"],
+      "js": ["hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://deovr.com/*", "https://*.deovr.com/*"],
+      "js": ["loader.js"],
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["adapter.js", "params.js", "sdk/*", "sdk/*/*"],
+      "matches": ["https://deovr.com/*", "https://*.deovr.com/*"]
+    }
+  ]
+}

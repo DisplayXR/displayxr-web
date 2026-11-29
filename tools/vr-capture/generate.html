@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>VR test content generator</title></head>
+<body style="margin:0;background:#808080">
+<canvas id="c"></canvas>
+<script type="module">
+// Renders one synthetic scene (vr-scene.mjs) as a packed VR frame and records a few seconds of it
+// as WebM (MediaRecorder), for capture.mjs. Driven by window.__generate(sceneName, eyeW, seconds).
+import { SCENES, renderFrame } from './vr-scene.mjs';
+
+window.__generate = async (name, eyeW = 1024, seconds = 3) => {
+  const f = renderFrame(SCENES[name], eyeW);
+  const c = document.getElementById('c');
+  c.width = f.width;
+  c.height = f.height;
+  const ctx = c.getContext('2d');
+  const img = new ImageData(f.data, f.width, f.height);
+  ctx.putImageData(img, 0, 0);
+  const png = c.toDataURL('image/png');
+  const stream = c.captureStream(30);
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 40e6 });
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const done = new Promise((r) => (rec.onstop = r));
+  rec.start(250);
+  const t0 = performance.now();
+  await new Promise((resolve) => {
+    const step = () => {
+      ctx.putImageData(img, 0, 0); // a fresh paint each frame, so the stream emits frames
+      if (performance.now() - t0 < seconds * 1000) requestAnimationFrame(step);
+      else resolve();
+    };
+    requestAnimationFrame(step);
+  });
+  rec.stop();
+  await done;
+  const buf = new Uint8Array(await new Blob(chunks, { type: mime }).arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { webm: btoa(bin), png, width: f.width, height: f.height, layout: f.layout, mime };
+};
+window.__ready = true;
+</script>
+</body>
+</html>

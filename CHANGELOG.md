@@ -5,6 +5,32 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Added — player (`./player`, preview tier): VR180 / VR360 / fisheye projection, DeoVR JSON
+
+- **`projection: 'equirect180' | 'equirect360' | 'fisheye' | 'auto'`** (default `'flat'`, so nothing
+  changes for existing players) with `fisheyeFovDeg`. `'auto'` reads DeoVR's file-name flags
+  (`_180`, `_360`, `_fisheye`, `_fisheye190`, `_mkx200`, `_mkx220`, `_vrca220`, `_rf52`; `_LR` /
+  `_3dh` / `_SBS`, `_TB` / `_3dv` / `_OverUnder`; any case, any order); an unset `format` comes
+  from the name, then the frame's aspect. A WebGL stage renders each eye's window into its own
+  half of the source and hands the side-by-side result to `addVideo`, so the weave, fallbacks and
+  `firstWoven` are unchanged. Stereo 180 / fisheye pan off-axis (the pair stays rectified, ±65°),
+  stereo 360 uses a cylindrical window (heading wraps), mono sources rotate freely. Drag to look,
+  wheel to zoom, R to re-centre. Ported from the native DisplayXR Media Player's VR viewer.
+- **`comfort: 'fit' | 'hit' | 'off'`** (default `'fit'`): the window's disparity is measured
+  (~4 Hz, both eyes rendered at 640 px and block-matched) and the eyes' windows are shifted (HIT) to
+  split 0.14 % / 0.42 % of the panel width in proportion; `'fit'` also widens the window, never
+  narrower than asked and at most 120°, as far as the range needs. Shown life-size, VR video has
+  the full eye-separation disparity (many times the budget), so `'fit'` usually ends near
+  100–120°. `handle.vr` reports the projection, view and fit (`fits: false` = over the range).
+- **DeoVR adapter:** `parseDeoVR` (library `{scenes:[{name,list}]}` and per-video documents),
+  `deovrToPlayer` (projection from `screenType` / `stereoMode`, encoding picked by display size and
+  `canPlayType`, chapters from `timeStamps`), `loadDeoVR` (also `deovr://https://…`). Not handled,
+  and reported in `unsupported`: `stereoMode: 'cuv'`, HLS and image `path`s.
+- Sample: `samples/vr-video/`. Headless check: `tools/vr-capture/capture.mjs` (synthetic content
+  at known depths, generated locally).
+
 ## 1.60.3 — 2026-11-27
 
 ### Fixed — camera (`./camera`, `./call`): a plain camera is no longer sent as a side-by-side pair
