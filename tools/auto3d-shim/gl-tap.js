@@ -400,7 +400,7 @@ function dxrGlTap(core) {
     // client-side vertex state; nothing waits on the GPU.
     const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 48; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (as first written);
     // the labels' nearest surface reads LABEL_VERTS more, spread over the whole kept head (F.lverts: more than a corner of each tile)
-    const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
+    const bufHead = new WeakMap(), posAttr = new WeakMap(), posUse = new WeakMap(), layouts = new WeakMap();
     // beyond the head: SPREAD_N slices of SPREAD_B bytes spread evenly over the rest of a big upload, so the labels'
     // nearest surface sees the whole tile (a tall building is often far into a photogrammetry tile's vertex data)
     const SPREAD_N = 96, SPREAD_B = 64, bufSpread = new WeakMap();
@@ -482,13 +482,26 @@ function dxrGlTap(core) {
         const attrs = [...src.matchAll(/\b(?:attribute|in)\s+(?:highp\s+|mediump\s+|lowp\s+)?(vec[234])\s+(\w+)/g)].map((m) => ({ type: m[1], name: m[2] }));
         const gp = (src.match(/gl_Position\s*=([^;]*)/) || ['', ''])[1];
         let pick = attrs.find((x) => new RegExp('\\b' + x.name + '\\b').test(gp)) || attrs.find((x) => x.type !== 'vec2') || null;
-        if (pick) a = O.getAttribLocation.call(G, prog, pick.name);
+        if (pick) {
+          a = O.getAttribLocation.call(G, prog, pick.name);
+          // HOW the shader reads it: a quantised position is often a normalised vec4 whose .xyz the shader scales
+          // back (`floor(F.xyz * 255. + .5)`) and whose .w is not a homogeneous weight at all (Google Maps packs a
+          // fade-table index there and builds `vec4(..., 1)`). Read as given, such a vertex lands at xyz / w: on Maps
+          // between the surface and the tile origin, i.e. too far by up to the tile's depth (the focus ~8 % behind
+          // the ground: the whole view floated in front of the glass). So: .xyz used alone -> w = 1, and the
+          // shader's own constant scale on .xyz, if any, is applied.
+          const n = pick.name; // an identifier: nothing to escape
+          const xyz = new RegExp('\\b' + n + '\\s*\\.\\s*(xyz|xy|rgb)\\b').test(src);
+          const sc = src.match(new RegExp('\\b' + n + '\\s*\\.\\s*(?:xyz|xy|rgb)\\s*\\*\\s*(\\d+\\.?\\d*)'));
+          posUse.set(prog, { xyz, scale: sc ? +sc[1] : 1 });
+        }
       } catch (e) { a = -1; }
       posAttr.set(prog, a);
       return a;
     }
     const TYPES = { 0x1406: [4, 'getFloat32', 0], 0x1402: [2, 'getInt16', 32767], 0x1403: [2, 'getUint16', 65535], 0x1400: [1, 'getInt8', 127], 0x1401: [1, 'getUint8', 255] };
-    function samplePositions(loc) {
+    function samplePositions(loc, use) {
+      const xyzOnly = !!(use && use.xyz), scale = (use && use.scale) || 1;
       let buf, size, type, norm, stride, off;
       try {
         buf = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
@@ -498,7 +511,7 @@ function dxrGlTap(core) {
         size = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_SIZE); type = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_TYPE);
         norm = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_NORMALIZED); stride = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_STRIDE);
         off = G.getVertexAttribOffset(loc, G.VERTEX_ATTRIB_ARRAY_POINTER);
-        const key = off + '/' + stride + '/' + type + '/' + size + '/' + (norm ? 1 : 0);
+        const key = off + '/' + stride + '/' + type + '/' + size + '/' + (norm ? 1 : 0) + '/' + (xyzOnly ? 1 : 0) + '/' + scale;
         let L = layouts.get(buf);
         if (!L) layouts.set(buf, (L = new Map()));
         let P = L.get(key);
@@ -513,7 +526,7 @@ function dxrGlTap(core) {
             const nf = Math.min(n, VERTS_PER_DRAW), nl = Math.min(all, LABEL_VERTS);
             P = new Float32Array((nf + nl) * 4);
             P.nFocus = nf;
-            const put = (j, i) => { for (let c = 0; c < 4; c++) { if (c >= size) { P[j * 4 + c] = c === 3 ? 1 : 0; continue; } let v = dv[T0[1]](off + i * st + c * T0[0], true); if (norm && T0[2]) v = Math.max(-1, v / T0[2]); P[j * 4 + c] = v; } };
+            const put = (j, i) => { for (let c = 0; c < 4; c++) { if (c >= size || (c === 3 && xyzOnly)) { P[j * 4 + c] = c === 3 ? 1 : 0; continue; } let v = dv[T0[1]](off + i * st + c * T0[0], true); if (norm && T0[2]) v = Math.max(-1, v / T0[2]); P[j * 4 + c] = c < 3 ? v * scale : v; } };
             const step = Math.max(1, Math.floor(n / VERTS_PER_DRAW));
             for (let i = 0, j = 0; j < nf && i < n; i += step, j++) put(j, i);
             const stepL = Math.max(1, Math.floor(all / LABEL_VERTS));
@@ -525,7 +538,7 @@ function dxrGlTap(core) {
                 const o0 = sp.offs[c], i = Math.ceil((o0 - off) / st), at = off + i * st;
                 if (at + elem > o0 + SPREAD_B) continue;
                 const v = [0, 0, 0, 1], dvs = new DataView(sp.data.buffer, c * SPREAD_B, SPREAD_B);
-                for (let k = 0; k < Math.min(4, size); k++) { let x = dvs[T0[1]](at - o0 + k * T0[0], true); if (norm && T0[2]) x = Math.max(-1, x / T0[2]); v[k] = x; }
+                for (let k = 0; k < Math.min(xyzOnly ? 3 : 4, size); k++) { let x = dvs[T0[1]](at - o0 + k * T0[0], true); if (norm && T0[2]) x = Math.max(-1, x / T0[2]); v[k] = k < 3 ? x * scale : x; }
                 extra.push(v);
               }
               if (extra.length) { const Q = new Float32Array(P.length + extra.length * 4); Q.set(P); extra.forEach((v, j) => Q.set(v, P.length + j * 4)); Q.nFocus = nf; P = Q; }
@@ -596,7 +609,7 @@ function dxrGlTap(core) {
     // Vertices at the screen's corners (a full-screen pass) are not moved. The shadow program gets the
     // page's uniform values (read back when the page changed them: getUniform), its attribute locations and
     // uniform-block bindings. A shader that cannot be wrapped (no plain main()) keeps the labels at the glass.
-    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 0.14, LABEL_ABOVE = 0.03, LABEL_SOFT_X = 12, LABEL_SOFT_Y = 8, LABEL_LIFT = 0.004; // NDC (resolution- and store-independent); n per NDC unit outside the footprint
+    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 0.14, LABEL_ABOVE = 0.03, LABEL_SOFT_X = 4, LABEL_SOFT_Y = 8, LABEL_LIFT = 0; // NDC (resolution- and store-independent); n per NDC unit outside the footprint
     const BLEND_IX = SAVE_ENABLES.indexOf('BLEND');
     const labelProgs = new WeakMap(); // page program -> { sp, ent: [[locPage, locShadow, type, size]], l, d, dirty } | { failed }
     // the wrapped vertex shader: dxr_d holds the eye's NDC shift per CELL (LABEL_COLS x LABEL_BANDS, 4 columns a
@@ -740,7 +753,7 @@ function dxrGlTap(core) {
       // and the same down the columns (a label's icon sits under its text: both move alike)
       const sv = new Float64Array(NB * NC);
       for (let c = 0; c < NC; c++) {
-        const v = (b) => sm[Math.min(NB - 1, Math.max(0, b)) * NC + c], d = (b) => Math.min(v(b - 1), v(b), v(b + 1));
+        const v = (b) => sm[Math.min(NB - 1, Math.max(0, b)) * NC + c], d = v;
         for (let b = 0; b < NB; b++) sv[b * NC + c] = (d(b - 1) + 2 * d(b) + d(b + 1)) / 4;
       }
       f.cells = sv; f.cellsC = C;
@@ -803,7 +816,7 @@ function dxrGlTap(core) {
               const n3 = Math.hypot(m[3], m[7], m[11]);
               if (n3 > 0 && f.p11.length < 256) f.p11.push(Math.hypot(m[1], m[5], m[9]) / n3);
               if (T.sampleVerts && f.verts.length < 4096) {
-                const loc = positionAttrib(s.prog), Pp = loc >= 0 ? samplePositions(loc) : null;
+                const loc = positionAttrib(s.prog), Pp = loc >= 0 ? samplePositions(loc, posUse.get(s.prog)) : null;
                 if (Pp) for (let i = 0; i < Pp.length; i += 4) {
                   const x = Pp[i], y = Pp[i + 1], z = Pp[i + 2], q = Pp[i + 3];
                   if (!(q > 0)) continue;

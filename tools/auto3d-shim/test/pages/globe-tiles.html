@@ -10,11 +10,14 @@
      ?mode=ortho  an orthographic 2D map: no clip matrix at all (stays 2D)
      ?mvp=split   one projection for all draws + per-draw model-view (an engine's layout): not a tiled world (stays 2D)
      ?labels=top  labels and icons the way a 3D map draws them: every other block is LABELLED (a pure yellow roof),
-                  its label text (glyph quads from a glyph-atlas texture, magenta, all labels in ONE draw) and its icon
-                  (a cyan quad, a second draw) placed above the roof's centre, in PIXEL coordinates turned into clip
+                  its icon (a cyan quad, a second draw) just above the roof's centre and its label text (glyph quads from a
+                  glyph-atlas texture, magenta, all labels in ONE draw) beside the icon, as a map lays out a place label, in PIXEL coordinates turned into clip
                   space by the shader (uniform resolution), blended, depth test off, after the world. window.__labels
                   lists the labelled roofs in view: { id, x, y } (NDC of the roof centre), w (its view depth).
      ?clear=1     no block within 200 units of the origin (the centre of the view stays open ground)
+     ?quant=1     the ground tiles' positions QUANTISED as a 3D map stores them: a normalised unsigned-byte vec4 whose
+                  .xyz the shader scales back (floor(F.xyz * 255. + .5), in 2-unit steps, the step in the tile matrix)
+                  and whose .w is NOT a weight (an index 1..4 into a uniform table, as Google Maps packs it)
      window.__setCam({ dist, pitch, yaw, tx, tz }) moves the camera (one redraw); window.__frozen once drawn.
      Label colour is pure magenta (255, 0, 255), the pins pure cyan: the harness finds them by colour. -->
 <html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>globe tiles (test)</title>
@@ -24,7 +27,7 @@
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
-  const MODE = q.get('mode') || 'tilt', SPLIT = q.get('mvp') === 'split', CLEAR = q.get('clear') === '1', LABELS = q.get('labels') || '';
+  const MODE = q.get('mode') || 'tilt', SPLIT = q.get('mvp') === 'split', CLEAR = q.get('clear') === '1', LABELS = q.get('labels') || '', QUANT = q.get('quant') === '1';
   const cv = document.getElementById('gl'), ov = document.getElementById('ov');
   const dpr = 1;
   cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ov.width = cv.width; ov.height = cv.height;
@@ -42,6 +45,9 @@
     ? 'attribute vec3 p; attribute vec3 c; uniform mat4 proj; uniform mat4 mv; varying vec3 vc; void main(){ vc=c; gl_Position=proj*mv*vec4(p,1.0); }'
     : 'attribute vec3 p; attribute vec3 c; uniform mat4 mvp; varying vec3 vc; void main(){ vc=c; gl_Position=mvp*vec4(p,1.0); }',
     'precision mediump float; varying vec3 vc; void main(){ gl_FragColor=vec4(vc,1.0); }');
+  const quantP = prog('attribute vec4 F; attribute vec3 c; uniform mat4 mvp; uniform float t[8]; varying vec3 vc; void main(){ float k = t[int(floor(F.w * 255. + .5))]; vc = c * k; gl_Position = mvp * vec4(floor(F.xyz * 255. + .5), 1.0); }',
+    'precision mediump float; varying vec3 vc; void main(){ gl_FragColor=vec4(vc,1.0); }');
+  const QSTEP = 2;
   const skyP = prog('attribute vec2 a; varying float y; void main(){ y=a.y; gl_Position=vec4(a,0.0,1.0); }',
     'precision mediump float; varying float y; void main(){ gl_FragColor=vec4(mix(vec3(0.55,0.7,0.9),vec3(0.2,0.35,0.7),y*0.5+0.5),1.0); }');
   const quadP = prog('attribute vec2 a; attribute vec3 c; varying vec3 vc; void main(){ vc=c; gl_Position=vec4(a,0.0,1.0); }',
@@ -88,7 +94,15 @@
     }
     const mk = (arr, T) => { const b = gl.createBuffer(); gl.bindBuffer(T, b); gl.bufferData(T, T === gl.ARRAY_BUFFER ? new Float32Array(arr) : new Uint16Array(arr), gl.STATIC_DRAW); return b; };
     if (roof) roofs.push({ id: roofs.length, p: roof });
-    tiles.push({ ox, oz, v, bv: bi.length ? bv : null, vb: mk(v, gl.ARRAY_BUFFER), ib: mk(idx, gl.ELEMENT_ARRAY_BUFFER), n: idx.length, bvb: bi.length ? mk(bv, gl.ARRAY_BUFFER) : null, bib: bi.length ? mk(bi, gl.ELEMENT_ARRAY_BUFFER) : null, bn: bi.length });
+    let qb = null, qc = null;
+    if (QUANT) { // positions as bytes (2-unit steps from the tile's corner), .w an index 1..4; colours in their own buffer
+      const qv = new Uint8Array(v.length / 6 * 4), cv = new Float32Array(v.length / 2);
+      for (let k = 0; k < v.length / 6; k++) { qv[k * 4] = Math.round(v[k * 6] / QSTEP); qv[k * 4 + 1] = Math.round(v[k * 6 + 1] / QSTEP); qv[k * 4 + 2] = Math.round(v[k * 6 + 2] / QSTEP); qv[k * 4 + 3] = 1 + ((k * 7 + (k >> 3)) % 4); cv.set(v.slice(k * 6 + 3, k * 6 + 6), k * 3); }
+      qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, qv, gl.STATIC_DRAW);
+      qc = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qc); gl.bufferData(gl.ARRAY_BUFFER, cv, gl.STATIC_DRAW);
+      var qvKeep = qv;
+    }
+    tiles.push({ qb, qc, qv: QUANT ? qvKeep : null, ox, oz, v, bv: bi.length ? bv : null, vb: mk(v, gl.ARRAY_BUFFER), ib: mk(idx, gl.ELEMENT_ARRAY_BUFFER), n: idx.length, bvb: bi.length ? mk(bv, gl.ARRAY_BUFFER) : null, bib: bi.length ? mk(bi, gl.ELEMENT_ARRAY_BUFFER) : null, bn: bi.length });
   }
   const skyB = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, skyB); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   const quadB = gl.createBuffer();
@@ -133,7 +147,17 @@
     if (SPLIT) gl.uniformMatrix4fv(up, false, P);
     gl.enableVertexAttribArray(lp); gl.enableVertexAttribArray(lc);
     const pass = (vb, ib, n, t) => { gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 24, 0); gl.vertexAttribPointer(lc, 3, gl.FLOAT, false, 24, 12); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.uniformMatrix4fv(um, false, SPLIT ? mul(V, T(t.ox, -DROP, t.oz)) : mul(VP, T(t.ox, -DROP, t.oz))); gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_SHORT, 0); };
-    for (const t of tiles) pass(t.vb, t.ib, t.n, t);            // pass 1: ground
+    if (QUANT) { // pass 1, quantised: its own program, the 2-unit step in the tile matrix
+      gl.disableVertexAttribArray(lp); gl.disableVertexAttribArray(lc);
+      gl.useProgram(quantP);
+      const qF = gl.getAttribLocation(quantP, 'F'), qC = gl.getAttribLocation(quantP, 'c'), qm = gl.getUniformLocation(quantP, 'mvp');
+      gl.uniform1fv(gl.getUniformLocation(quantP, 't'), new Float32Array([0, 1, 1, 1, 1, 1, 1, 1]));
+      gl.enableVertexAttribArray(qF); gl.enableVertexAttribArray(qC);
+      const S2 = new Float32Array(16); S2[0] = S2[5] = S2[10] = QSTEP; S2[15] = 1;
+      for (const t of tiles) { gl.bindBuffer(gl.ARRAY_BUFFER, t.qb); gl.vertexAttribPointer(qF, 4, gl.UNSIGNED_BYTE, true, 4, 0); gl.bindBuffer(gl.ARRAY_BUFFER, t.qc); gl.vertexAttribPointer(qC, 3, gl.FLOAT, false, 12, 0); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, t.ib); gl.uniformMatrix4fv(qm, false, mul(mul(VP, T(t.ox, -DROP, t.oz)), S2)); gl.drawElements(gl.TRIANGLES, t.n, gl.UNSIGNED_SHORT, 0); }
+      gl.disableVertexAttribArray(qF); gl.disableVertexAttribArray(qC);
+      gl.useProgram(terrainP); gl.enableVertexAttribArray(lp); gl.enableVertexAttribArray(lc);
+    } else for (const t of tiles) pass(t.vb, t.ib, t.n, t);   // pass 1: ground
     for (const t of tiles) if (t.bn) pass(t.bvb, t.bib, t.bn, t); // pass 2: blocks
     gl.disableVertexAttribArray(lp); gl.disableVertexAttribArray(lc);
     // labels + pins: screen-space quads (no matrix), projected on the CPU
@@ -170,7 +194,7 @@
         if (Math.abs(x) > 0.85 || Math.abs(y) > 0.85) continue;
         const X = (x * 0.5 + 0.5) * W, Y = (y * 0.5 + 0.5) * H;
         iv.push(X - 6, Y + 8, X + 6, Y + 8, X - 6, Y + 20, X - 6, Y + 20, X + 6, Y + 8, X + 6, Y + 20);
-        const txt = 'B' + String(r.id).padStart(2, '0'), x0 = X - txt.length * GW / 2, y0 = Y + 28;
+        const txt = 'B' + String(r.id).padStart(2, '0'), x0 = X + 10, y0 = Y + 4; // the text beside its icon, at the icon's height, as Google Maps lays out a place label
         for (let i = 0; i < txt.length; i++) {
           const g = GLYPHS.indexOf(txt[i]), u0 = g * CELL / 256, u1 = (g + 1) * CELL / 256, gx = x0 + i * GW;
           tv.push(gx, y0, u0, 0, gx + GW, y0, u1, 0, gx, y0 + GH, u0, 1, gx, y0 + GH, u0, 1, gx + GW, y0, u1, 0, gx + GW, y0 + GH, u1, 1);
@@ -201,7 +225,7 @@
   const tick = () => {
     ease();
     if (want > 0) {
-      if (++n === 300) for (const t of tiles) { gl.bindBuffer(gl.ARRAY_BUFFER, t.vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t.v), gl.STATIC_DRAW); if (LABELS && t.bv) { gl.bindBuffer(gl.ARRAY_BUFFER, t.bvb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t.bv), gl.STATIC_DRAW); } } // ?labels: the blocks too
+      if (++n === 300) for (const t of tiles) { gl.bindBuffer(gl.ARRAY_BUFFER, t.vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t.v), gl.STATIC_DRAW); if (t.qb) { gl.bindBuffer(gl.ARRAY_BUFFER, t.qb); gl.bufferData(gl.ARRAY_BUFFER, t.qv, gl.STATIC_DRAW); } if (LABELS && t.bv) { gl.bindBuffer(gl.ARRAY_BUFFER, t.bvb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t.bv), gl.STATIC_DRAW); } } // ?labels: the blocks too
       want--; drawFrame(); if (want === 0) window.__frozen = true;
     }
     requestAnimationFrame(tick);
