@@ -90,13 +90,13 @@ farthest point at any turn and the largest zoom you allow (cap the zoom so this 
 (`depthH`) and size (`widthH` × `heightH`), tile heights. Pre-blurred, mid-tone; no skybox or
 environment map as a backdrop. A plain colour or soft gradient needs none of this.
 Text as HTML near the glass, not in the scene (over a deep map or world, a label drawn in the
-scene takes the disparity of the nearest surface in its screen region, a little nearer). No coplanar
-faces (z-fighting), no sub-pixel detail. Once in 3D, stay in the same 3D: one rig for the whole
-experience, and no drop to 2D when the frame rate dips (log it). A 2D switch the page drives ends on
-the page's own picture: on a display rig, fade the depth AND move the rig to the page camera (rule 12).
-Never take the glass, a focus or a scale from the camera's clip planes, and take every stereo value
-derived from the camera from the frame being drawn. Scene units: metres for a `virtualDisplayHeight` (0.24 by default); never scale the
-world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
+scene takes the disparity of the nearest surface in its screen region, a little nearer). No
+coplanar faces (z-fighting), no sub-pixel detail. Once in 3D, stay in the same 3D: one rig for the
+whole experience, and no drop to 2D when the frame rate dips (log it). A 2D switch the page drives
+ends on the page's own picture: on a display rig, fade the depth AND move the rig to the page
+camera (rule 12). Never take the glass, a focus or a scale from the camera's clip planes, and take
+every stereo value derived from the camera from the frame being drawn. Scene units: metres for a
+`virtualDisplayHeight` (0.24 by default); never scale the world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
 
 ## 4. Woven-canvas checklist (`docs/woven-canvas-rules.md`)
 
@@ -107,10 +107,12 @@ world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
 - [ ] **No CSS effects on the canvas or any ancestor**: `filter`, `opacity < 1`, `mask`, `clip-path`,
       `mix-blend-mode`, `backdrop-filter`, scale/rotate transforms. No `border`, `border-radius`,
       `box-shadow` on the canvas (use `cornerRadius` / `feather`). Never animate the tile's box.
-- [ ] **Cover a new canvas** with an element on top (opacity just under 1, e.g. 0.996: a fully opaque
-      one makes the compositor drop the canvas and the join waits for it) until `await handle.firstWoven`, then remove
+- [ ] **Cover a new canvas** with an element on top until `await handle.firstWoven`, then remove
       it with a hard cut, and ALSO on a timeout (~4 s) and in `catch`, so it always comes off. A
       `firstWoven` with `woven: false` still means "drop the cover and keep drawing both eyes".
+      If `handle.withheldReason` reads `no-quad` while a fully opaque cover of your own is up, the
+      cover is what holds the join back (the compositor culls the canvas it occludes): hold it at
+      an opacity just under 1 (0.996 worked) instead (`woven-canvas-rules.md` rule 5).
       **Video and players too:** `loadeddata`, `canplay`, a player's `'ready'` and the first decoded
       frame all fire BEFORE the join, so a cover released there shows the raw pair for up to ~1.2 s.
       Release on `handle.firstWoven` (`addVideo`), `player.firstWoven` (`addPlayer`, SDK 1.53+; on an

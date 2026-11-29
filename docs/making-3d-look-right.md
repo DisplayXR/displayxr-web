@@ -13,7 +13,9 @@ on real panels; everything else about how your scene looks is your call.
    `addSplat` and `SceneViewer.fitTo(center, extent)` centre the subject's robust centre on the
    glass. A scene you build yourself follows the same rule; an orbit viewer that moves its own
    camera puts the glass a third of the way into the subject's range of distances from the camera,
-   read again as the camera moves ([authoring-inline-3d.md § Which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)).
+   read again as the camera moves ([authoring-inline-3d.md § Which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)),
+   a different measure from `addModel`'s quarter of the surface area, taken once at load
+   ([§ How addModel frames a model](authoring-inline-3d.md#how-addmodel-frames-a-model)).
    Don't push it back, shrink it or
    flatten it to make it "more comfortable": recession costs disparity and crosstalk like pop-out
    does, and only buys softness. **Too little depth is a failure too**: near-zero disparity reads
