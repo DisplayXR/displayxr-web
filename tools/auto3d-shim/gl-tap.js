@@ -34,7 +34,13 @@
 // clip matrices delivered through uniform buffers / vec4 arrays. A program whose clip matrix was
 // uploaded before the tap was installed is not known to have one until the page uploads it again.
 //
-// tap(gl, hooks) -> { stereo, frames, uninstall(), stats() }
+// tap(gl, hooks, rec) -> { stereo, frames, uninstall(), stats() }
+//   rec (v0.9.0): the sentinel's wrappers on a WebGL2 context, installed at its creation (sentinel.js, bare
+//                    WebGL contexts). The tap then defines NO second layer for the calls they cover: its handler
+//                    goes into rec.slot[name] and the page's call as it runs without us is rec.base[name]. Only
+//                    the calls the sentinel does not wrap (queries, object creation, ...) get own properties
+//                    here, as before. uninstall() empties the slots it filled. null (a WebGL1 context): own
+//                    properties for everything, as in v0.8.4.
 //   hooks.frame(F)   per page frame, in the drawing task: F = { draws, screen, clip, flat, through,
 //                    skipped, offscreen, tiles: [[u, v, w], …] (≤ 4096), p11: [...] , stereo: bool }
 function dxrGlTap(core) {
@@ -52,7 +58,7 @@ function dxrGlTap(core) {
   }
   const DRAWS = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
 
-  return function tap(gl, hooks) {
+  return function tap(gl, hooks, REC) {
     const G = gl;
     const O = {}; // originals, bound to the prototype functions
     const own = []; // own props we defined (uninstall deletes them)
@@ -76,16 +82,24 @@ function dxrGlTap(core) {
     let taint = new WeakSet(); // textures this tap filled side by side (cleared when stereo ends: clearTaint)
     const T = {
       stereo: null, frames: 0, F: null, sampleVerts: true, labels: false, ground: null,
-      uninstall() { try { flushEye(); } catch (e) { /* lost */ } for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
+      uninstall() {
+        try { flushEye(); } catch (e) { /* lost */ }
+        for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0;
+        if (REC) for (const k of slotted) { if (REC.slot[k] === slotFn[k]) delete REC.slot[k]; }
+        slotted.length = 0; T.stereo = null;
+      },
     };
     // Every wrapper records its call while recording is on (T.record), for replay() (below).
+    const slotted = [], slotFn = Object.create(null);
     const def = (name, fn) => {
-      const orig = G[name];
+      const viaSlot = !!(REC && REC.base && typeof REC.base[name] === 'function');
+      const orig = viaSlot ? REC.base[name] : G[name];
       if (typeof orig !== 'function') return;
       O[name] = orig;
       const rec = !NO_REPLAY.test(name);
       const f = fn || orig; // no fn: a pass-through (recorded, nothing else)
       const w = function () { if (recOn && rec && !replaying) record(G, name, arguments); return f.apply(G, arguments); };
+      if (viaSlot) { slotFn[name] = REC.slot[name] = (self, args) => w.apply(self, args); slotted.push(name); return; } // the sentinel's wrapper calls it
       try { Object.defineProperty(G, name, { configurable: true, writable: true, enumerable: false, value: w }); own.push(name); } catch (e) { /* frozen */ }
     };
 
@@ -836,7 +850,7 @@ function dxrGlTap(core) {
       if (!M && f.clip > 0 && T.labels && SH.en[BLEND_IX] && labelDraw(f, fn, args)) { f.labels++; return; }
       return inHalves(fn, args, M);
     }
-    for (const dn of DRAWS) { if (typeof G[dn] === 'function') { const o = G[dn]; def(dn, function () { return onDraw(o, arguments); }); } }
+    for (const dn of DRAWS) { if (typeof G[dn] === 'function') def(dn, function () { return onDraw(O[dn], arguments); }); } // O[dn]: the page's call without us (with the sentinel's wrappers, rec.base: never G[dn], which is that wrapper)
     // ANGLE_instanced_arrays (WebGL 1): the extension object's own draw entry points, wrapped the same way
     // (own properties on that object).
     let vaoExt = null;

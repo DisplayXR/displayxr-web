@@ -17,6 +17,17 @@
 //   matrices), an orthographic 2D map has no clip matrix at all, a flat top-down map has no relief.
 //   A canvas another adapter tracks is never taken.
 //
+//   THE HAND-OFF (v0.9.0). The core's bare-WebGL arbiter gives every bare context to this part FIRST
+//   (consider(canvas, gl, rec, next)), through the one set of wrappers the sentinel installed at the
+//   context's creation (rec, WebGL2; the tap fills rec.slot instead of wrapping again). A context that
+//   draws like an ENGINE is given away to the GL-level adapter (next): ENGINE_FRAMES (10) page frames in a
+//   row whose screen draws carrying a clip matrix (at least ENGINE_DRAWS) all share at most ENGINE_CLIPS (2)
+//   distinct clip matrices (one projection or view-projection for every draw; a tiled
+//   world has one per tile, at least MIN_TILES), or NOCLIP_FRAMES (10) page frames in a row with screen draws and no clip matrix at
+//   all (or none the tap knows: a projection uploaded before it was installed) (an orthographic 2D map, screen-space only: the GL level then decides, and leaves it 2D). The
+//   tap is uninstalled first, so the canvas belongs to one route at a time. A recognised globe is never
+//   given away.
+//
 //   THE RIG: a globe is a WORLD. The adapter tells the core so (ad.world()), which latches the open
 //   scene at once: camera rig, fixed focus, real scale (metersToVirtual 1, converged openSceneConvM
 //   ahead), decided once for the page and kept, whatever the page's own controls do. The runtime
@@ -46,6 +57,7 @@
 //   is a full stereo pair while live.
 function dxrGlobe(core, glTap) {
   const T = core.T;
+  const ENGINE_FRAMES = 10, ENGINE_DRAWS = 1, ENGINE_CLIPS = 2, NOCLIP_FRAMES = 10;
   const MIN_TILES = 12, MIN_POINTS = 8, MAX_RELRES = 0.12, RELIEF = 1.15, QUALIFY_FRAMES = 6, NEAR_FACTOR = 2, CENTRE_R = 0.2, MIN_VERTS = 24;
   const seen = new WeakSet();
   const states = [];
@@ -105,13 +117,27 @@ function dxrGlobe(core, glTap) {
   }
 
   // ---------------------------------------------------------------- per context
-  function consider(canvas, gl) {
+  function consider(canvas, gl, rec, next) {
     if (!canvas || !gl || seen.has(gl) || core.retired) return;
     seen.add(gl);
     if (takenByOther(canvas)) return;
-    const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0 };
-    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) });
+    const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0, next: next || null, engineLike: 0, noClip: 0 };
+    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) }, rec || null);
     states.push(G);
+  }
+  // Not a tiled world: the tap off, then the GL-level adapter (the arbiter's next), once.
+  function handOff(G, why) {
+    if (G.gone) return;
+    G.gone = true; G.handedOff = why;
+    try { G.tap.uninstall(); } catch (e) { /* ignore */ }
+    const n = G.next; G.next = null;
+    if (n) { try { n(why); } catch (e) { core.warnOnce && core.warnOnce('globe-handoff', 'the GL level could not take the context', e); } }
+  }
+  // How many distinct clip matrices a frame's screen draws used (their model-origin columns, F.tiles).
+  function distinctClips(F) {
+    const seenK = new Set();
+    for (const t of F.tiles) { seenK.add(`${t[0].toPrecision(5)},${t[1].toPrecision(5)},${t[2].toPrecision(5)}`); if (seenK.size > ENGINE_CLIPS) break; }
+    return seenK.size;
   }
   function takenByOther(canvas) {
     for (const w of core.tracked) { const st = w.deref(); if (st && st.canvas === canvas && !st.isGlobe) return true; }
@@ -135,6 +161,12 @@ function dxrGlobe(core, glTap) {
     if (!st) {
       if (F.replay) return;
       if (++G.seenFrames % 30 === 1 && takenByOther(G.canvas)) { give(G, 'another adapter converts it'); return; }
+      if (G.next) {
+        if (F.clip >= ENGINE_DRAWS && distinctClips(F) <= ENGINE_CLIPS) { if (++G.engineLike >= ENGINE_FRAMES && G.q === 0) { handOff(G, `${F.clip} draws share ${distinctClips(F)} camera matrix(es): an engine's layout`); return; } }
+        else G.engineLike = 0;
+        if (F.clip === 0 && F.screen > 0) { if (++G.noClip >= NOCLIP_FRAMES && G.q === 0) { handOff(G, 'no clip matrix in ' + NOCLIP_FRAMES + ' frames'); return; } }
+        else G.noClip = 0;
+      }
       const ok = !!fit && fit.relres <= MAX_RELRES && fit.relief >= RELIEF && fit.c > 0;
       G.recent.push(ok); if (G.recent.length > 20) G.recent.shift();
       if (ok) G.q++;
@@ -368,5 +400,5 @@ function dxrGlobe(core, glTap) {
     try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; if ('labels' in o) G.tap.labels = !!o.labels; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, l: G.tap.F.labels, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
   }
 
-  return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit })) };
+  return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, handedOff: G.handedOff || null, fit: G.fit })) };
 }

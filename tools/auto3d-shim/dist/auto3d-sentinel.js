@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.8.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.0 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap) {
 'use strict';
 function dxrSentinel(cfg, cap) {
@@ -10,6 +10,7 @@ function dxrSentinel(cfg, cap) {
 
   const apply = Reflect.apply;
   const defProp = Object.defineProperty;
+  const ownNames = Object.getOwnPropertyNames;
   const qsa = Document.prototype.querySelectorAll;
   const byTag = Document.prototype.getElementsByTagName;
   const getAttr = Element.prototype.getAttribute;
@@ -49,10 +50,10 @@ function dxrSentinel(cfg, cap) {
   } catch (e) { console.warn(TAG, 'could not watch navigator.xr.requestSession — SDK pages may conflict', e); }
 
   const en = cfg.engines || {};
-  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGL = en.globe !== false;
+  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
   const blocked = cfg.decision === 'block' && !cfg.dev;
   let core = null;     // what dxrCore returned, once loaded
-  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route)
+  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
   let opted = false;
@@ -94,7 +95,7 @@ function dxrSentinel(cfg, cap) {
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
-    engineCore = engine !== 'WebGL'; // 'WebGL' = the globe route's bare-context hand-off, not an engine found
+    engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }
   function onForeignEarly() {
@@ -271,7 +272,7 @@ function dxrSentinel(cfg, cap) {
   function settle(canvas) {
     settledOn = canvas;
     for (const c of glCanvases) if (c !== canvas) return;
-    disarmCanvases(); stopPoll(); unobserve(); stopRawLook();
+    disarmCanvases(); stopPoll(); unobserve();
     polling = false; looking = false; // a WebGL context on another canvas later starts the search again
   }
   const glCanvases = [];
@@ -283,7 +284,7 @@ function dxrSentinel(cfg, cap) {
   };
 
   const disarm = () => {
-    retired = true; disarmCanvases(); stopPoll(); unobserve(); stopRawLook(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
+    retired = true; disarmCanvases(); stopPoll(); unobserve(); glDropAll(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
     document.removeEventListener('DOMContentLoaded', lookGlobals);
     window.removeEventListener('load', lookGlobals);
   };
@@ -356,32 +357,112 @@ function dxrSentinel(cfg, cap) {
     }
   }
 
-  const RAW_LOOK_MS = 3000, RAW_MAX = 8;
-  const rawGL = [];
-  let rawT = 0;
-  function stopRawLook() { if (rawT) { cTimeout(rawT); rawT = 0; } rawGL.length = 0; }
-  const rawSeen = new WeakSet();
-  function noteRaw(c, ctx) {
-    if (!wantGL || retired || done || !ctx || rawSeen.has(ctx) || rawGL.length >= RAW_MAX || typeof WeakRef !== 'function') return;
-    rawSeen.add(ctx);
-    rawGL.push({ c: new WeakRef(c), g: new WeakRef(ctx) });
-    if (!rawT) rawT = sTimeout(rawLook, RAW_LOOK_MS);
-  }
-  function rawLook() {
-    rawT = 0;
-    if (retired || done || (blocked && !core)) return;
-    const list = rawGL.splice(0);
-    let c = core;
-    for (const e of list) {
-      const cv = e.c.deref(), g = e.g.deref();
-      if (!cv || !g) continue;
-      if (!c) c = signal('WebGL');
-      if (!c) return;
-      if (c.globe) { try { c.globe.consider(cv, g); } catch (x) { console.warn(TAG, 'could not watch a WebGL context', x); } }
+  const GL_WAIT_MS = 2000, GL_TRIES = 30, GL_MAX = 8;
+  const glLive = new Set(); // the contexts whose check is pending
+  let glHanded = 0;
+  let GL2P = null, getParam = null;
+  const glSeenCtx = new WeakSet();
+  const CW = intrinsics.canvasWidth, CH = intrinsics.canvasHeight;
+  const GL_HOOKS = ['useProgram', 'bindFramebuffer', 'viewport', 'scissor', 'enable', 'disable', 'activeTexture', 'bindTexture',
+    'uniformMatrix4fv', 'uniform1i', 'uniform1iv', 'drawBuffers', 'framebufferTexture2D', 'framebufferRenderbuffer', 'texImage2D', 'texStorage2D',
+    'getUniformLocation', 'generateMipmap', 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer',
+    'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+  const GL_NO_REC = /^(get|is[A-Z]|check|readPixels|create|delete|finish|flush|compile|link|attach|detach|shaderSource|bindAttribLocation|transformFeedbackVaryings|validate|fenceSync|clientWaitSync|waitSync|beginQuery|endQuery|makeXRCompatible|getExtension|tex(Image|SubImage|Storage)|compressedTex|copyTex|pixelStorei|renderbufferStorage|drawingBufferStorage|constructor$)/;
+  let GL_ALL = null; // [name, records?] for every wrapped method (GL_HOOKS first)
+  const BUF_BINDING = { 0x8892: 0x8894, 0x8893: 0x8895, 0x8F36: 0x8F36, 0x8F37: 0x8F37, 0x88EB: 0x88ED, 0x88EC: 0x88EF, 0x8C8E: 0x8C8F, 0x8A11: 0x8A28 };
+  function glRecord(canvas, ctx) {
+    if (!ctx || glSeenCtx.has(ctx) || glHanded >= GL_MAX) return;
+    glSeenCtx.add(ctx); glHanded++;
+    if (typeof WebGL2RenderingContext === 'function' && ctx instanceof WebGL2RenderingContext) { if (!GL2P) { GL2P = WebGL2RenderingContext.prototype; getParam = GL2P.getParameter; } }
+    else { glWatch(canvas, ctx, null); return; } // WebGL1: the hand-off only (no wrappers)
+    if (!GL_ALL) {
+      const seen = new Set(GL_HOOKS);
+      GL_ALL = GL_HOOKS.map((n) => [n, !GL_NO_REC.test(n)]);
+      for (const n of ownNames(GL2P)) {
+        if (seen.has(n) || GL_NO_REC.test(n)) continue;
+        const d = gopd(GL2P, n);
+        if (d && typeof d.value === 'function') GL_ALL.push([n, true]);
+      }
     }
+    const tex = new WeakMap(), loc = new WeakMap(), bufs = new WeakMap(), own = [], slot = Object.create(null), base = Object.create(null);
+    const R = { tex, loc, bufs, slot, base, tap: null, unwrap() { R.tap = null; for (const n in slot) delete slot[n]; for (const n of own) { try { delete ctx[n]; } catch (e) { /* ignore */ } } own.length = 0; } };
+    const post = {
+      texImage2D(gl, a) {
+        if (a[0] !== 0x0DE1 || a.length < 8 || typeof a[3] !== 'number' || typeof a[4] !== 'number') return; // TEXTURE_2D, the sized form
+        const t = apply(getParam, gl, [0x8069]); // TEXTURE_BINDING_2D (client-side state)
+        if (!t) return;
+        let sp = tex.get(t);
+        if (!sp || sp.k !== 'img') tex.set(t, (sp = { k: 'img', l: {} }));
+        sp.l[a[1]] = [a[2], a[3], a[4], a[6], a[7]];
+      },
+      texStorage2D(gl, a) {
+        if (a[0] !== 0x0DE1) return;
+        const t = apply(getParam, gl, [0x8069]);
+        if (t) tex.set(t, { k: 'sto', levels: a[1], ifmt: a[2], w: a[3], h: a[4] });
+      },
+      getUniformLocation(gl, a, r) { if (r) loc.set(r, String(a[1])); },
+      bufferData(gl, a) {
+        const bind = BUF_BINDING[a[0]];
+        if (!bind) return;
+        const b = apply(getParam, gl, [bind]);
+        if (!b) return;
+        const d = a[1];
+        let n = 0;
+        if (typeof d === 'number') n = d;
+        else if (d && typeof d.byteLength === 'number') n = typeof d.BYTES_PER_ELEMENT === 'number' ? ((a[4] | 0) > 0 ? a[4] : d.length - (a[3] | 0)) * d.BYTES_PER_ELEMENT : d.byteLength;
+        bufs.set(b, n);
+      },
+    };
+    for (const [name, records] of GL_ALL) {
+      const orig = GL2P[name];
+      if (typeof orig !== 'function') continue;
+      const p = post[name];
+      const b = p ? function () { const r = apply(orig, this, arguments); try { p(this, arguments, r); } catch (e) { /* never break the page's call */ } return r; } : orig;
+      base[name] = b;
+      try {
+        defProp(ctx, name, { configurable: true, writable: true, enumerable: false, value: records ? function () {
+          const t = R.tap;
+          if (t !== null) t(this, name, arguments);
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } : function () {
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } });
+        own.push(name);
+      } catch (e) { /* a frozen context: nothing recorded */ }
+    }
+    glWatch(canvas, ctx, R);
+  }
+  function glWatch(canvas, ctx, rec) {
+    const r = { canvas, ctx, tries: 0, t: 0, dead: false, rec };
+    glLive.add(r);
+    r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+  }
+  function glDrop(r) { r.dead = true; glLive.delete(r); if (r.t) { cTimeout(r.t); r.t = 0; } try { if (r.rec) r.rec.unwrap(); } catch (e) { /* ignore */ } }
+  function glDropAll() { for (const r of [...glLive]) glDrop(r); }
+  function glCheck(r) {
+    r.t = 0;
+    if (r.dead) return;
+    if (done || retired) { glDrop(r); return; }
+    const c = r.canvas;
+    let claimed = false;
+    try { claimed = !!(core && core.claims && core.claims(c)); } catch (e) { claimed = false; }
+    if (claimed) { glDrop(r); return; }
+    let w = 0, h = 0;
+    try { w = apply(CW.get, c, []); h = apply(CH.get, c, []); } catch (e) { /* ignore */ }
+    if (c.isConnected && w * h > 300 * 150) {
+      if (blocked && !core) { glDrop(r); return; }
+      const k = signal('WebGL');
+      if (k && k.webgl) { r.dead = true; glLive.delete(r); try { k.webgl.consider(c, r.ctx, r.rec); } catch (e) { console.warn(TAG, 'could not watch a WebGL context', e); } }
+      else glDrop(r);
+      return;
+    }
+    if (++r.tries < GL_TRIES) r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+    else glDrop(r);
   }
 
-  if (wantPC || wantBJS || wantGL) {
+  if (wantPC || wantBJS || wantGlobe || wantGL) {
     const GC = HTMLCanvasElement.prototype.getContext;
     const WEBGL = { webgl: 1, webgl2: 1, 'experimental-webgl': 1, webgpu: 2 };
     const seenGL = new WeakSet();
@@ -390,7 +471,6 @@ function dxrSentinel(cfg, cap) {
       const kind = WEBGL[type];
       if (kind && wantBJS && !retired && bjsLikely(kind, attrs)) trapBjs(kind, c); // first: a Babylon engine assigns the context right after this call
       if (pcFound) return;
-      if (kind === 1) noteRaw(c, ctx);
       sweepLazy();
       if (type === '2d') { unarm(c); return; }
       if (!kind || seenGL.has(c)) return;
@@ -408,6 +488,7 @@ function dxrSentinel(cfg, cap) {
       HTMLCanvasElement.prototype.getContext = function getContext(type) {
         const ctx = apply(GC, this, arguments);
         try { onContext(this, type, arguments[1], ctx); } catch (e) { /* never break the page's getContext */ }
+        try { if ((wantGL || wantGlobe) && !done && !retired && WEBGL[type] === 1) glRecord(this, ctx); } catch (e) { /* never break the page's getContext */ }
         return ctx;
       };
     } catch (e) { console.warn(TAG, 'could not watch getContext — PlayCanvas apps / Babylon.js engines may not be found', e); }

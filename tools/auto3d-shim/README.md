@@ -1,4 +1,4 @@
-# auto-3D for existing three.js, PlayCanvas and Babylon.js pages (prototype)
+# auto-3D for existing three.js, PlayCanvas and Babylon.js pages, and WebGL2 pages at the GL level (prototype)
 
 Turns an ordinary, already-published three.js, PlayCanvas or Babylon.js page into a woven glasses-free-3D
 window in the DisplayXR Browser, **with no change to the page**: no SDK import, no WebXR, no source
@@ -14,7 +14,7 @@ dependencies, no bundler: concatenation plus a version stamp) assembles them int
 ```
 dist/auto3d-sentinel.js   (function (cfg, cap) { sentinel.js ... return dxrSentinel(cfg, cap); })
 dist/auto3d-core.js       (function (cfg, cap, S) { core.js surface.js guard.js chip.js dev.js
-                            three-adapter.js playcanvas-adapter.js babylon-adapter.js gl-tap.js globe-adapter.js
+                            three-adapter.js playcanvas-adapter.js babylon-adapter.js gl-tap.js globe-adapter.js gl-adapter.js
                             ... return dxrCore(cfg, cap, S); })
 dist/auto3d-dev.js        (() => { host-dev.js sentinel.js  const CORE = function (cfg, cap, S) {…};
                             dxrSentinel(dxrDevHost(() => CORE)…) })()   <- manifest.json (dev extension)
@@ -35,13 +35,13 @@ wins: the dev extension, or the browser's).
 
 ```
 cfg = { decision: 'allow'|'offer'|'block', depths: { camera, display } (0.02..1), rig: 'camera'|'display',
-        convScale (0.05..20, 1 = automatic), dev, engines: { three, playcanvas, babylon, globe }, test }   // frozen
+        convScale (0.05..20, 1 = automatic), dev, engines: { three, playcanvas, babylon, globe, gl }, test }   // frozen
         // engines: an engine set to false is never detected; a missing key means on
 cap = { loadCore() -> function, save({ decision?, depths?, rig?, convScale? }), report({ status, engine?, reason? }) }
       // report: 'live' | 'converting' | 'standdown' | 'optout' | 'guard' | 'offer' | 'off' | 'flat' | 'idle' — transitions only
 ```
 
-**What a page can see of us.** Before an engine is found, exactly four things (the sentinel's
+**What a page can see of us.** Before an engine is found, exactly four things (five on a page with a WebGL2 context: item 5) (the sentinel's
 header has the details; `test/cases/sentinel.mjs` `s-cost` checks them on a 2,000-element page with
 no engine: no other window key, no other prototype descriptor, no timer, `'pc' in window` false):
 
@@ -54,6 +54,14 @@ no engine: no other window key, no other prototype descriptor, no timer, `'pc' i
    `_gl` (`_context`) setter on `Object.prototype` (the Babylon.js constructor trap, v0.7.0; gone at the
    next microtask checkpoint; since v0.7.1 armed only by a getContext that looks like Babylon's, so
    never on a page without Babylon).
+
+5. (v0.9.0, the bare-WebGL routes, `cfg.engines.gl` / `cfg.engines.globe` not false) on each **WebGL2** context,
+   from its creation: ONE set of own-property wrappers for every call that changes state (`GL_HOOKS` and the rest;
+   not queries, object creation / deletion, shader compilation or pixel uploads: `GL_NO_REC`), which only forward
+   until a route attaches to them (`rec.slot`, `rec.tap`); and, on every `webgl` / `webgl2` context (at most 8), one 2 s
+   check timer (re-armed every 2 s while its canvas is small or detached, at most 30 times) that hands the context to
+   the core's bare-WebGL arbiter. The wrappers come off when an engine adapter claims the canvas or nothing takes it.
+   This replaces v0.8.4's one-shot 3 s globe look (`RAW_LOOK_MS`).
 
 Plus one `MutationObserver` on the document (not page-visible; it arms `<canvas>` elements as they are
 added, see R1 below) until an app is found or the first mutation after load + 10 s.
@@ -114,8 +122,9 @@ the v0.3 single-depth migration); `window.__dxrAuto3DTestCfg` is read only there
 | `three-adapter.js` | `dxrThree(core)`: the three.js prototype's own code, unchanged in behaviour. Fed by the sentinel's `__THREE_DEVTOOLS__` listener (`observe`, `register`); per-instance wrapping of `render` / `setSize` / getters, per-eye render into each half, flat HUD / post passes, render-on-demand replay, reversed-Z; on a `WebGPURenderer`, the `RenderPipeline` quad per eye (v0.8.2: the node frame's `updateBeforeNode` wrapped on the instance) |
 | `playcanvas-adapter.js` | `dxrPlayCanvas(core)`: takes the app the sentinel found (`consider(app, how, ns)`), drives the page's camera through the engine's `RenderView` path, resizes the store through `device.setResolution`, supplies bounds from `render` / `model` / `gsplat` components, and applies the gsplat footprint fix |
 | `babylon-adapter.js` | `dxrBabylon(core)` (v0.7.0): takes the engine the sentinel found (`consider(engine, how, ns)`), hooks its scenes as they are created, and renders both eyes through the engine's own camera-rig path (two eye cameras on `RIG_MODE_CUSTOM`, as Babylon's WebXR camera does). Sizes the store to the element's device pixels through the engine's hardware scaling level (picking is in store pixels), supplies bounds from the scene's meshes. See [Babylon.js](#babylonjs-7--9x-webgl2-webgl1-webgpu-v070) |
-| `gl-tap.js` | `dxrGlTap(core)` (v0.8.4): the GENERIC WebGL tap, engine-agnostic. `tap(gl, hooks)` wraps ONE context (own, non-enumerable properties on that context and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` / `WEBGL_multi_draw` objects; no prototype), reports each page frame (draws on screen, draws carrying a clip matrix, each tile's model-origin clip position, sampled vertex positions) and, while `tap.stereo = { k: [kL, kR], C }`, issues every screen draw once per eye into the halves: clip matrices get `row0 += k · (row3 − C · e_w)` (an off-axis eye, the shear in the matrix: no seam), matrix-less draws (labels, icons, full-screen passes) go into both halves unchanged (at the glass), a draw sampling a texture the tap filled side by side is copied through once. `tap.replay()` redraws the page's last screen frame from its recorded calls (state saved and restored around it). See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
+| `gl-tap.js` | `dxrGlTap(core)` (v0.8.4): the GENERIC WebGL tap, engine-agnostic. `tap(gl, hooks, rec)` wraps ONE context (v0.9.0: on a WebGL2 context through the sentinel's wrappers, `rec.slot`; own properties only for the calls those do not cover) (own, non-enumerable properties on that context and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` / `WEBGL_multi_draw` objects; no prototype), reports each page frame (draws on screen, draws carrying a clip matrix, each tile's model-origin clip position, sampled vertex positions) and, while `tap.stereo = { k: [kL, kR], C }`, issues every screen draw once per eye into the halves: clip matrices get `row0 += k · (row3 − C · e_w)` (an off-axis eye, the shear in the matrix: no seam), matrix-less draws (labels, icons, full-screen passes) go into both halves unchanged (at the glass), a draw sampling a texture the tap filled side by side is copied through once. `tap.replay()` redraws the page's last screen frame from its recorded calls (state saved and restored around it). See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
 | `globe-adapter.js` | `dxrGlobe(core, glTap)` (v0.8.4): the globe-specific part on that tap: recognition of a TILED WORLD by behaviour (many per-draw clip matrices, their tiles on one surface with relief in view), the world rig (`ad.world()`: open scene, camera rig, fixed focus), the focus rule (the surface at the centre of the view, from sampled vertices, capped at 2 × the nearest surface), replay where the core needs a frame the page did not draw. See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
+| `gl-adapter.js` | `dxrGl(core)` (v0.9.0): the GL-level fallback for a WebGL2 canvas no engine adapter claims (`consider(canvas, gl, rec)` from the sentinel). Per-eye twins of the page's screen-shaped render targets, the camera matrix recognised by value, the orbit pivot read from the camera's motion, the surface read back through the page's vertex shader , the page's last frame recorded and replayed with the current eyes when it stops drawing . See [the GL level](#pages-no-engine-adapter-recognises-the-gl-level-v090-gl-adapterjs) |
 | `build.mjs` | the build above; `--check` for drift |
 
 **Convergence: the page's target first.** When the page says what it is looking at, that is the
@@ -1075,6 +1084,235 @@ vanish: the projection is not the last word on the position there. Converting it
 shader's data flow (which matrix reaches `gl_Position`), uniform names for programs linked before the
 tap is installed, and a recognition of its own: out of scope here.
 
+### Pages no engine adapter recognises: the GL level (v0.9.0, `gl-adapter.js`)
+
+The fallback for a **WebGL2** canvas whose engine none of the adapters above recognises (first target:
+Sketchfab's viewer, its own engine, embed iframe and model page). Decided by **behaviour**, never by a site
+list: the adapter watches the canvas's WebGL calls and converts only a canvas drawn with a perspective camera.
+
+**Taking a canvas.** The sentinel wraps the hooked calls (`GL_HOOKS`) on every WebGL2 context **at its
+creation** (own properties of that context, never a prototype): engines cache method references when they
+build their programs (Sketchfab does), so a wrapper installed later never sees their uniform uploads. Every other
+state-setting call is wrapped the same way, for the replay below (measured on Sketchfab:
+every `uniform*()` setter but `uniformMatrix4fv` went past an own property installed 8 s after load,
+`test/gl-level/probe-cache.mjs`). Until the core attaches handlers the wrappers only forward, and record four
+things that cannot be read back later without a round trip (a texture's size and format, a uniform location's
+name, a buffer's size). 2 s after the context was created (re-checked every
+2 s, 30 times), a canvas in the document bigger than 300 × 150 that no adapter has claimed is handed to the
+core's bare-WebGL arbiter (`signal('WebGL')`: on such a page the core is parsed), which gives it to the globe part
+first and to this adapter when the globe part gives it away (see [one hand-off for both bare-WebGL
+routes](#v090-the-gl-level-own-engine-model-viewers-one-hand-off-for-bare-webgl-the-return-from-2d)). An engine adapter that claims
+the canvas later wins: the GL-level adapter backs off for good (`core.claims`, harness `gl-three-untouched`).
+`cfg.engines.gl === false` turns it off.
+
+**Drawing each eye.** The page keeps drawing its own mono frame; the camera-dependent draws are issued once
+per eye:
+
+| draw | per eye |
+|---|---|
+| with the **camera** into a target shaped like the screen (the page's aspect, ≥ 0.45 × its width): a *seed* | twice: the page's target, then its **twin** |
+| into any target that samples a chain texture (bloom mips, SSAO, TAA history, refraction, resolves by blit) | twice, eye 1 with every chain texture swapped for its twin |
+| to the **screen** | once into each eye's offscreen *screen* (the page's own size, its viewport untouched: a pass that reads `gl_FragCoord` sees 2D coordinates), composed into the halves of the 2:1 store at the frame's end |
+| anything else: shadow maps, environment / PMREM passes, picking | once, as drawn |
+
+So each eye has the whole pipeline at the page's own resolution, and post-processing runs per eye with no seam.
+**The camera** is recognised by value: a `mat4` uniform of the vertex shader that projects (a pure P, or a VP /
+MVP) and whose y : x focal ratio is the target's aspect, which keeps a square spot-light shadow projection out
+(Sketchfab uploads one to the same programs). Per eye it becomes `P_eye · inv(E)` (`· inv(P) · C` for a VP / MVP):
+`E` is the core's located eye in the page camera's space (`core.eyePose`), `P_eye` the page's own P with the
+runtime's per-eye shears added and its focal made the eye's: on the camera rig the page's times the runtime's (a lean
+in), on the **display rig the runtime's own**, so the virtual display exactly fills each eye's image whatever the
+eye position. The depth row is **re-fitted per eye** (`eyeDepth`): the page's near / far moved by the eye's own
+depth offset (the same planes in the scene, so a pass that linearises the depth with the page's near / far reads
+the eye's depth shifted by that offset), widened until every read subject point inside the eye's frustum lies
+between 0.8 x the nearest and 1.1 x the farthest of them. The page's planes only ever widen; nothing is clipped by
+them. The convention is kept (the new row maps the eye's planes onto the values the page's planes had: reversed or
+infinite far work). A VP / MVP with no P in the frame gets the clip-space form of the same correction. Programs whose
+`gl_Position` is `.xyww` (a skybox) get the shear only.
+
+*The display rig on the panel (2026-11-28), and why the GL level now owns the eye's planes and focal.* Until then
+rows 2 and 3 were never touched and the display rig kept the page's focal. Sketchfab fits its near plane at ~0.9 x
+the distance to the model's front and uses a long lens (a car at 22 units, a 12-degree view), so the display rig puts
+the eyes at the viewer's distance, several units NEARER than the page camera, and 13 cm above the canvas centre:
+the page's near plane, measured from the moved eye, cut the car (the interior in one eye, no car at all in the
+other), and the page's focal zoomed each eye in by d / ez and slid the display centre off the image centre by
+(1 - d / ez) x the eye's offset (0.44 of the half-height there). The harness never saw it: the fake session modelled
+only the camera rig, so a pushed display rig was drawn with camera-rig eyes. `fake-xr.js` now places a display rig as
+the runtime does (`displayViews`: Kooima through the canvas's edges, m2v = virtualDisplayHeight / the canvas's
+physical height); `test/gl-level/probe-frustum.mjs` sweeps the head over x {-12, 0, 12} cm, y {-10, 0, 10, 17, 25} cm,
+z {45, 60, 71.5, 90} cm on a 345 x 194 mm panel, per eye checking the display's corners against the clip corners, the
+read subject against the depth clip, and (on `gl-object.html?tight=1&post=1&fov=12&dist=18`, the viewer's shape) the
+drawn silhouette against the same page with generous planes; case `gl-obj-tight-display`. `T.glEyeFocal` /
+`T.eyeDepth` false are the A/B (the old matrices). Not handled: a page that culls draws on the CPU against its own
+frustum loses what only the moved eye would see (a viewer that frames the whole model loses nothing of it); passes
+that read the camera's matrices in the fragment shader (SSAO kernels projected with the page's P) get the mono
+matrices, as before.
+
+**Convergence and rig.** The page's target is the **orbit pivot read from the camera's own motion**: any static
+object's model-view moves exactly as the view, `MV_t · inv(MV_t-1) = Δ`, and an orbit turns about the point of
+the view axis that `Δ` leaves in place (accumulated over frames until the turn exceeds 0.6°, so a slow turntable
+is read too; carried by `Δ` between turns, so a dolly brings it nearer). Before the first turn, the estimator over
+the camera draws' origins. The page's near plane is reported 4× looser to the core (a viewer that fits near to
+its model would put its own target inside the core's `2 × near` guard). The rig is
+decided by the strict object test, on the surface below (v0.9.0 had none to give, and kept every such page on the
+camera rig).
+
+**The surface: the drawn vertices, read back through the page's own vertex shader.** The strict object test
+and the core glass need the subject's surface by area (`coreSet`). A raw WebGL page has no scene graph, and its vertex
+data is often not positions at all: quantised attributes decoded in the shader or by a matrix (Sketchfab), skinning,
+morphs. So the positions are taken where the page makes them:
+
+- for each **camera draw** (one that carries the camera; triangles, strips or fans; not a skybox drawn at `.xyww`, not
+  instanced) a **copy of its program** is linked once: the page's vertex shader with its `main` renamed and a new
+  `main` that calls it and writes `gl_Position` to one more output, a trivial fragment shader, the page's attribute
+  locations (`KHR_parallel_shader_compile` when the context has it, so nothing waits on the compile);
+- right after the page's draw, in the page's own state (its vertex array, buffers, textures, uniform blocks), the copy
+  takes the program's uniform values (the vertex shader's only) and draws the draw's vertex range as points, the
+  rasterizer discarded, into a buffer of the adapter's (**transform feedback**, at most 131 072 vertices), a fence after it;
+- frames later, once the fence has passed (no stall), the clip positions and the draw's indices are read back (the
+  indices through a vertex array of the adapter's, so the page's bindings never move), brought to the page camera's
+  space with the inverse of the frame's projection, and spread **by area** over the draw's triangles
+  (`core.sampleSurface`, 2 048 points kept per draw).
+
+So the points are what the GPU rasterised for that draw, dequantisation included: nothing about the page's vertex
+format or decode is assumed. A draw is read **once**, keyed by its vertex array, index buffer, range and mode and by
+its occurrence in the frame (the same mesh drawn again with another model matrix is another instance; the same
+instance redrawn by a depth pre-pass and a colour pass reads back the same points and is merged into one part). The
+scene is the draws of the last 30 frames that drew with the camera. At most 4 ms of captures and 4 ms of read-backs
+per page frame (one capture can overrun it), 24 ms per replay and 12 ms per page frame while the object test waits on
+the read (the depth is flat until it decides), and only until the object test has decided: the set is then frozen and
+nothing more is read. The copy gets the vertex shader's uniforms from the **uniform shadow** (the page's
+last value of each, kept by name from its own calls) instead of a `getUniform` round trip per uniform per capture
+(`getUniform` once per program for a uniform the page has not set since the adapter took the context), and a geometry's
+vertex range is read once per vertex array, from the buffer sizes the sentinel saw uploaded. **The read does not depend
+on the page continuing to draw**: a draw not captured yet is captured from the adapter's own replay of the
+page's last frame (below), and the strict object test **holds its verdict** past its 8 s cap while the read is still
+making progress (`ad.surfacePending`: a draw captured, read or given up on within the last 15 s; at most 90 s,
+`T.settleHoldMs`). A first cut froze the set at the 8 s cap, so a viewer that went idle within a few frames of load (a
+cached reload of a Sketchfab embed) had most of its draws unread and got `no subject found in the scene`, camera rig.
+The verdict is also taken **at rest**: while the camera target moves (a viewer's intro orbit or dolly, or the
+estimator's convergence still easing) the test waits, the rig flat, up to `T.settleMoveMs` (12 s), and only a target
+still moving then is `the camera target moves`. A capture made during a replay takes each uniform's value AT that
+draw (the uniform shadow follows the replayed calls too), so per-draw model matrices are right. The camera must be at
+rest too (`ad.cameraStillMs`: no motion of the page's rigid model-view matrices for the settle time). And since the
+GL level's target is **inferred** (`ad.inferredTarget`: an orbit pivot or the estimator, either of which an intro or a
+model whose mesh origin is not its centre can read short or long), the test measures **at the subject**: the target
+is moved along the view axis to the depth of the read surface (its area-weighted mean) and the set is classified again
+in that frame, before the fit, standoff and alone tests. The surface set's cache is keyed by the frame it was
+classified in (a set built for the glass mid-intro is never the verdict's). Camera uniforms are keyed by NAME: a page
+that asks for a uniform location again every frame (a new object each time) left the first frame's value in place, so
+the camera's motion, the orbit pivot and the estimator's origins all stayed on the intro's first frame. Measured on a Sketchfab car model (188 camera draws, 121
+parts after merging): all read in ~7 s of its load, ~0.8 s of capture and ~0.5 s of read-back spread over ~120 page
+frames; its frame rate converted afterwards unchanged (59.5 vs 59.5 fps in 2D, headless). Between reads the parts follow the
+camera through the motion of the page's rigid model-view matrices since their capture (the change most of them agree
+on, as for the orbit pivot), so a turn needs no new read. Before a part is used: every position finite, the frame's P
+to undo, at least half of the draw's triangles inside the captured range. The core's test then runs as for the engine
+adapters (settled, fixed target, compact, alone, no overlay), with the stage left out by its rules (holds the camera, a
+flat part larger than the frame, far larger, off the frame), plus two that a draw stream needs:
+
+- **a viewer's furniture**: a flat part of at most 16 triangles, at least a tenth of the frame's size, beside other
+  geometry (a ground or shadow quad, a backdrop card) is stage;
+- **separate objects**: a model is many draws (a body, its wheels, its glass), so draws whose bounding spheres touch
+  (within 2 % of the subject's size) are one group, and every further group holding 2 % or more of the area is
+  another object: the page is then object-like at most (camera rig, core focus). Detached specks below 2 % are ignored.
+
+Unread draws (instanced, a program that would not copy or link, past 256 distinct draws in the scene's recent frames:
+the table forgets the draws the scene no longer makes, a loading screen's, before it counts one) count as other
+geometry, so a page with any is never on the display rig. A context with no transform feedback, or a scene none of whose draws can be
+read, tells the core why (`set.none`, logged as the object test's reason) and keeps the camera rig. The diagnostics are
+in `state().renderers[].gl.surface` (parts read, unread and why, the set's note). Not done: a bounding-volume fallback
+(the raw vertex bytes cannot be trusted without the decode, which only the shader knows).
+
+**Redraw every frame.** The composed store is copied at the end of every page frame and repainted on a session
+frame the page drew nothing for; the copy also gives the go-live cover (on `flipIdle`), the mono frame at
+turn-off and the out-cover.
+
+**Replay: a page that renders on demand.** A viewer that stops drawing once its picture settles
+(Sketchfab) often draws its last frame before the session has located any eyes, or before the scale and the depth
+fade: the copy of it is a flat pair, and it stays flat, and frozen while the viewer's head moves, until the user
+drags (the panel, 2026-11-28: "no depth until I started dragging"). So the adapter **records** the page's frame
+(every state-setting call through the sentinel's wrappers, arguments copied, only the range a `srcOffset` / length
+names; not queries, creation / deletion, shader compilation, pixel uploads, a `bufferData` that only allocates, or
+an upload over 512 KB, which keep what the page put there) and, on a session frame the page drew nothing for,
+**replays** it through its own handlers, i.e. with the camera draws doubled with the **current** eyes, whenever the
+eye pair the store was drawn with has moved (the located eyes, the runtime's shears, the rig's focal, over 2e-4: the
+views arriving, every step of the depth fade, a head move) or the object test is waiting on draws not read yet. No
+state is queried around it (each query is a round trip to the GPU process): the replay ends where the page's frame
+left the context, and the page's calls since that frame (state only) are applied again, so the context is as the
+page left it; one `getError` drains what a replayed call on an object the page deleted since may raise. Otherwise the
+copy is repainted. **A temporal pass** (TAA, a progressive accumulator: a chain texture sampled before anything drew into it in
+the frame, i.e. last frame's history) cannot be replayed as recorded: its blend weight is the page's (an accumulator's
+1/n keeps falling while the page's camera rests), so it would blend a history drawn with other eyes into each eye
+forever (the panel's doubled antenna: the left eye's picture in the right eye). In a replay the history sampler is
+bound to the same-sized chain texture the pass also samples that was drawn this frame (its input; for eye 1, its
+twin), so the pass outputs its input: sharp, each eye its own, no temporal smoothing in replayed frames (`historySub`;
+page frames keep the page's TAA). Harness: `gl-od-taa` (`DXR_AB=1` adds `gl-od-taa-ab`, `T.glReplayHistory` false: the
+ghost); `gl-od-rest` (the page idle from before the eyes: a correct pair at rest, following the
+eyes with no page frame), `gl-od-object` (the surface read finished from replays: object, display rig);
+`test/gl-level/probe-rest.mjs` runs the same checks on a live page, first load and reloads; `probe-taa.mjs` saves both eyes' crops of a region and a trace of one replay.
+
+**Back to 3D on an idle viewer** (panel 2026-11-28, Sketchfab's Porsche on the display rig: "ctrl+alt+3 to switch to 2d
+works well but coming back the scene shows a bad transient with the car blown up in 2d"). Two GL-level faults, both
+only on a viewer that stops drawing after its camera moved in 3D:
+- **The picture a go-live starts from** (`g.mono`: what `wake`, `flipIdle` and `firstDraw` paint, so the go-live cover
+  and the flat pair under it) was copied only while a canvas was pending a go-live, so the switch back started from
+  the frame of the **first** go-live (before the user's zoom), flat, for about 1.5 s. Now it is the picture on screen:
+  `restore` copies the mono frame it paints at the stand, and every 2D frame the page draws on a canvas that has been
+  live refreshes it.
+- **The surface's pose since its capture** (`sinceCapture`) is read from the camera's motion since the last camera
+  frame; a frame with no camera draw (the adapter's own paint) replaced that frame with an empty set, so the
+  re-activation put the glass where the camera stood at the first capture. Such a frame now keeps the last one.
+
+The return itself is the exact reverse of going flat, for every adapter (see the v0.9.0 notes): it starts from the page
+camera's picture and moves through the dolly to the display rig while the depth comes back.
+
+Harness: `test/cases/rigtoggle.mjs` records every presented frame of 3D -> 2D -> 3D on the display rig (the subject's
+size per eye, the disparity, which push each frame's views were located with; the fake's views lag the pushes by three
+frames, `rigLagFrames`).
+`test/gl-level/probe-toggle.mjs <url>` runs it on a live page.
+
+**Extension points** (`GLX` in `gl-adapter.js`, for another renderer folded in later): `cameraOf` (which uniform
+values are the camera), `isSeedTarget` (which framebuffers hold the picture), `isInfinite`, `single` (a draw that
+must stay single on a chain target), `target` (the convergence target).
+
+**What a page can see of it, beyond the core's usual items:** the own-property wrappers on its WebGL2
+contexts (`GL_HOOKS` and the state-setting calls; from creation; removed when another adapter claims the canvas), `drawingBufferWidth` /
+`drawingBufferHeight` own accessors on the converted context while live (they report the mono size), the canvas
+`width` / `height` virtualisation and the 2:1 store while live. No DOM element beyond the core's cover, chip and
+`data-dxr-auto3d` marker. While the surface is read (until the object test decides): the
+`KHR_parallel_shader_compile` extension enabled on the context, and GL objects the page never sees (one program copy per
+camera program, a transform feedback object, a vertex array, a buffer and a fence per draw read, deleted after the read);
+every binding the reads touch is put back before the page's next call.
+
+**Harness** (`test/cases/gl.mjs`, page `test/pages/gl-multipass.html`: raw WebGL2, a shadow pass with a square
+perspective light, the scene into a screen-sized target with P as its own uniform, a half-size bloom, a composite
+that reads `gl_FragCoord`, a HUD): `gl-multipass` (+ go-live commit model), `gl-21` (2:1 store), `gl-static`
+(estimator), `gl-pdb0`, `gl-idle-kill` (replay, turn-off, out-cover, re-enable on a frozen page), `gl-idle-aa`
+(the textured-triangle replay on a multisampled screen), `gl-ortho` (stays 2D), `gl-three-untouched`, `gl-resize`.
+The surface (`test/cases/gl-object.mjs`, page `test/pages/gl-object.html`: raw WebGL2, P + model-view uniforms, indexed and
+interleaved geometry, a background pass with no camera, a turntable then rest; product defaults): `gl-obj-one` (one object:
+display rig, core glass), `gl-obj-floor-sky` (+ ground quad, shadow quad, skybox, dome: still the display rig, 3 parts left
+out as stage), `gl-obj-quant` / `gl-obj-quant-mat` (positions as normalized SHORTs decoded in the shader / by a matrix:
+display rig), `gl-obj-many` (five separate objects: object-like, camera rig), `gl-obj-inside` (the camera inside a room:
+camera rig). Live: `test/gl-level/probe-skf.mjs <url> --eval "$(cat test/gl-level/surf-check.js)"` projects the read-back
+subject points with the page's current camera and counts how many land in the frame and on non-background pixels.
+Live probe: `test/gl-level/probe-skf.mjs <url> [--iframe]` (dev build, fake session with the runtime's eye model,
+scripted orbit / zoom, saves the store, measures the frame rate converted and in 2D); `disparity.py` measures a
+saved pair.
+
+**Not converted, or limits.**
+- WebGL1 contexts, OffscreenCanvas / worker rendering, `WEBGL_multi_draw` draws, UBO-held camera matrices.
+- A screen drawn in several camera viewports stays 2D.
+- An orthographic camera stays 2D (no perspective to shift).
+- A viewer that stops drawing when still (Sketchfab, a few seconds after its last change): the last pair is
+  replayed, so head motion does not re-render until the page draws again; and if it stops before the depth has
+  faded in, it shows the flat pair until the first interaction (seen on a Sketchfab character model).
+- Passes that compute screen-space effects from the camera's FS-side matrices (TAA reprojection) get the mono
+  matrices for both eyes.
+- HiDPI: the eyes are sized by the core's rule (element device pixels, capped at 3072 wide), so a page that renders
+  larger than an eye is downscaled into it (Sketchfab at DPR 2: its store 1921 x 1080, each eye 1536 x 863).
+- Not yet seen on the panel.
+
 ## Try it on the display (Windows box)
 
 **A — in your own DisplayXR Browser (recommended).** `chrome://extensions` → *Developer mode* →
@@ -1337,6 +1575,62 @@ parallax together, so less depth flattens the stereo and damps the look-around b
 On the camera rig that is `metersToVirtual` (it scales both); on the display rig it is
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
+
+### v0.9.0: the GL level (own-engine model viewers), one hand-off for bare WebGL, the return from 2D
+
+**The GL level (`gl-adapter.js`).** A WebGL2 viewer with an engine of its own (no three.js / PlayCanvas / Babylon.js;
+first target Sketchfab's viewer, embed and model page) is converted at the WebGL level, by behaviour only (see
+[the GL level](#pages-no-engine-adapter-recognises-the-gl-level-v090-gl-adapterjs)):
+- the camera recognised by value, per-eye twins of the screen-shaped targets, a per-eye screen, the pair composed into
+  the 2:1 store; the orbit pivot read from the camera's own motion;
+- **the surface read by replaying the page's draws**: the drawn vertices read back through the page's own vertex
+  shader (transform feedback), finished from the adapter's replays when the page stops drawing; the strict object test
+  measured at the subject, at rest, on a set classified in its own frame: a single object gets the **display rig** and
+  the core glass, anything else the camera rig;
+- **replay at rest**: the page's last frame is recorded and replayed with the current eyes when the page stops drawing
+  (render on demand), so the pair follows the viewer's head; a temporal pass (TAA, an accumulator) keeps **its history
+  per eye** (no history drawn with the other eye's camera);
+- **per-eye focal and depth planes for off-axis viewers**: on the display rig (and every blend of the flat morph) each
+  eye takes the runtime's own focal and shear, and depth planes that hold the page's slab widened to the subject from
+  where the eye stands (a viewer that fits its near plane tightly round the model no longer cuts it);
+- not converted: WebGL1, OffscreenCanvas / workers, `WEBGL_multi_draw`, camera matrices in UBOs, several camera
+  viewports per screen, orthographic cameras.
+
+**One hand-off for both bare-WebGL routes (the sentinel unified).** v0.8.4's globe route (one 3 s look, the tap's own
+wrappers installed then) and the GL level (wrappers from the context's creation) are one mechanism now:
+- **one set of wrappers**: the sentinel installs own-property wrappers on every WebGL2 context at its creation (engines
+  cache method references); the GL level attaches through `rec.slot` / `rec.tap`, and the globe tap (`gl-tap.js`)
+  fills `rec.slot` with its handlers instead of wrapping a second time (only the calls the sentinel does not wrap,
+  queries and object creation, get own properties from the tap, as before). A WebGL1 context gets no sentinel wrappers;
+  only the globe part reads it, with its own, as in v0.8.4;
+- **one check per context** (2 s after creation, the canvas in the document and bigger than 300 x 150; at most 8
+  contexts) hands it to the core's **bare-WebGL arbiter** (`core.webgl.consider`);
+- **one owner**: the globe part looks first and keeps a tiled world (unchanged rule); a context that draws like an
+  engine (10 frames whose clip-matrix draws share at most 2 camera matrices) or with no clip matrix at all (10 frames)
+  is given away at once to the GL level, the tap uninstalled first. A recognised globe is never given away; the GL level
+  never sees a globe's context. On a page with an engine adapter both stand down (the claim at the check).
+- Cost on a page with neither: unchanged on a page with no WebGL context (`s-cost`, `s-late-canvas`, `s-webgpu-plain`:
+  no core, no sentinel timer); on a WebGL page one check timer per context (was one per page) and, on WebGL2, the
+  wrappers until an engine adapter claims the canvas.
+
+**The return from 2D is the exact reverse of going flat, for every adapter.** Since v0.8.3 going flat on the display
+rig is the dolly to the page camera; coming back now retraces it, and three faults that drew some frames of the
+switch at the wrong size are gone:
+- **one rig decision per page**: a turn-off and on keeps the object test's verdict (and so the rig and the set the
+  glass is read from) instead of testing the page again on whatever it shows then;
+- **the fade is drawn at one scale**: the depth fade's camera-form rigs are pushed at the display rig's frozen scale
+  (`dp0`, `zoomLocal`) and scaled to the live glass as the display rig is (`eyeScale`); a view located three frames
+  late with ANY rig of the fade is then drawn right. Before, after a zoom in 3D the first frames of the switch were
+  drawn 13-18 % too large on three.js and PlayCanvas;
+- **the eye anchor keeps the rig's own pose**: a camera-form rig stands back along its axis; the anchor took that for
+  a head lean and clamped it (the GL level's eyes at blend 0.5 missed the portal's corners by 0.10 of the half-frame);
+- **the GL level takes the runtime's focal at every blend** of the morph, not only on the display rig.
+
+Harness: `test/cases/rigtoggle.mjs` (`tog-*`, with `rigLagFrames` 3 in the fake): a card facing the camera on the glass
+keeps its size within 2 % on every frame of both directions on the GL level, three.js and PlayCanvas, still and on
+demand with the camera moved while in 3D; `gl-obj-blend*` (each eye's clip corners on the portal at rampK 0 / 0.5 / 1).
+The fake now places a camera rig's eyes at the rig's own position (the morph's dolly; before, it narrowed the field of
+view with the camera standing still) and can delay the views by N frames.
 
 ### v0.8.5: the ground on the glass (quantised vertex positions)
 

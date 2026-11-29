@@ -68,15 +68,15 @@
 //   - once a canvas goes live (any engine), the core calls S.settle(canvas): the PlayCanvas search
 //     (poll, id traps, observer) stops, unless a DIFFERENT canvas has a WebGL context, and restarts if
 //     one gets one later. S.disarm() (the core standing down for good) takes everything off for good.
-//   - a BARE WebGL context (v0.8.4, the globe route; only when cfg.engines.globe !== false): no engine
-//     to recognise by name, so the renderer must be recognised by what it DRAWS, which needs the core.
-//     The first webgl / webgl2 context arms ONE timer (RAW_LOOK_MS); when it fires, every bare
-//     context seen so far (at most 8) is handed to the core's globe part (core.globe.consider), which
-//     loads the core on a page with no engine. The globe part watches the context's draws itself
-//     (instance-level wrappers on that context only) and leaves anything that is not a tiled world
-//     alone. A page with an engine (three.js / PlayCanvas / Babylon.js) loads the core anyway; there the
-//     globe part sees the canvas tracked by that engine's adapter and stays out. The timer is cleared
-//     by S.disarm() and by S.settle() when no other canvas has a context.
+//   - a BARE WebGL context (v0.8.4 the globe route, v0.9.0 the GL level; cfg.engines.globe / .gl): no
+//     engine to recognise by name, so the renderer must be recognised by what it DRAWS, which needs the
+//     core. ONE hand-off serves both routes: every webgl / webgl2 context (at most GL_MAX) gets one check
+//     timer (GL_WAIT_MS, re-armed while its canvas is not in the document or not bigger than 300 x 150, at
+//     most GL_TRIES times); when it passes, the context goes to the core's bare-WebGL arbiter
+//     (core.webgl.consider: the globe part looks first, the GL-level adapter gets what it gives away), which
+//     loads the core on a page with no engine. A canvas an engine adapter claims is dropped at the check.
+//     On a WebGL2 context ONE set of own-property wrappers is installed at its creation (item 5); both
+//     routes attach to it (rec.slot), never a second layer.
 //   - the page's opt-out, `<meta name="displayxr-auto3d" content="off">` (S.optedOut()): checked on
 //     the first WebGL context and again when an engine is found; opted out = the core is never
 //     loaded, the traps come off, one { status: 'optout' } report, one console line. Once the core
@@ -94,15 +94,19 @@
 //   1. `window.__THREE_DEVTOOLS__` — a configurable, non-enumerable accessor holding an EventTarget
 //      (only when cfg.engines.three !== false);
 //   2. `HTMLCanvasElement.prototype.getContext` — replaced by a wrapper (the only prototype change;
-//      only when cfg.engines.playcanvas, cfg.engines.babylon or cfg.engines.globe is not false);
+//      only when cfg.engines.playcanvas, cfg.engines.babylon, cfg.engines.globe or cfg.engines.gl is not false);
 //   3. `navigator.xr.requestSession` — replaced by a wrapper (own property of the XRSystem);
 //   4. an own, non-enumerable `id` accessor on armed <canvas> elements (none on a page without
 //      canvases), plus, for the rest of a task in which an armed canvas's id was read, a one-shot
 //      non-enumerable setter for that key on Object.prototype; and, for the rest of a task in which a
 //      Babylon engine created its WebGL (WebGPU) context, a one-shot non-enumerable `_gl` (`_context`)
 //      setter on Object.prototype (only when cfg.engines.babylon !== false; never on a page without Babylon);
-//   and the value-only symbol marker above. No timer (except, on a page that creates a WebGL context,
-//   the globe route's one-shot look above), no listener beyond one 'readystatechange' and
+//   5. (cfg.engines.gl or cfg.engines.globe not false) on each WebGL2 context, from its creation, own-property
+//      wrappers for GL_HOOKS and every other state-setting call (GL_NO_REC: not queries, creation / deletion,
+//      shader compilation, pixel uploads); they forward until the globe part or the GL-level adapter attaches
+//      to them (rec.slot / rec.tap); off when an engine adapter claims the canvas or the check gives up; and
+//      one check timer per webgl / webgl2 context (the bare-WebGL hand-off above);
+//   and the value-only symbol marker above. No timer (other than item 5's), no listener beyond one 'readystatechange' and
 //   the one MutationObserver on the document (not page-visible), no other window key, no prototype
 //   descriptor anywhere else.
 function dxrSentinel(cfg, cap) {
@@ -116,6 +120,7 @@ function dxrSentinel(cfg, cap) {
   // the captured Reflect.apply (never `.call`, which a page can patch).
   const apply = Reflect.apply;
   const defProp = Object.defineProperty;
+  const ownNames = Object.getOwnPropertyNames;
   const qsa = Document.prototype.querySelectorAll;
   const byTag = Document.prototype.getElementsByTagName;
   const getAttr = Element.prototype.getAttribute;
@@ -161,10 +166,10 @@ function dxrSentinel(cfg, cap) {
 
   // ------------------------------------------------------------ state
   const en = cfg.engines || {};
-  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGL = en.globe !== false;
+  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
   const blocked = cfg.decision === 'block' && !cfg.dev;
   let core = null;     // what dxrCore returned, once loaded
-  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route)
+  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
   // ------------------------------------------------------------ the page's opt-out
@@ -211,7 +216,7 @@ function dxrSentinel(cfg, cap) {
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
-    engineCore = engine !== 'WebGL'; // 'WebGL' = the globe route's bare-context hand-off, not an engine found
+    engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }
   // A page that owns XR before any engine was found: outside dev there is nothing left to detect.
@@ -409,7 +414,7 @@ function dxrSentinel(cfg, cap) {
   function settle(canvas) {
     settledOn = canvas;
     for (const c of glCanvases) if (c !== canvas) return;
-    disarmCanvases(); stopPoll(); unobserve(); stopRawLook();
+    disarmCanvases(); stopPoll(); unobserve();
     polling = false; looking = false; // a WebGL context on another canvas later starts the search again
   }
   const glCanvases = [];
@@ -421,7 +426,7 @@ function dxrSentinel(cfg, cap) {
   };
 
   const disarm = () => {
-    retired = true; disarmCanvases(); stopPoll(); unobserve(); stopRawLook(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
+    retired = true; disarmCanvases(); stopPoll(); unobserve(); glDropAll(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
     document.removeEventListener('DOMContentLoaded', lookGlobals);
     window.removeEventListener('load', lookGlobals);
   };
@@ -507,37 +512,144 @@ function dxrSentinel(cfg, cap) {
     }
   }
 
-  // ------------------------------------------------------------ bare WebGL contexts (the globe route)
-  // See the header. Weak references: a page that drops a canvas keeps nothing alive through us.
-  const RAW_LOOK_MS = 3000, RAW_MAX = 8;
-  const rawGL = [];
-  let rawT = 0;
-  function stopRawLook() { if (rawT) { cTimeout(rawT); rawT = 0; } rawGL.length = 0; }
-  const rawSeen = new WeakSet();
-  function noteRaw(c, ctx) {
-    // every distinct context (a canvas may be asked several times: a failed webgl2, then webgl)
-    if (!wantGL || retired || done || !ctx || rawSeen.has(ctx) || rawGL.length >= RAW_MAX || typeof WeakRef !== 'function') return;
-    rawSeen.add(ctx);
-    rawGL.push({ c: new WeakRef(c), g: new WeakRef(ctx) });
-    if (!rawT) rawT = sTimeout(rawLook, RAW_LOOK_MS);
-  }
-  function rawLook() {
-    rawT = 0;
-    // Under a user block nothing is reported for a bare context: it is not known to be a globe (the
-    // core would have to load to tell), and 'off' would offer a re-enable on every WebGL page.
-    if (retired || done || (blocked && !core)) return;
-    const list = rawGL.splice(0);
-    let c = core;
-    for (const e of list) {
-      const cv = e.c.deref(), g = e.g.deref();
-      if (!cv || !g) continue;
-      if (!c) c = signal('WebGL');
-      if (!c) return;
-      if (c.globe) { try { c.globe.consider(cv, g); } catch (x) { console.warn(TAG, 'could not watch a WebGL context', x); } }
+  // ------------------------------------------------------------ bare WebGL contexts (v0.8.4 globe, v0.9.0 GL level)
+  // ONE hand-off for both routes (see the header): a context no engine adapter has claimed goes to the core's
+  // bare-WebGL arbiter (core.webgl.consider) GL_WAIT_MS after it was created, once its canvas is in the document
+  // and bigger than the default 300 x 150 (re-checked every GL_WAIT_MS, GL_TRIES times). Decided by behaviour:
+  // the globe part watches the draws first and keeps a tiled world; what draws with one camera for every draw
+  // (an engine's layout) it gives to the GL-level adapter, which converts only a canvas drawn with a perspective
+  // camera. The core is loaded for it (signal('WebGL')): on a page with WebGL and no engine adapter, it is parsed.
+  // THE WRAPPERS (WebGL2): from the context's creation, own-property wrappers on THAT context (never a prototype)
+  // for every state-setting call, so that an engine that caches method references still goes through them.
+  // Until a route attaches (rec.slot[name], rec.tap) they forward, and record what cannot be read back later:
+  // texImage2D / texStorage2D (a render target's size and format, to twin it), getUniformLocation (a uniform's
+  // name, to tell the vertex shader's matrices) and bufferData (a buffer's size). Cost on a WebGL2 page with no
+  // engine adapter: one extra JS call per wrapped GL call (and ~300 own properties defined per context). They come
+  // off (unwrap) when an engine adapter claims the canvas or the check gives up (a reference the page cached keeps
+  // forwarding). A WebGL1 context gets no wrappers (only the globe part reads WebGL1, and wraps it itself).
+  const GL_WAIT_MS = 2000, GL_TRIES = 30, GL_MAX = 8;
+  const glLive = new Set(); // the contexts whose check is pending
+  let glHanded = 0;
+  // WebGL2RenderingContext is read only once a WebGL2 context exists: touching the interface object at document
+  // start makes the engine build it (and its ~400 methods) on every page (s-cost: 0.2 -> 2 ms).
+  let GL2P = null, getParam = null;
+  const glSeenCtx = new WeakSet();
+  const CW = intrinsics.canvasWidth, CH = intrinsics.canvasHeight;
+  // The calls the GL-level adapter hooks while it converts. They are wrapped HERE, at the context's
+  // creation, because engines cache method references when they build their programs and uniforms (a
+  // wrapper installed later never sees those calls). Until the core attaches a handler (rec.slot[name])
+  // each wrapper only forwards (and records, for the three below).
+  const GL_HOOKS = ['useProgram', 'bindFramebuffer', 'viewport', 'scissor', 'enable', 'disable', 'activeTexture', 'bindTexture',
+    'uniformMatrix4fv', 'uniform1i', 'uniform1iv', 'drawBuffers', 'framebufferTexture2D', 'framebufferRenderbuffer', 'texImage2D', 'texStorage2D',
+    'getUniformLocation', 'generateMipmap', 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer',
+    'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+  // v0.9.2, the REPLAY: every other call that changes what a draw does (uniforms, buffers, vertex arrays, blend /
+  // depth / stencil state, samplers, ...) is wrapped the same way, at creation, because engines cache those too
+  // (Sketchfab: every uniform*() setter but uniformMatrix4fv went past an own property installed 8 s after load).
+  // Those wrappers only forward, and hand the call to rec.tap when the adapter has set it (the adapter records
+  // the page's last frame there, to replay it with new eyes on a page that has stopped drawing). Queries,
+  // object creation / deletion, shader compilation and pixel uploads are not wrapped (GL_NO_REC).
+  const GL_NO_REC = /^(get|is[A-Z]|check|readPixels|create|delete|finish|flush|compile|link|attach|detach|shaderSource|bindAttribLocation|transformFeedbackVaryings|validate|fenceSync|clientWaitSync|waitSync|beginQuery|endQuery|makeXRCompatible|getExtension|tex(Image|SubImage|Storage)|compressedTex|copyTex|pixelStorei|renderbufferStorage|drawingBufferStorage|constructor$)/;
+  let GL_ALL = null; // [name, records?] for every wrapped method (GL_HOOKS first)
+  // buffer target -> its binding's getParameter name (client-side state: no round trip)
+  const BUF_BINDING = { 0x8892: 0x8894, 0x8893: 0x8895, 0x8F36: 0x8F36, 0x8F37: 0x8F37, 0x88EB: 0x88ED, 0x88EC: 0x88EF, 0x8C8E: 0x8C8F, 0x8A11: 0x8A28 };
+  function glRecord(canvas, ctx) {
+    if (!ctx || glSeenCtx.has(ctx) || glHanded >= GL_MAX) return;
+    glSeenCtx.add(ctx); glHanded++;
+    if (typeof WebGL2RenderingContext === 'function' && ctx instanceof WebGL2RenderingContext) { if (!GL2P) { GL2P = WebGL2RenderingContext.prototype; getParam = GL2P.getParameter; } }
+    else { glWatch(canvas, ctx, null); return; } // WebGL1: the hand-off only (no wrappers)
+    if (!GL_ALL) {
+      const seen = new Set(GL_HOOKS);
+      GL_ALL = GL_HOOKS.map((n) => [n, !GL_NO_REC.test(n)]);
+      for (const n of ownNames(GL2P)) {
+        if (seen.has(n) || GL_NO_REC.test(n)) continue;
+        const d = gopd(GL2P, n);
+        if (d && typeof d.value === 'function') GL_ALL.push([n, true]);
+      }
     }
+    const tex = new WeakMap(), loc = new WeakMap(), bufs = new WeakMap(), own = [], slot = Object.create(null), base = Object.create(null);
+    const R = { tex, loc, bufs, slot, base, tap: null, unwrap() { R.tap = null; for (const n in slot) delete slot[n]; for (const n of own) { try { delete ctx[n]; } catch (e) { /* ignore */ } } own.length = 0; } };
+    const post = {
+      texImage2D(gl, a) {
+        if (a[0] !== 0x0DE1 || a.length < 8 || typeof a[3] !== 'number' || typeof a[4] !== 'number') return; // TEXTURE_2D, the sized form
+        const t = apply(getParam, gl, [0x8069]); // TEXTURE_BINDING_2D (client-side state)
+        if (!t) return;
+        let sp = tex.get(t);
+        if (!sp || sp.k !== 'img') tex.set(t, (sp = { k: 'img', l: {} }));
+        sp.l[a[1]] = [a[2], a[3], a[4], a[6], a[7]];
+      },
+      texStorage2D(gl, a) {
+        if (a[0] !== 0x0DE1) return;
+        const t = apply(getParam, gl, [0x8069]);
+        if (t) tex.set(t, { k: 'sto', levels: a[1], ifmt: a[2], w: a[3], h: a[4] });
+      },
+      getUniformLocation(gl, a, r) { if (r) loc.set(r, String(a[1])); },
+      // a buffer's size in bytes (v0.9.2: the surface read's vertex range, with no getBufferParameter round trip)
+      bufferData(gl, a) {
+        const bind = BUF_BINDING[a[0]];
+        if (!bind) return;
+        const b = apply(getParam, gl, [bind]);
+        if (!b) return;
+        const d = a[1];
+        let n = 0;
+        if (typeof d === 'number') n = d;
+        else if (d && typeof d.byteLength === 'number') n = typeof d.BYTES_PER_ELEMENT === 'number' ? ((a[4] | 0) > 0 ? a[4] : d.length - (a[3] | 0)) * d.BYTES_PER_ELEMENT : d.byteLength;
+        bufs.set(b, n);
+      },
+    };
+    for (const [name, records] of GL_ALL) {
+      const orig = GL2P[name];
+      if (typeof orig !== 'function') continue;
+      const p = post[name];
+      // base: the page's call as it would run without the core (the original, plus the record)
+      const b = p ? function () { const r = apply(orig, this, arguments); try { p(this, arguments, r); } catch (e) { /* never break the page's call */ } return r; } : orig;
+      base[name] = b;
+      try {
+        defProp(ctx, name, { configurable: true, writable: true, enumerable: false, value: records ? function () {
+          const t = R.tap;
+          if (t !== null) t(this, name, arguments);
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } : function () {
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } });
+        own.push(name);
+      } catch (e) { /* a frozen context: nothing recorded */ }
+    }
+    glWatch(canvas, ctx, R);
+  }
+  function glWatch(canvas, ctx, rec) {
+    const r = { canvas, ctx, tries: 0, t: 0, dead: false, rec };
+    glLive.add(r);
+    r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+  }
+  function glDrop(r) { r.dead = true; glLive.delete(r); if (r.t) { cTimeout(r.t); r.t = 0; } try { if (r.rec) r.rec.unwrap(); } catch (e) { /* ignore */ } }
+  function glDropAll() { for (const r of [...glLive]) glDrop(r); }
+  function glCheck(r) {
+    r.t = 0;
+    if (r.dead) return;
+    if (done || retired) { glDrop(r); return; }
+    const c = r.canvas;
+    let claimed = false;
+    try { claimed = !!(core && core.claims && core.claims(c)); } catch (e) { claimed = false; }
+    if (claimed) { glDrop(r); return; }
+    let w = 0, h = 0;
+    try { w = apply(CW.get, c, []); h = apply(CH.get, c, []); } catch (e) { /* ignore */ }
+    if (c.isConnected && w * h > 300 * 150) {
+      // Under a user block nothing is reported for a bare context: it is not known to be 3D (the core would
+      // have to load to tell), and 'off' would offer a re-enable on every WebGL page.
+      if (blocked && !core) { glDrop(r); return; }
+      const k = signal('WebGL');
+      if (k && k.webgl) { r.dead = true; glLive.delete(r); try { k.webgl.consider(c, r.ctx, r.rec); } catch (e) { console.warn(TAG, 'could not watch a WebGL context', e); } }
+      else glDrop(r);
+      return;
+    }
+    if (++r.tries < GL_TRIES) r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+    else glDrop(r);
   }
 
-  if (wantPC || wantBJS || wantGL) {
+  if (wantPC || wantBJS || wantGlobe || wantGL) {
     const GC = HTMLCanvasElement.prototype.getContext;
     const WEBGL = { webgl: 1, webgl2: 1, 'experimental-webgl': 1, webgpu: 2 };
     const seenGL = new WeakSet();
@@ -546,7 +658,6 @@ function dxrSentinel(cfg, cap) {
       const kind = WEBGL[type];
       if (kind && wantBJS && !retired && bjsLikely(kind, attrs)) trapBjs(kind, c); // first: a Babylon engine assigns the context right after this call
       if (pcFound) return;
-      if (kind === 1) noteRaw(c, ctx);
       sweepLazy();
       if (type === '2d') { unarm(c); return; }
       if (!kind || seenGL.has(c)) return;
@@ -564,6 +675,7 @@ function dxrSentinel(cfg, cap) {
       HTMLCanvasElement.prototype.getContext = function getContext(type) {
         const ctx = apply(GC, this, arguments);
         try { onContext(this, type, arguments[1], ctx); } catch (e) { /* never break the page's getContext */ }
+        try { if ((wantGL || wantGlobe) && !done && !retired && WEBGL[type] === 1) glRecord(this, ctx); } catch (e) { /* never break the page's getContext */ }
         return ctx;
       };
     } catch (e) { console.warn(TAG, 'could not watch getContext — PlayCanvas apps / Babylon.js engines may not be found', e); }

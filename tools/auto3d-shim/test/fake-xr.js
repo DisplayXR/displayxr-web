@@ -62,6 +62,12 @@
 //   (default)         getDisplayInfo() = the real panel's shape (size + view scale, no nominal), and the legacy
 //                     views carry the runtime's rest offset at its nominal (0, 0.1, 0.6) m (the shim's anchor
 //                     takes it off again). noRest: no rest offset; noPanel: the pre-0.7.12 answer (no size).
+//   panel: {displayWidthMeters, displayHeightMeters, displayPixelWidth, displayPixelHeight}  the panel instead of the 8K
+//                     Dell (the display-rig sweep: a 345 x 194 mm laptop panel the canvas fills).
+//   canvasCentre: [x, y]  the canvas centre on the panel, metres (default: estimated from the window, as the shim does).
+//   (display rig)     with nominal, a pushed DISPLAY rig is placed as the runtime places it (displayViews).
+//   rigLagFrames: N  (runtime model) the views of a frame come from the rig pushed N frames earlier, as on the panel
+//                     (a rig drives a later locate); window.__fakeXR.viewRig says which rig the last views came from.
 //   pixelAspect: K    the eye's projection aspect is K × (eye width / eye height): a store pixel is K
 //                     times as wide as it is tall, as on the panel (K = 2: the eye is stored at half
 //                     width and the weave un-squeezes it). A round object is then K times as tall as
@@ -135,8 +141,9 @@
   };
 
   // The runtime model (OPTS.nominal, see the header).
-  const PANEL = { displayWidthMeters: 0.6981, displayHeightMeters: 0.3927, displayPixelWidth: 7680, displayPixelHeight: 4320 };
+  const PANEL = OPTS.panel ? { ...OPTS.panel } : { displayWidthMeters: 0.6981, displayHeightMeters: 0.3927, displayPixelWidth: 7680, displayPixelHeight: 4320 };
   function canvasCentreM(c) {
+    if (Array.isArray(OPTS.canvasCentre)) return OPTS.canvasCentre.slice();
     const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, sc = window.screen || {};
     const W = PANEL.displayPixelWidth, Hh = PANEL.displayPixelHeight, k = sc.width > 0 ? W / sc.width : dpr;
     const chromeX = Math.max(0, (window.outerWidth - window.innerWidth) / 2), chromeY = Math.max(0, window.outerHeight - window.innerHeight);
@@ -144,7 +151,39 @@
     const y = (window.screenY - (sc.availTop || 0) + chromeY) * k + (r.top + r.height / 2) * dpr;
     return [(x - W / 2) * (PANEL.displayWidthMeters / W), -(y - Hh / 2) * (PANEL.displayHeightMeters / Hh)];
   }
+  // The DISPLAY rig (XR_DXR_view_rig, displayxr-common dxr_display3d_compute_views): the canvas is the screen; the
+  // eyes are the head (display space, relative to the canvas centre) ± eyeX, their centre pulled toward (0, 0, nominal z)
+  // by parallaxFactor and their offsets scaled by ipdFactor; x perspectiveFactor x m2v (= virtualDisplayHeight / the
+  // canvas's physical height) from the rig's position; each projection the off-axis frustum through the screen's
+  // edges (Kooima, dxr_display3d_compute_projection). Until 2026-11-28 the fake modelled only the camera rig, so a
+  // pushed display rig was drawn with the camera rig's eyes (no shear, m2v 1): the display rig was never tested.
+  function canvasSizeM(c) {
+    const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    return [(r.width * dpr * PANEL.displayWidthMeters) / PANEL.displayPixelWidth, (r.height * dpr * PANEL.displayHeightMeters) / PANEL.displayPixelHeight];
+  }
+  function displayViews(L, n, f) {
+    const nom = OPTS.nominal, rig = L.rig, C = canvasCentreM(L.canvas), [Wm, Hm] = canvasSizeM(L.canvas);
+    const h = Array.isArray(OPTS.headM) ? OPTS.headM : nom, ex = +OPTS.eyeX || 0;
+    const pf = rig.parallaxFactor !== undefined ? +rig.parallaxFactor : 1, ipdF = rig.ipdFactor !== undefined ? +rig.ipdFactor : 1;
+    const per = rig.perspectiveFactor > 0 ? +rig.perspectiveFactor : 1, m2v = rig.virtualDisplayHeight / Hm, es = per * m2v;
+    const c = [h[0] - C[0], h[1] - C[1], h[2]];
+    const c2 = [pf * c[0], pf * c[1], nom[2] + pf * (c[2] - nom[2])];
+    const pos = rig.position || { x: 0, y: 0, z: 0 };
+    const W = Wm * m2v, Hh = Hm * m2v;
+    H.runtime = { C, m2v, pf, ipdF, display: true, Wm, Hm };
+    return [-1, 1].map((sgn, i) => {
+      const e = [es * (c2[0] + sgn * ex * ipdF), es * c2[1], es * c2[2]];
+      const ez = e[2] > 1e-3 ? e[2] : 0.65 * es;
+      const l = (-W / 2 - e[0]) / ez, r = (W / 2 - e[0]) / ez, b = (-Hh / 2 - e[1]) / ez, t = (Hh / 2 - e[1]) / ez;
+      const P = new Float32Array(16);
+      P[0] = 2 / (r - l); P[5] = 2 / (t - b); P[8] = (r + l) / (r - l); P[9] = (t + b) / (t - b);
+      P[10] = -(f + n) / (f - n); P[11] = -1; P[14] = (-2 * f * n) / (f - n);
+      const M = IDENTITY.slice(); M[12] = pos.x + e[0]; M[13] = pos.y + e[1]; M[14] = pos.z + e[2];
+      return { eye: i ? 'right' : 'left', projectionMatrix: P, transform: { matrix: M } };
+    });
+  }
   function runtimeViews(L, vfov, aspect, n, f) {
+    if (L && L.rig && L.rig.type === 'display' && L.rig.virtualDisplayHeight > 0) return displayViews(L, n, f);
     const nom = OPTS.nominal, rig = (L && L.rig) || {}, C = L ? canvasCentreM(L.canvas) : [0, 0];
     let h = Array.isArray(OPTS.headM) ? OPTS.headM : nom; const ex = +OPTS.eyeX || 0;
     if (OPTS.headSway && Array.isArray(h)) h = [h[0] + OPTS.headSway * Math.sin(performance.now() / 700), h[1], h[2]];
@@ -161,7 +200,11 @@
       const P = new Float32Array(16);
       P[0] = 2 / (tr + tl); P[5] = 2 / (tu + td); P[8] = (tr - tl) / (tr + tl); P[9] = (tu - td) / (tu + td);
       P[10] = -(f + n) / (f - n); P[11] = -1; P[14] = (-2 * f * n) / (f - n);
-      const M = IDENTITY.slice(); M[12] = e[0]; M[13] = e[1]; M[14] = e[2];
+      // the rig's pose (a camera rig in the page camera's space: the morph forms of core rigMorph / rigFlatten put the
+      // camera back along its axis, position.z; until v0.9.0 the fake dropped it, so a morph narrowed the field of view
+      // with the camera standing still: a zoom the runtime never draws)
+      const pos = rig.position || { x: 0, y: 0, z: 0 };
+      const M = IDENTITY.slice(); M[12] = (+pos.x || 0) + e[0]; M[13] = (+pos.y || 0) + e[1]; M[14] = (+pos.z || 0) + e[2];
       return { eye: i ? 'right' : 'left', projectionMatrix: P, transform: { matrix: M } };
     });
   }
@@ -170,6 +213,7 @@
     constructor(session, canvas, opts) {
       this.session = session; this.canvas = canvas; this.closed = false;
       this.rig = opts && opts.viewRig ? JSON.parse(JSON.stringify(opts.viewRig)) : null;
+      if (this.rig) this.rig._at = performance.now(); // when it was pushed (rigLagFrames: which push a frame's views come from)
       session._layer = this;
       H.watch = canvas;
       // Go-live (commit model): new XRDisplayLayer() reaches the browser on its own channel, ahead of
@@ -190,7 +234,7 @@
       if (OPTS.wovenByCover) Object.defineProperty(this, 'wovenState', { get: () => (document.querySelector('[data-test-opaque-cover]') ? 'withheld' : 'woven') });
       if (OPTS.noDisplay) { this.getDisplayInfo = () => Promise.resolve(null); this.getRenderingModes = () => Promise.resolve([]); }
     }
-    setViewRig(rig) { this.rig = JSON.parse(JSON.stringify(rig)); H.lastRig = this.rig; H.rigPushes++; }
+    setViewRig(rig) { this.rig = JSON.parse(JSON.stringify(rig)); this.rig._at = performance.now(); H.lastRig = this.rig; H.rigPushes++; }
     // The runtime-drawn cursor (ADR-046 Amendment 4): OPTS.noCursor withholds it, as an older browser does.
     getCursorDepthSupport() { return Promise.resolve(OPTS.noCursor ? 'none' : 'runtime'); }
     setCursorDepth(d) { H.cursor = d ? { ...d } : null; H.cursorCalls = (H.cursorCalls || 0) + 1; }
@@ -244,14 +288,24 @@
       const aspect = (w / 2 / (h || 1)) * (+OPTS.pixelAspect || 1);
       const vfov = L && L.rig && L.rig.verticalFov ? L.rig.verticalFov : (50 * Math.PI) / 180;
       const { depthNear: n, depthFar: f } = this.renderState;
-      if (OPTS.viewsAfterMs && (!L || performance.now() - L._rec.at < OPTS.viewsAfterMs)) { H.noViewFrames = (H.noViewFrames || 0) + 1; return { session: this, getViewerPose: () => ({ views: [] }) }; }
+      if (OPTS.viewsAfterMs && (!L || performance.now() - L._rec.at < OPTS.viewsAfterMs)) { H.noViewFrames = (H.noViewFrames || 0) + 1; H.viewRig = null; return { session: this, getViewerPose: () => ({ views: [] }) }; }
       if (L && (OPTS.flipViewsMs || OPTS.viewsStopAfterMs)) {
         const dt = performance.now() - L._rec.at;
         if ((OPTS.viewsStopAfterMs && dt >= OPTS.viewsStopAfterMs) || (OPTS.flipViewsMs && Math.floor(dt / OPTS.flipViewsMs) % 2 === 1)) {
-          H.noViewFrames = (H.noViewFrames || 0) + 1; return { session: this, getViewerPose: () => ({ views: [] }) };
+          H.noViewFrames = (H.noViewFrames || 0) + 1; H.viewRig = null; return { session: this, getViewerPose: () => ({ views: [] }) };
         }
       }
-      if (Array.isArray(OPTS.nominal)) { const views = runtimeViews(L, vfov, aspect, n, f); return { session: this, getViewerPose: () => ({ views }) }; }
+      if (Array.isArray(OPTS.nominal)) {
+        // rigLagFrames N: the views come from the rig pushed N frames ago (the panel: a rig drives a LATER locate).
+        let LR = L;
+        if (L && L.rig && +OPTS.rigLagFrames > 0) {
+          const q = (L._rigQ = L._rigQ || []); q.push(L.rig); if (q.length > +OPTS.rigLagFrames + 1) q.shift();
+          LR = { canvas: L.canvas, rig: q[0] };
+        }
+        const views = runtimeViews(LR, LR && LR.rig && LR.rig.verticalFov ? LR.rig.verticalFov : vfov, aspect, n, f);
+        const vr = LR && LR.rig; H.viewRig = vr ? { type: vr.type, ipd: vr.ipdFactor, vdh: vr.virtualDisplayHeight, z: vr.position && vr.position.z, m2v: vr.metersToVirtual, vfov: vr.verticalFov, at: vr._at } : null;
+        return { session: this, getViewerPose: () => ({ views }) };
+      }
       const sk = OPTS.skew !== undefined ? +OPTS.skew : SKEW; // read live: a harness may change it mid-run
       const views = [+sk, -sk].map((s, i) => ({
         eye: i ? 'right' : 'left',

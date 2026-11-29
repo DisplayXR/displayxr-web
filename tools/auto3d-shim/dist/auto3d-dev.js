@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.8.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.0 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -73,6 +73,7 @@ function dxrSentinel(cfg, cap) {
 
   const apply = Reflect.apply;
   const defProp = Object.defineProperty;
+  const ownNames = Object.getOwnPropertyNames;
   const qsa = Document.prototype.querySelectorAll;
   const byTag = Document.prototype.getElementsByTagName;
   const getAttr = Element.prototype.getAttribute;
@@ -112,10 +113,10 @@ function dxrSentinel(cfg, cap) {
   } catch (e) { console.warn(TAG, 'could not watch navigator.xr.requestSession — SDK pages may conflict', e); }
 
   const en = cfg.engines || {};
-  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGL = en.globe !== false;
+  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
   const blocked = cfg.decision === 'block' && !cfg.dev;
   let core = null;     // what dxrCore returned, once loaded
-  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route)
+  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
   let opted = false;
@@ -157,7 +158,7 @@ function dxrSentinel(cfg, cap) {
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
-    engineCore = engine !== 'WebGL'; // 'WebGL' = the globe route's bare-context hand-off, not an engine found
+    engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }
   function onForeignEarly() {
@@ -334,7 +335,7 @@ function dxrSentinel(cfg, cap) {
   function settle(canvas) {
     settledOn = canvas;
     for (const c of glCanvases) if (c !== canvas) return;
-    disarmCanvases(); stopPoll(); unobserve(); stopRawLook();
+    disarmCanvases(); stopPoll(); unobserve();
     polling = false; looking = false; // a WebGL context on another canvas later starts the search again
   }
   const glCanvases = [];
@@ -346,7 +347,7 @@ function dxrSentinel(cfg, cap) {
   };
 
   const disarm = () => {
-    retired = true; disarmCanvases(); stopPoll(); unobserve(); stopRawLook(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
+    retired = true; disarmCanvases(); stopPoll(); unobserve(); glDropAll(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
     document.removeEventListener('DOMContentLoaded', lookGlobals);
     window.removeEventListener('load', lookGlobals);
   };
@@ -419,32 +420,112 @@ function dxrSentinel(cfg, cap) {
     }
   }
 
-  const RAW_LOOK_MS = 3000, RAW_MAX = 8;
-  const rawGL = [];
-  let rawT = 0;
-  function stopRawLook() { if (rawT) { cTimeout(rawT); rawT = 0; } rawGL.length = 0; }
-  const rawSeen = new WeakSet();
-  function noteRaw(c, ctx) {
-    if (!wantGL || retired || done || !ctx || rawSeen.has(ctx) || rawGL.length >= RAW_MAX || typeof WeakRef !== 'function') return;
-    rawSeen.add(ctx);
-    rawGL.push({ c: new WeakRef(c), g: new WeakRef(ctx) });
-    if (!rawT) rawT = sTimeout(rawLook, RAW_LOOK_MS);
-  }
-  function rawLook() {
-    rawT = 0;
-    if (retired || done || (blocked && !core)) return;
-    const list = rawGL.splice(0);
-    let c = core;
-    for (const e of list) {
-      const cv = e.c.deref(), g = e.g.deref();
-      if (!cv || !g) continue;
-      if (!c) c = signal('WebGL');
-      if (!c) return;
-      if (c.globe) { try { c.globe.consider(cv, g); } catch (x) { console.warn(TAG, 'could not watch a WebGL context', x); } }
+  const GL_WAIT_MS = 2000, GL_TRIES = 30, GL_MAX = 8;
+  const glLive = new Set(); // the contexts whose check is pending
+  let glHanded = 0;
+  let GL2P = null, getParam = null;
+  const glSeenCtx = new WeakSet();
+  const CW = intrinsics.canvasWidth, CH = intrinsics.canvasHeight;
+  const GL_HOOKS = ['useProgram', 'bindFramebuffer', 'viewport', 'scissor', 'enable', 'disable', 'activeTexture', 'bindTexture',
+    'uniformMatrix4fv', 'uniform1i', 'uniform1iv', 'drawBuffers', 'framebufferTexture2D', 'framebufferRenderbuffer', 'texImage2D', 'texStorage2D',
+    'getUniformLocation', 'generateMipmap', 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer',
+    'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+  const GL_NO_REC = /^(get|is[A-Z]|check|readPixels|create|delete|finish|flush|compile|link|attach|detach|shaderSource|bindAttribLocation|transformFeedbackVaryings|validate|fenceSync|clientWaitSync|waitSync|beginQuery|endQuery|makeXRCompatible|getExtension|tex(Image|SubImage|Storage)|compressedTex|copyTex|pixelStorei|renderbufferStorage|drawingBufferStorage|constructor$)/;
+  let GL_ALL = null; // [name, records?] for every wrapped method (GL_HOOKS first)
+  const BUF_BINDING = { 0x8892: 0x8894, 0x8893: 0x8895, 0x8F36: 0x8F36, 0x8F37: 0x8F37, 0x88EB: 0x88ED, 0x88EC: 0x88EF, 0x8C8E: 0x8C8F, 0x8A11: 0x8A28 };
+  function glRecord(canvas, ctx) {
+    if (!ctx || glSeenCtx.has(ctx) || glHanded >= GL_MAX) return;
+    glSeenCtx.add(ctx); glHanded++;
+    if (typeof WebGL2RenderingContext === 'function' && ctx instanceof WebGL2RenderingContext) { if (!GL2P) { GL2P = WebGL2RenderingContext.prototype; getParam = GL2P.getParameter; } }
+    else { glWatch(canvas, ctx, null); return; } // WebGL1: the hand-off only (no wrappers)
+    if (!GL_ALL) {
+      const seen = new Set(GL_HOOKS);
+      GL_ALL = GL_HOOKS.map((n) => [n, !GL_NO_REC.test(n)]);
+      for (const n of ownNames(GL2P)) {
+        if (seen.has(n) || GL_NO_REC.test(n)) continue;
+        const d = gopd(GL2P, n);
+        if (d && typeof d.value === 'function') GL_ALL.push([n, true]);
+      }
     }
+    const tex = new WeakMap(), loc = new WeakMap(), bufs = new WeakMap(), own = [], slot = Object.create(null), base = Object.create(null);
+    const R = { tex, loc, bufs, slot, base, tap: null, unwrap() { R.tap = null; for (const n in slot) delete slot[n]; for (const n of own) { try { delete ctx[n]; } catch (e) { /* ignore */ } } own.length = 0; } };
+    const post = {
+      texImage2D(gl, a) {
+        if (a[0] !== 0x0DE1 || a.length < 8 || typeof a[3] !== 'number' || typeof a[4] !== 'number') return; // TEXTURE_2D, the sized form
+        const t = apply(getParam, gl, [0x8069]); // TEXTURE_BINDING_2D (client-side state)
+        if (!t) return;
+        let sp = tex.get(t);
+        if (!sp || sp.k !== 'img') tex.set(t, (sp = { k: 'img', l: {} }));
+        sp.l[a[1]] = [a[2], a[3], a[4], a[6], a[7]];
+      },
+      texStorage2D(gl, a) {
+        if (a[0] !== 0x0DE1) return;
+        const t = apply(getParam, gl, [0x8069]);
+        if (t) tex.set(t, { k: 'sto', levels: a[1], ifmt: a[2], w: a[3], h: a[4] });
+      },
+      getUniformLocation(gl, a, r) { if (r) loc.set(r, String(a[1])); },
+      bufferData(gl, a) {
+        const bind = BUF_BINDING[a[0]];
+        if (!bind) return;
+        const b = apply(getParam, gl, [bind]);
+        if (!b) return;
+        const d = a[1];
+        let n = 0;
+        if (typeof d === 'number') n = d;
+        else if (d && typeof d.byteLength === 'number') n = typeof d.BYTES_PER_ELEMENT === 'number' ? ((a[4] | 0) > 0 ? a[4] : d.length - (a[3] | 0)) * d.BYTES_PER_ELEMENT : d.byteLength;
+        bufs.set(b, n);
+      },
+    };
+    for (const [name, records] of GL_ALL) {
+      const orig = GL2P[name];
+      if (typeof orig !== 'function') continue;
+      const p = post[name];
+      const b = p ? function () { const r = apply(orig, this, arguments); try { p(this, arguments, r); } catch (e) { /* never break the page's call */ } return r; } : orig;
+      base[name] = b;
+      try {
+        defProp(ctx, name, { configurable: true, writable: true, enumerable: false, value: records ? function () {
+          const t = R.tap;
+          if (t !== null) t(this, name, arguments);
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } : function () {
+          const h = slot[name];
+          return h ? h(this, arguments) : apply(b, this, arguments);
+        } });
+        own.push(name);
+      } catch (e) { /* a frozen context: nothing recorded */ }
+    }
+    glWatch(canvas, ctx, R);
+  }
+  function glWatch(canvas, ctx, rec) {
+    const r = { canvas, ctx, tries: 0, t: 0, dead: false, rec };
+    glLive.add(r);
+    r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+  }
+  function glDrop(r) { r.dead = true; glLive.delete(r); if (r.t) { cTimeout(r.t); r.t = 0; } try { if (r.rec) r.rec.unwrap(); } catch (e) { /* ignore */ } }
+  function glDropAll() { for (const r of [...glLive]) glDrop(r); }
+  function glCheck(r) {
+    r.t = 0;
+    if (r.dead) return;
+    if (done || retired) { glDrop(r); return; }
+    const c = r.canvas;
+    let claimed = false;
+    try { claimed = !!(core && core.claims && core.claims(c)); } catch (e) { claimed = false; }
+    if (claimed) { glDrop(r); return; }
+    let w = 0, h = 0;
+    try { w = apply(CW.get, c, []); h = apply(CH.get, c, []); } catch (e) { /* ignore */ }
+    if (c.isConnected && w * h > 300 * 150) {
+      if (blocked && !core) { glDrop(r); return; }
+      const k = signal('WebGL');
+      if (k && k.webgl) { r.dead = true; glLive.delete(r); try { k.webgl.consider(c, r.ctx, r.rec); } catch (e) { console.warn(TAG, 'could not watch a WebGL context', e); } }
+      else glDrop(r);
+      return;
+    }
+    if (++r.tries < GL_TRIES) r.t = sTimeout(() => glCheck(r), GL_WAIT_MS);
+    else glDrop(r);
   }
 
-  if (wantPC || wantBJS || wantGL) {
+  if (wantPC || wantBJS || wantGlobe || wantGL) {
     const GC = HTMLCanvasElement.prototype.getContext;
     const WEBGL = { webgl: 1, webgl2: 1, 'experimental-webgl': 1, webgpu: 2 };
     const seenGL = new WeakSet();
@@ -453,7 +534,6 @@ function dxrSentinel(cfg, cap) {
       const kind = WEBGL[type];
       if (kind && wantBJS && !retired && bjsLikely(kind, attrs)) trapBjs(kind, c); // first: a Babylon engine assigns the context right after this call
       if (pcFound) return;
-      if (kind === 1) noteRaw(c, ctx);
       sweepLazy();
       if (type === '2d') { unarm(c); return; }
       if (!kind || seenGL.has(c)) return;
@@ -471,6 +551,7 @@ function dxrSentinel(cfg, cap) {
       HTMLCanvasElement.prototype.getContext = function getContext(type) {
         const ctx = apply(GC, this, arguments);
         try { onContext(this, type, arguments[1], ctx); } catch (e) { /* never break the page's getContext */ }
+        try { if ((wantGL || wantGlobe) && !done && !retired && WEBGL[type] === 1) glRecord(this, ctx); } catch (e) { /* never break the page's getContext */ }
         return ctx;
       };
     } catch (e) { console.warn(TAG, 'could not watch getContext — PlayCanvas apps / Babylon.js engines may not be found', e); }
@@ -517,7 +598,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.8.5'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.0'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -559,6 +640,9 @@ function dxrCore(cfg, cap, S) {
     strictObject: true,  // false: any page target not in an open scene is an object, as 0.7.13 (A/B)
     settleMs: 1000,      // the surface set must be unchanged for this long before the verdict ...
     settleMaxMs: 8000,   // ... or this long since the activation's first look (a page that never settles: not an object)
+    settleMoveMs: 12000, // ... and while the camera target still moves (an intro, an easing convergence), up to this long (v0.9.2)
+    glReplayHistory: true, // GL level: in a replay, a temporal pass's history is this frame's picture (historySub, v0.9.2; false: A/B)
+    settleHoldMs: 90000, // ... unless the adapter's surface read is still under way (ad.surfacePending: progressing): held up to this long (v0.9.2)
     objFitMax: 1.3,      // the subject's radius about the target is at most this x the frame's half-size there ...
     objFitMin: 0.08,     // ... at least this x (a speck is not the point of the page) ...
     objStandoff: 1.2,    // ... and the camera stands at least this x that radius from the target
@@ -588,6 +672,8 @@ function dxrCore(cfg, cap, S) {
     guardRetryMaxMs: 30000, // ... or after this long at the latest
     guardLoadQuietMs: 1000, // ... no window counts while the page is loading: the document not complete, or a resource
     guardLoadMaxMs: 20000,  // ... but only up to this long after the cover drop: a page that never stops loading is judged anyway
+    glEyeFocal: true,   // TEST ONLY (A/B): false gives the GL level's display-rig eyes the page's focal + the runtime's shear only (before 2026-11-28: the display off the image when the eye is not at the page camera's distance)
+    eyeDepth: true,     // TEST ONLY (A/B): false keeps the page's own depth rows in the GL level's eye matrices (before 2026-11-28: a tight near plane cuts the subject for an eye nearer than the page camera)
     glLimit: 0,         // TEST ONLY: > 0 stands in for the surface's size limit (WebGL or WebGPU) in realSizeFor
     gpuDepthRange: true, // TEST ONLY (A/B): false hands a WebGPU engine the runtime's GL-clip projection as is (no surface.toClip)
     gpuVerified: null,   // TEST ONLY: overrides three-adapter's GPU_VERIFIED (case three-webgpu-newer: a revision above it still converts, with the note)
@@ -652,6 +738,7 @@ function dxrCore(cfg, cap, S) {
   const realH = (c) => CANVAS_H.get.call(c);
 
   const tracked = [];           // WeakRef<state>, for state() and the HUD
+  let gl = null;                // the GL-level fallback adapter (gl-adapter.js), once the parts are made
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
@@ -693,6 +780,7 @@ function dxrCore(cfg, cap, S) {
   }
 
   function newState(engine, canvas, ad) {
+    if (engine !== 'WebGL' && gl) { try { gl.yieldCanvas(canvas); } catch (e) { /* ignore */ } }
     const st = {
       engine, canvas, ad,
       active: false, pending: false, armed: null, binding: null, tries: 0, nextTry: 0, lastWhy: null, flatReason: null,
@@ -706,6 +794,10 @@ function dxrCore(cfg, cap, S) {
     };
     tracked.push(new WeakRef(st));
     return st;
+  }
+  function claims(canvas, except) {
+    for (const w of tracked) { const st = w.deref(); if (st && st.canvas === canvas && st.engine !== except && !st.dead) return true; }
+    return false;
   }
   function noteFlat(engine, canvas, reason) {
     const st = newState(engine, canvas, { label: () => engine, unqualified: () => reason, describe: () => ({ page: null }) });
@@ -887,7 +979,8 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.verdict = null; st.objLike = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    if (!(st.verdict && st.verdict.done)) { st.verdict = null; st.objLike = false; }
     estimateConvergence(st, true);
     st.piv = null; // the display rig's pivot re-anchors on the page camera's axis (pivotOffset)
     buildRig(st, ad.rigFov(st));
@@ -1192,6 +1285,7 @@ function dxrCore(cfg, cap, S) {
     if (done) setTimeout(() => { if (st.ramp === r || st.outCoverDue === done) { st.ramp = null; st.outCoverDue = null; st.rampK = to; done(); } }, T.rampMs + 1000);
   }
   function tickRamp(st, t) {
+    if (typeof T.testRampK === 'number' && st.active) { st.rampK = clamp(T.testRampK, 0, 1); return; } // TEST ONLY: the fade held at a blend (rigtoggle.mjs)
     const r = st.ramp;
     if (!r) return;
     const u = T.rampMs > 0 ? clamp((t - r.t0) / T.rampMs, 0, 1) : 1;
@@ -1223,7 +1317,7 @@ function dxrCore(cfg, cap, S) {
       const dp = dg > 0 ? dg : ds;
       let dq = dp;
       st.dpLive = dp;
-      if (dg > 0 && T.zoomLocal !== false) { if (st.morph || k < 1 || !(st.dp0 > 0)) st.dp0 = dp; dq = st.dp0; } else st.dp0 = 0;
+      if (dg > 0 && T.zoomLocal !== false) { if (st.morph || k <= 0 || !(st.dp0 > 0)) st.dp0 = dp; dq = st.dp0; } else st.dp0 = 0;
       r.position.x = r.position.y = 0; r.position.z = -dq;
       r.orientation.x = r.orientation.y = r.orientation.z = 0; r.orientation.w = 1;
       r.virtualDisplayHeight = 2 * dq * Math.tan(verticalFov / 2);
@@ -1281,7 +1375,7 @@ function dxrCore(cfg, cap, S) {
       const waitMs = med > 0 || (quiet && st.inView > 0) ? T.scaleMaxWaitMs : Math.max(T.scaleMaxWaitMs, +T.scaleLoadMaxMs || 0);
       const late = t - W.t0 >= waitMs; // from this activation's first estimate (the flip)
       if (!(consistent && quiet) && !late) return;
-      if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !late && !objectVerdict(st)) return;
+      if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !objectVerdict(st)) return; // v0.9.2: also when late (the verdict caps itself): the rig is never decided ahead of it
       const d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
       st.rigScale = { d, basis: consistent && quiet ? `estimator: ${xs.length} consistent samples` : `estimator after ${(waitMs / 1000).toFixed(0)} s${med > 0 ? (quiet ? ', samples not consistent' : ', page still loading') : ', no estimate'}` };
     }
@@ -1342,19 +1436,40 @@ function dxrCore(cfg, cap, S) {
     if (typeof st.ad.coreSet !== 'function') return finish(false, false, 'this engine gives no surface to read');
     let s = null, set = null;
     try { s = st.ad.sampler(st); } catch (e) { s = null; }
-    const t = now(), late = t - V.t0 >= T.settleMaxMs, d = st.conv.d || 0;
-    if (!s || !(d > 0)) return late ? finish(false, false, 'no camera target to measure from') : null;
+    let held = false;
+    try { held = typeof st.ad.surfacePending === 'function' && now() - V.t0 < T.settleHoldMs && !!st.ad.surfacePending(st); } catch (e) { held = false; }
+    const t = now(), late = t - V.t0 >= T.settleMaxMs && !held, d = st.conv.d || 0;
+    const capped = t - V.t0 >= T.settleHoldMs;
+    if (!s || !(d > 0)) return late && !(held && !capped) ? finish(false, false, 'no camera target to measure from') : null;
     const F = stageFrame(s, d);
     if (!V.tgt || Math.hypot(F.tx - V.tgt[0], F.ty - V.tgt[1], F.tz - V.tgt[2]) > 0.001 * d) V.tgtAt = now();
     V.tgt = [F.tx, F.ty, F.tz];
     V.moved = now() - V.tgtAt < T.settleMs;
-    try { set = st.ad.coreSet(st, s, { d }); } catch (e) { set = null; }
+    try { if (!V.moved && typeof st.ad.cameraStillMs === 'function' && st.ad.cameraStillMs(st) < T.settleMs) V.moved = true; } catch (e) { /* ignore */ }
+    if (!V.moved || !V.moveT0) V.moveT0 = t;
+    if (held && !capped) return null; // v0.9.2: never a verdict from a partial set while the read progresses
+    if (V.moved && t - V.moveT0 < T.settleMoveMs && !capped) return null;
+    try { set = st.ad.coreSet(st, s, { d }); } catch (e) { set = null; warnOnce('verdict-set', 'object test: reading the scene surface threw', e); }
+    if (set && set.none) return finish(false, false, set.none); // the adapter knows it cannot read this scene's surface
     if (set !== V.set) { V.set = set; V.since = t; }
     const quiet = !(guard.loading && guard.loading(t));
     if (!late && (!set || t - V.since < T.settleMs || !quiet || V.moved)) return null;
     if (!late && !st.overlayTracked && !(st.ovl && st.ovl.looks >= 3) && t - V.t0 < 2500) return null;
-    if (!set) return finish(false, false, 'no subject found in the scene');
+    if (!set) return finish(false, false, `no subject found in the scene${held ? '' : capped ? ' (the surface read did not finish in time)' : ''}`);
     if (V.moved) return finish(false, false, 'the camera target moves (a follow camera, a pan or a scripted path)');
+    let dv = d, Fv = F;
+    if (typeof st.ad.inferredTarget === 'function' && st.ad.inferredTarget(st)) {
+      for (let it = 0; it < 2; it++) {
+        const dc = subjectDepth(s, set);
+        if (!(dc > 0) || Math.abs(dc - dv) <= 0.002 * dv) break;
+        const F2 = stageFrame(s, dc);
+        let set2 = null;
+        try { set2 = st.ad.coreSet(st, s, { d: dc, F: F2 }); } catch (e) { set2 = null; }
+        if (!set2 || set2.none) break;
+        set = set2; dv = dc; Fv = F2;
+      }
+      V.d0 = d;
+    }
     let n = 0;
     for (const p of set.parts) n += p.k;
     const r = new Float32Array(n);
@@ -1362,22 +1477,23 @@ function dxrCore(cfg, cap, S) {
     for (const p of set.parts) {
       const m = p.m, q = p.pts, st4 = p.stride || 3;
       for (let i = 0, end = p.k * st4; i < end; i += st4) {
-        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - F.tx;
-        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - F.ty;
-        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - F.tz;
+        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - Fv.tx;
+        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - Fv.ty;
+        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - Fv.tz;
         r[j++] = Math.hypot(x, y, z);
       }
     }
     const R = selectKth(r, n, Math.min(n - 1, Math.floor(0.95 * (n - 1))));
-    V.R = R; V.Rf = F.Rf;
-    V.F = F; // the frame the subject was recognised in: the stage test keeps using it (a zoom must not change which parts count)
-    const fit = R / F.Rf;
+    V.R = R; V.Rf = Fv.Rf;
+    V.d = dv; V.src = st.conv.src;
+    V.F = Fv; // the frame the subject was recognised in: the stage test keeps using it (a zoom must not change which parts count)
+    const fit = R / Fv.Rf;
     if (!(fit <= T.objFitMax)) return finish(false, false, `the scene is larger than the frame (${fit.toFixed(2)} x)`);
     if (!(fit >= T.objFitMin)) return finish(false, false, `the subject is a speck in the frame (${fit.toFixed(3)} x)`);
-    if (!(d >= T.objStandoff * R)) return finish(false, false, `the camera is too close to, or inside, the subject (${(d / R).toFixed(2)} radii)`);
+    if (!(dv >= T.objStandoff * R)) return finish(false, false, `the camera is too close to, or inside, the subject (${(dv / R).toFixed(2)} radii)`);
     if (set.other > 0) return finish(false, true, `${set.other} other part(s) in the scene besides the subject`);
     if (st.overlayTracked) return finish(false, true, 'page elements over the canvas follow the 3D scene (hotspots, labels)');
-    return finish(true, true, `one compact subject, ${fit.toFixed(2)} x the frame, camera ${(d / R).toFixed(1)} radii away, nothing else in the scene`);
+    return finish(true, true, `one compact subject, ${fit.toFixed(2)} x the frame, camera ${(dv / R).toFixed(1)} radii away, nothing else in the scene`);
   }
   function cursorTick(st) {
     if (T.cursorDepth === false) return;
@@ -1624,7 +1740,8 @@ function dxrCore(cfg, cap, S) {
     return r;
   }
   function rigFlatten(st, r, verticalFov) {
-    const k = st.rigScale ? rampK(st) : 0, dp = st.dpLive;
+    const k = st.rigScale ? rampK(st) : 0;
+    const dp = st.dp0 > 0 ? st.dp0 : st.dpLive;
     if (k >= 1 || T.flatMorph === false || !(dp > 0)) return r;
     const I = rigDisplayInfo(st);
     if (!I) return r;
@@ -1761,6 +1878,20 @@ function dxrCore(cfg, cap, S) {
     if (wr > 4 * F.Rf) return 2;
     return Math.hypot(wx - F.tx, wy - F.ty, wz - F.tz) - wr > 1.5 * F.Rf ? 4 : 0;
   }
+  function subjectDepth(s, set) {
+    const cw = s.cameraPose, fl = Math.hypot(cw[8], cw[9], cw[10]) || 1, ax = -cw[8] / fl, ay = -cw[9] / fl, az = -cw[10] / fl;
+    let sum = 0, n = 0;
+    for (const p of set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4) {
+        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - cw[12];
+        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - cw[13];
+        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - cw[14];
+        sum += x * ax + y * ay + z * az; n++;
+      }
+    }
+    return n ? sum / n : 0;
+  }
   function stageFrame(s, d) {
     const cw = s.cameraPose, fl = Math.hypot(cw[8], cw[9], cw[10]) || 1;
     const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan(s.verticalFov / 2);
@@ -1829,7 +1960,7 @@ function dxrCore(cfg, cap, S) {
     return o[i];
   }
   function eyeScale(st) {
-    if (!(st.dp0 > 0) || st.morph || !st.rig || st.rig.type !== 'display') return (st.eyeK = 1);
+    if (!(st.dp0 > 0) || st.morph || !st.rig || !(st.rig.type === 'display' || (st.rigs && st.rig === st.rigs.morph))) return (st.eyeK = 1);
     const g = coreGlass(st) * site.convScale;
     return (st.eyeK = g > 0 ? g / st.dp0 : 1);
   }
@@ -1880,6 +2011,7 @@ function dxrCore(cfg, cap, S) {
     return null;
   }
 
+  const ZERO_POS = { x: 0, y: 0, z: 0 };
   function anchorEyes(st) {
     st.anchor = null;
     const rig = st.rig;
@@ -1889,7 +2021,8 @@ function dxrCore(cfg, cap, S) {
     const m2v = rig.metersToVirtual > 0 ? rig.metersToVirtual : 1, pf = +rig.parallaxFactor || 0, invd = +rig.convergenceDiopters || 0;
     const aw = st.anchorW === undefined ? 1 : clamp(st.anchorW, 0, 1); // 1; < 1 only while a rig morph is in flight (rigMorph)
     if (!(aw > 0)) return;
-    const r = [aw * m2v * pf * (nom.x - nom.cx), aw * m2v * pf * (nom.y - nom.cy), 0];
+    const rp = rig.position || ZERO_POS;
+    const r = [aw * m2v * pf * (nom.x - nom.cx) + (+rp.x || 0), aw * m2v * pf * (nom.y - nom.cy) + (+rp.y || 0), +rp.z || 0];
     const A = st.V[0].pose, Bp = st.V[1].pose;
     const c = [(A[12] + Bp[12]) / 2, (A[13] + Bp[13]) / 2, (A[14] + Bp[14]) / 2];
     const dev = [c[0] - r[0], c[1] - r[1], c[2] - r[2]];
@@ -1903,8 +2036,8 @@ function dxrCore(cfg, cap, S) {
     const k = 1 + ((dl > lim ? lim / dl : 1) - 1) * aw;
     for (const V of st.V) {
       const e = V.pose, P = V.proj;
-      const n = [dev[0] * k + e[12] - c[0], dev[1] * k + e[13] - c[1], dev[2] * k + e[14] - c[2]];
-      const a = 1 + e[14] * invd, b = 1 + n[2] * invd;
+      const n = [dev[0] * k + e[12] - c[0] + (+rp.x || 0), dev[1] * k + e[13] - c[1] + (+rp.y || 0), dev[2] * k + e[14] - c[2] + (+rp.z || 0)];
+      const a = 1 + (e[14] - (+rp.z || 0)) * invd, b = 1 + (n[2] - (+rp.z || 0)) * invd; // the frustum's shear is about the rig's pose
       if (invd > 0 && a > 0.05 && b > 0.05) {
         const p0 = P[0], p5 = P[5];
         P[8] -= ((n[0] - e[12]) * invd * p0) / a; P[9] -= ((n[1] - e[13]) * invd * p5) / a;
@@ -2325,7 +2458,7 @@ function dxrCore(cfg, cap, S) {
     on, meta, tracked, engines,
     registerEngine(name) { if (!engines.includes(name)) engines.push(name); },
     info, warnOnce, clamp, now, desc, realW, realH, CANVAS_W, CANVAS_H,
-    newState, noteFlat, considerActivation, canvasPlacement, cssEffect, flip, stand, monoDrawn, drew, yieldTo, notify, turnOff, save, standDownForGood, wake,
+    newState, noteFlat, claims, considerActivation, canvasPlacement, cssEffect, flip, stand, monoDrawn, drew, yieldTo, notify, turnOff, save, standDownForGood, wake,
     realSizeFor, fitEyes, virtualizeCanvas, unvirtualizeCanvas,
     buildRig, pivotOffset, eyePose, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
     makeCover, dropCover, takeOutCover, surfaces, surfaceOf, readGlEye: surfaces.readGlEye,
@@ -2340,12 +2473,23 @@ function dxrCore(cfg, cap, S) {
   const playcanvas = en.playcanvas === false ? null : dxrPlayCanvas(core);
   const babylon = en.babylon === false ? null : dxrBabylon(core);
   const globe = en.globe === false ? null : dxrGlobe(core, dxrGlTap(core));
+  gl = en.gl === false ? null : dxrGl(core);
+  const webgl = globe || gl ? {
+    consider(canvas, ctx, rec) {
+      if (claims(canvas, 'WebGL')) { try { if (rec) rec.unwrap(); } catch (e) { /* ignore */ } return; }
+      const toGl = (why) => {
+        if (gl && rec) { if (why) info(`WebGL canvas ${desc(canvas)}: not a tiled world (${why}), the GL level looks at it`); gl.consider(canvas, ctx, rec); }
+        else if (rec) { try { rec.unwrap(); } catch (e) { /* ignore */ } }
+      };
+      if (globe) globe.consider(canvas, ctx, rec, toGl); else toGl(null);
+    },
+  } : null;
 
   S.onForeign(yieldTo);
   if (S.foreign()) yieldTo(S.foreign());
   info(`core armed (v${VERSION})`, on() ? '' : '(OFF for this site)');
   notify();
-  return { ctl, three, playcanvas, babylon, globe };
+  return { ctl, three, playcanvas, babylon, globe, gl, webgl, claims: (c) => claims(c, 'WebGL') };
 }
 function dxrSurface(core) {
   const { warnOnce } = core;
@@ -3099,7 +3243,7 @@ function dxrDev(core, ctl) {
           real: [realW(st.canvas), realH(st.canvas)],
           eye: st.R ? [st.R.eyeW, st.R.eyeH] : null,
           active: st.active, pending: !!(st.pending || st.armed), haveViews: st.haveViews, eyesOn: !!st.eyesOn, noDisplay: !!(st.nd || st.noDisplay),
-          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, ipd: st.rig.ipdFactor, fov: st.rig.verticalFov, m2v: st.rig.metersToVirtual, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, lo: st.glass.lo, hi: st.glass.hi, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
+          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, lo: st.glass.lo, hi: st.glass.hi, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
           rig: st.active ? JSON.parse(JSON.stringify(st.rig)) : null, releasing: !!st.releasing, lifted: st.lifted || null,
           pivot: st.piv ? { t: [...st.piv.t], c: [...st.piv.c], d: st.piv.d } : null,
           eyeAt: st.eyeAt ? Array.from(st.eyeAt) : null, // eye 0's world position, as last composed by the adapter
@@ -6486,7 +6630,7 @@ function dxrGlTap(core) {
   }
   const DRAWS = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
 
-  return function tap(gl, hooks) {
+  return function tap(gl, hooks, REC) {
     const G = gl;
     const O = {}; // originals, bound to the prototype functions
     const own = []; // own props we defined (uninstall deletes them)
@@ -6507,15 +6651,23 @@ function dxrGlTap(core) {
     let taint = new WeakSet(); // textures this tap filled side by side (cleared when stereo ends: clearTaint)
     const T = {
       stereo: null, frames: 0, F: null, sampleVerts: true, labels: false, ground: null,
-      uninstall() { try { flushEye(); } catch (e) { /* lost */ } for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
+      uninstall() {
+        try { flushEye(); } catch (e) { /* lost */ }
+        for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0;
+        if (REC) for (const k of slotted) { if (REC.slot[k] === slotFn[k]) delete REC.slot[k]; }
+        slotted.length = 0; T.stereo = null;
+      },
     };
+    const slotted = [], slotFn = Object.create(null);
     const def = (name, fn) => {
-      const orig = G[name];
+      const viaSlot = !!(REC && REC.base && typeof REC.base[name] === 'function');
+      const orig = viaSlot ? REC.base[name] : G[name];
       if (typeof orig !== 'function') return;
       O[name] = orig;
       const rec = !NO_REPLAY.test(name);
       const f = fn || orig; // no fn: a pass-through (recorded, nothing else)
       const w = function () { if (recOn && rec && !replaying) record(G, name, arguments); return f.apply(G, arguments); };
+      if (viaSlot) { slotFn[name] = REC.slot[name] = (self, args) => w.apply(self, args); slotted.push(name); return; } // the sentinel's wrapper calls it
       try { Object.defineProperty(G, name, { configurable: true, writable: true, enumerable: false, value: w }); own.push(name); } catch (e) { /* frozen */ }
     };
 
@@ -7162,7 +7314,7 @@ function dxrGlTap(core) {
       if (!M && f.clip > 0 && T.labels && SH.en[BLEND_IX] && labelDraw(f, fn, args)) { f.labels++; return; }
       return inHalves(fn, args, M);
     }
-    for (const dn of DRAWS) { if (typeof G[dn] === 'function') { const o = G[dn]; def(dn, function () { return onDraw(o, arguments); }); } }
+    for (const dn of DRAWS) { if (typeof G[dn] === 'function') def(dn, function () { return onDraw(O[dn], arguments); }); } // O[dn]: the page's call without us (with the sentinel's wrappers, rec.base: never G[dn], which is that wrapper)
     let vaoExt = null;
     const wrapExt = (x, drawNames) => {
       if (x.__dxrOrig) return;
@@ -7211,6 +7363,7 @@ function dxrGlTap(core) {
 }
 function dxrGlobe(core, glTap) {
   const T = core.T;
+  const ENGINE_FRAMES = 10, ENGINE_DRAWS = 1, ENGINE_CLIPS = 2, NOCLIP_FRAMES = 10;
   const MIN_TILES = 12, MIN_POINTS = 8, MAX_RELRES = 0.12, RELIEF = 1.15, QUALIFY_FRAMES = 6, NEAR_FACTOR = 2, CENTRE_R = 0.2, MIN_VERTS = 24;
   const seen = new WeakSet();
   const states = [];
@@ -7261,13 +7414,25 @@ function dxrGlobe(core, glTap) {
     return f && f.c > 0 ? { c: f.c, a: f.a, b: f.b, near, n: V.length, via: 'plane through the vertices' } : null;
   }
 
-  function consider(canvas, gl) {
+  function consider(canvas, gl, rec, next) {
     if (!canvas || !gl || seen.has(gl) || core.retired) return;
     seen.add(gl);
     if (takenByOther(canvas)) return;
-    const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0 };
-    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) });
+    const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0, next: next || null, engineLike: 0, noClip: 0 };
+    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) }, rec || null);
     states.push(G);
+  }
+  function handOff(G, why) {
+    if (G.gone) return;
+    G.gone = true; G.handedOff = why;
+    try { G.tap.uninstall(); } catch (e) { /* ignore */ }
+    const n = G.next; G.next = null;
+    if (n) { try { n(why); } catch (e) { core.warnOnce && core.warnOnce('globe-handoff', 'the GL level could not take the context', e); } }
+  }
+  function distinctClips(F) {
+    const seenK = new Set();
+    for (const t of F.tiles) { seenK.add(`${t[0].toPrecision(5)},${t[1].toPrecision(5)},${t[2].toPrecision(5)}`); if (seenK.size > ENGINE_CLIPS) break; }
+    return seenK.size;
   }
   function takenByOther(canvas) {
     for (const w of core.tracked) { const st = w.deref(); if (st && st.canvas === canvas && !st.isGlobe) return true; }
@@ -7291,6 +7456,12 @@ function dxrGlobe(core, glTap) {
     if (!st) {
       if (F.replay) return;
       if (++G.seenFrames % 30 === 1 && takenByOther(G.canvas)) { give(G, 'another adapter converts it'); return; }
+      if (G.next) {
+        if (F.clip >= ENGINE_DRAWS && distinctClips(F) <= ENGINE_CLIPS) { if (++G.engineLike >= ENGINE_FRAMES && G.q === 0) { handOff(G, `${F.clip} draws share ${distinctClips(F)} camera matrix(es): an engine's layout`); return; } }
+        else G.engineLike = 0;
+        if (F.clip === 0 && F.screen > 0) { if (++G.noClip >= NOCLIP_FRAMES && G.q === 0) { handOff(G, 'no clip matrix in ' + NOCLIP_FRAMES + ' frames'); return; } }
+        else G.noClip = 0;
+      }
       const ok = !!fit && fit.relres <= MAX_RELRES && fit.relief >= RELIEF && fit.c > 0;
       G.recent.push(ok); if (G.recent.length > 20) G.recent.shift();
       if (ok) G.q++;
@@ -7495,7 +7666,1712 @@ function dxrGlobe(core, glTap) {
     try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; if ('labels' in o) G.tap.labels = !!o.labels; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, l: G.tap.F.labels, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
   }
 
-  return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit })) };
+  return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, handedOff: G.handedOff || null, fit: G.fit })) };
+}
+function dxrGl(core) {
+  const { info, warnOnce, now, realW, realH, CANVAS_W, CANVAS_H } = core;
+  const ENGINE = 'WebGL';
+  const GL2 = typeof WebGL2RenderingContext === 'function' ? WebGL2RenderingContext.prototype : null;
+  const apply = Reflect.apply;
+
+  const FRAMEBUFFER = 0x8D40, DRAW_FB = 0x8CA9, READ_FB = 0x8CA8, TEXTURE_2D = 0x0DE1, TEXTURE0 = 0x84C0;
+  const SCISSOR_TEST = 0x0C11, COLOR_BIT = 0x4000, DEPTH_BIT = 0x0100, STENCIL_BIT = 0x0400, NEAREST = 0x2600, LINEAR = 0x2601;
+  const COLOR_ATT0 = 0x8CE0, DEPTH_ATT = 0x8D00, STENCIL_ATT = 0x8D20, DEPTH_STENCIL_ATT = 0x821A;
+  const ATT_TYPE = 0x8CD0, ATT_NAME = 0x8CD1, ATT_LEVEL = 0x8CD2, RENDERBUFFER = 0x8D41, TEXTURE = 0x1702;
+  const RB_W = 0x8D42, RB_H = 0x8D43, RB_FMT = 0x8D44, RB_SAMPLES = 0x8CAB;
+  const VERTEX_SHADER = 0x8B31, SHADER_TYPE = 0x8B4F, ACTIVE_UNIFORMS = 0x8B86;
+  const TEX_BINDING_2D = 0x8069, ACTIVE_TEXTURE = 0x84E0, FB_BINDING = 0x8CA6, READ_FB_BINDING = 0x8CAA, CURRENT_PROGRAM = 0x8B8D;
+  const RB_BINDING = 0x8CA7, VIEWPORT = 0x0BA2, SCISSOR_BOX = 0x0C10, MAX_UNITS = 0x8B4D, MAX_DRAW_BUFFERS = 0x8824, MAX_COLOR_ATT = 0x8CDF;
+  const MIN_FILTER = 0x2801, MAG_FILTER = 0x2800, WRAP_S = 0x2802, WRAP_T = 0x2803, CMP_MODE = 0x884C, CMP_FUNC = 0x884D;
+  const SAMPLERS = new Set([0x8B5E, 0x8B62, 0x8DCA, 0x8DD2]); // sampler2D, sampler2DShadow, isampler2D, usampler2D (TEXTURE_2D units)
+
+  const IDENT = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  function mul4(a, b, o) {
+    o = o || new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    return o;
+  }
+  const near = (a, b, e = 1e-4) => Math.abs(a - b) <= e * Math.max(1, Math.abs(a), Math.abs(b));
+  function classify(m) {
+    if (near(m[3], 0) && near(m[7], 0) && near(m[11], 0) && near(m[15], 1)) {
+      const c0 = Math.hypot(m[0], m[1], m[2]), c1 = Math.hypot(m[4], m[5], m[6]), c2 = Math.hypot(m[8], m[9], m[10]);
+      const ortho = near(c0, c1, 1e-3) && near(c1, c2, 1e-3) && Math.abs(m[0] * m[4] + m[1] * m[5] + m[2] * m[6]) < 1e-3 * c0 * c1;
+      return ortho ? 'rigid' : 'affine';
+    }
+    const n3 = Math.hypot(m[3], m[7], m[11]), n2 = Math.hypot(m[2], m[6], m[10]);
+    if (n3 < 1e-9) return null;
+    const cross = Math.hypot(m[6] * m[11] - m[10] * m[7], m[10] * m[3] - m[2] * m[11], m[2] * m[7] - m[6] * m[3]);
+    if (n2 < 1e-9 * Math.max(1, n3) || cross < 1e-3 * n2 * n3) {
+      if (near(m[3], 0) && near(m[7], 0) && near(Math.abs(m[11]), 1) && near(m[15], 0) && near(m[4], 0) && near(m[1], 0) && near(m[2], 0) && near(m[6], 0)) return 'P';
+      return 'clip';
+    }
+    return null;
+  }
+  function frustumOf(P) {
+    let n = P[14] / (P[10] - 1), f = P[14] / (P[10] + 1);
+    if (!(n > 0)) n = Math.abs(P[14] / (P[10] + 1)) || 0.1;
+    if (!(f > n) || !isFinite(f)) f = n * 1e4;
+    return { near: n, far: f, fov: 2 * Math.atan(1 / Math.abs(P[5] || 1)), tan: 1 / Math.abs(P[5] || 1), aspect: Math.abs(P[5] / (P[0] || 1)) };
+  }
+  function eyeClipFallback(C, t, sx, sy, o, V) {
+    o.set(C);
+    const n3 = Math.hypot(C[3], C[7], C[11]) || 1;
+    let a = Math.hypot(C[0], C[4], C[8]) / n3, b = Math.hypot(C[1], C[5], C[9]) / n3;
+    if (V && a > 1e-12 && b > 1e-12) {
+      const kx = V[0] / a, ky = V[5] / b;
+      for (let k = 0; k < 4; k++) { o[k * 4] *= kx; o[k * 4 + 1] *= ky; }
+      a *= kx; b *= ky; C = o.slice();
+    }
+    for (let k = 0; k < 4; k++) { o[k * 4] -= sx * C[k * 4 + 3]; o[k * 4 + 1] -= sy * C[k * 4 + 3]; }
+    o[12] -= a * t[0] * C[15] + sx * t[2] * C[15]; o[13] -= b * t[1] * C[15] + sy * t[2] * C[15];
+    o[15] += t[2] * C[15];
+    return o;
+  }
+
+  const GLX = {
+    cameraOf(st, pi, aspect) {
+      const out = st.camBuf; out.length = 0;
+      for (const [loc, e] of pi.clip) {
+        if (!e.vs) continue;
+        const m = e.m;
+        let r;
+        if (e.kind === 'P') r = Math.abs(m[5] / (m[0] || 1e-9));
+        else { const n0 = Math.hypot(m[0], m[4], m[8]), n1 = Math.hypot(m[1], m[5], m[9]); r = n1 / (n0 || 1e-9); }
+        if (Math.abs(r / aspect - 1) <= (e.kind === 'P' ? 0.02 : 0.05)) out.push(e.loc || loc, e);
+      }
+      return out;
+    },
+    isSeedTarget: (st, fi) => fi.w > 0 && fi.h > 0 && Math.abs((fi.w / fi.h) / (st.L.w / st.L.h) - 1) < 0.03 && fi.w >= 0.45 * st.L.w,
+    isInfinite: (pi) => pi.infinite,
+    single: () => false,
+    target: (st) => orbitTarget(st),
+  };
+
+  const NEAR_LOOSEN = 0.25;
+  const DEV = !!core.cfg.dev;
+  const states = new Map(); // gl -> st
+  let registered = false;
+
+  function consider(canvas, gl, rec) {
+    if (core.retired || !GL2 || !(gl instanceof WebGL2RenderingContext) || states.has(gl)) return;
+    if (!rec || !rec.slot || !rec.base) return; // only a context the sentinel recorded from its creation (sentinel.js GL_HOOKS)
+    if (core.claims(canvas, ENGINE)) { try { rec.unwrap(); } catch (e) { /* ignore */ } return; }
+    if (!registered) { registered = true; core.registerEngine(ENGINE); }
+    const st = core.newState(ENGINE, canvas, ad);
+    st.gl = gl; st.rec = rec;
+    st.L = { w: realW(canvas), h: realH(canvas), pr: 1 };
+    st.camBuf = [];
+    st.g = newGlState(gl);
+    st.depth = 0;
+    st.sf = newSurf(gl);
+    st.r = { cur: [], last: null, over: false, frames: 0, calls: 0, lossy: 0, replays: 0, ms: 0, why: null };
+    states.set(gl, st);
+    hook(st);
+    rec.tap = recTap(st);
+    info(`WebGL canvas ${core.desc(canvas)} handed to the GL-level adapter (no engine adapter claimed it): watching its draws`);
+    core.notify();
+  }
+  function yieldCanvas(canvas) {
+    for (const st of states.values()) {
+      if (st.canvas !== canvas || st.dead) continue;
+      retire(st, 'an engine adapter claimed the canvas');
+    }
+  }
+  function retire(st, why) {
+    if (st.dead) return;
+    if (st.active || st.pending || st.armed) core.stand(st, why);
+    unhook(st);
+    freeSurf(st);
+    st.dead = true; st.flatReason = why;
+    try { st.rec.unwrap(); } catch (e) { /* ignore */ }
+    states.delete(st.gl);
+    info(`GL-level adapter left ${core.desc(st.canvas)}: ${why}`);
+    core.notify();
+  }
+
+  function newGlState(gl) {
+    const g = {
+      prog: null, dfb: null, rfb: null, vp: [0, 0, 1, 1], sc: [0, 0, 1, 1], scOn: false, unit: 0, units: [],
+      progs: new WeakMap(), fbos: new WeakMap(), chain: new WeakSet(), chainTex: new WeakSet(), texFbo: new WeakMap(),
+      twins: new WeakMap(), twinFbos: new WeakMap(), drawBufs: new WeakMap(), noTwin: new WeakSet(),
+      frame: newFrame(), frames: 0, camFrames: 0, lastCamFrame: -1, pres: false, queued: false,
+      P: null, Pframe: -1, origins: [], aff: new Map(), affPrev: null, tgt: null, tgtAt: 0,
+      copy: null, mono: null, internal: 0, drewSince: false, lastViewports: 0, calls: {}, uv: new WeakMap(), replaying: false, drawnKey: null,
+    };
+    try {
+      g.prog = gl.getParameter(CURRENT_PROGRAM);
+      g.dfb = gl.getParameter(FB_BINDING); g.rfb = gl.getParameter(READ_FB_BINDING);
+      g.vp = Array.from(gl.getParameter(VIEWPORT)); g.sc = Array.from(gl.getParameter(SCISSOR_BOX)); g.scOn = gl.isEnabled(SCISSOR_TEST);
+      g.unit = gl.getParameter(ACTIVE_TEXTURE) - TEXTURE0;
+      const n = Math.min(32, gl.getParameter(MAX_UNITS) | 0);
+      for (let u = 0; u < n; u++) { GL2.activeTexture.call(gl, TEXTURE0 + u); g.units[u] = gl.getParameter(TEX_BINDING_2D); }
+      GL2.activeTexture.call(gl, TEXTURE0 + g.unit);
+    } catch (e) { /* a lost context: the adapter never qualifies */ }
+    return g;
+  }
+  const newFrame = () => ({ draws: 0, cam: 0, camScreen: 0, camChain: 0, doubled: 0, single: 0, screen: 0, vps: new Set(), clip: {}, drawn: new Set(), at: new Map(), hist: false });
+
+  function progInfo(st, p) {
+    const g = st.g;
+    let pi = g.progs.get(p);
+    if (pi) return pi;
+    pi = { clip: new Map(), aff: new Map(), vsNames: null, samplers: new Map(), units: new Map(), infinite: false, id: ++progIds };
+    g.progs.set(p, pi);
+    const gl = st.gl;
+    g.internal++;
+    try {
+      const shs = gl.getAttachedShaders(p) || [];
+      for (const sh of shs) {
+        if (gl.getShaderParameter(sh, SHADER_TYPE) !== VERTEX_SHADER) continue;
+        const src = gl.getShaderSource(sh) || '';
+        pi.vsNames = new Set([...src.matchAll(/uniform\s+(?:(?:highp|mediump|lowp)\s+)?mat4\s+(\w+)/g)].map((m) => m[1]));
+        pi.infinite = /gl_Position\s*=[^;]*\.xyww/.test(src);
+      }
+      const n = gl.getProgramParameter(p, ACTIVE_UNIFORMS) | 0;
+      for (let i = 0; i < n; i++) {
+        const u = gl.getActiveUniform(p, i);
+        if (!u || !SAMPLERS.has(u.type)) continue;
+        const base = u.name.replace(/\[0\]$/, '');
+        for (let k = 0; k < Math.max(1, u.size); k++) {
+          const name = u.size > 1 ? `${base}[${k}]` : u.name;
+          pi.samplers.set(name, true);
+          const l = GL2.getUniformLocation.call(gl, p, name);
+          if (l) { const v = gl.getUniform(p, l); pi.units.set(name, typeof v === 'number' ? v : 0); }
+        }
+      }
+    } catch (e) { /* a program we cannot read: treated as no camera, no samplers */ } finally { g.internal--; }
+    return pi;
+  }
+  let progIds = 0;
+  const uniKey = (st, loc) => { const n = st.rec.loc.get(loc); return n === undefined ? loc : n; };
+  const inVS = (st, pi, loc) => {
+    if (!pi.vsNames) return true;
+    const name = st.rec.loc.get(loc);
+    return name === undefined ? true : pi.vsNames.has(name.replace(/\[.*$/, ''));
+  };
+
+  function fboInfo(st, fb) {
+    const g = st.g;
+    let fi = g.fbos.get(fb);
+    if (fi) return fi;
+    const gl = st.gl;
+    fi = { w: 0, h: 0, atts: [] };
+    g.internal++;
+    try {
+      const nCol = Math.min(8, gl.getParameter(MAX_COLOR_ATT) | 0);
+      const points = [];
+      for (let i = 0; i < nCol; i++) points.push(COLOR_ATT0 + i);
+      points.push(DEPTH_STENCIL_ATT, DEPTH_ATT, STENCIL_ATT);
+      for (const a of points) {
+        const type = gl.getFramebufferAttachmentParameter(DRAW_FB, a, ATT_TYPE);
+        if (!type) continue;
+        const obj = gl.getFramebufferAttachmentParameter(DRAW_FB, a, ATT_NAME);
+        if (!obj) continue;
+        if (a === DEPTH_ATT || a === STENCIL_ATT) { if (fi.atts.some((x) => x.a === DEPTH_STENCIL_ATT && x.obj === obj)) continue; }
+        const e = { a, kind: type === TEXTURE ? 'tex' : 'rb', obj, level: type === TEXTURE ? gl.getFramebufferAttachmentParameter(DRAW_FB, a, ATT_LEVEL) : 0 };
+        if (e.kind === 'tex') {
+          const sp = st.rec.tex.get(obj);
+          const sz = sp ? (sp.k === 'sto' ? [sp.w >> e.level, sp.h >> e.level] : sp.l[e.level] ? [sp.l[e.level][1], sp.l[e.level][2]] : null) : null;
+          e.spec = sp || null;
+          if (sz && !fi.w) { fi.w = sz[0]; fi.h = sz[1]; }
+          g.texFbo.set(obj, fb);
+        } else {
+          const prev = gl.getParameter(RB_BINDING);
+          GL2.bindRenderbuffer.call(gl, RENDERBUFFER, obj);
+          e.rb = [gl.getRenderbufferParameter(RENDERBUFFER, RB_SAMPLES) | 0, gl.getRenderbufferParameter(RENDERBUFFER, RB_FMT), gl.getRenderbufferParameter(RENDERBUFFER, RB_W), gl.getRenderbufferParameter(RENDERBUFFER, RB_H)];
+          GL2.bindRenderbuffer.call(gl, RENDERBUFFER, prev);
+          if (!fi.w) { fi.w = e.rb[2]; fi.h = e.rb[3]; }
+        }
+        fi.atts.push(e);
+      }
+    } catch (e) { /* unreadable: not a chain candidate */ } finally { g.internal--; }
+    g.fbos.set(fb, fi);
+    return fi;
+  }
+  function markChain(st, fb) {
+    const g = st.g;
+    if (g.chain.has(fb)) return;
+    g.chain.add(fb);
+    const fi = g.fbos.get(fb);
+    if (fi) for (const e of fi.atts) if (e.kind === 'tex') g.chainTex.add(e.obj);
+  }
+  function samplesChain(st, pi) {
+    const g = st.g;
+    for (const u of pi.units.values()) { const t = g.units[u]; if (t && g.chainTex.has(t)) return true; }
+    return false;
+  }
+
+  function twinTex(st, tex) {
+    const g = st.g, gl = st.gl;
+    let t = g.twins.get(tex);
+    if (t) return t;
+    const sp = st.rec.tex.get(tex);
+    if (!sp) return null;
+    t = gl.createTexture();
+    const prev = g.units[g.unit] || null;
+    GL2.bindTexture.call(gl, TEXTURE_2D, t);
+    if (sp.k === 'sto') GL2.texStorage2D.call(gl, TEXTURE_2D, sp.levels, sp.ifmt, sp.w, sp.h);
+    else for (const lv of Object.keys(sp.l)) { const a = sp.l[lv]; GL2.texImage2D.call(gl, TEXTURE_2D, +lv, a[0], a[1], a[2], 0, a[3], a[4], null); }
+    GL2.bindTexture.call(gl, TEXTURE_2D, tex);
+    const params = [MIN_FILTER, MAG_FILTER, WRAP_S, WRAP_T, CMP_MODE, CMP_FUNC].map((k) => [k, gl.getTexParameter(TEXTURE_2D, k)]);
+    GL2.bindTexture.call(gl, TEXTURE_2D, t);
+    for (const [k, v] of params) if (typeof v === 'number') GL2.texParameteri.call(gl, TEXTURE_2D, k, v);
+    GL2.bindTexture.call(gl, TEXTURE_2D, prev);
+    g.twins.set(tex, t);
+    (st.made || (st.made = [])).push(t);
+    return t;
+  }
+  function twinRb(st, rb, spec) {
+    const g = st.g, gl = st.gl;
+    let t = g.twins.get(rb);
+    if (t) return t;
+    t = gl.createRenderbuffer();
+    const prev = gl.getParameter(RB_BINDING);
+    GL2.bindRenderbuffer.call(gl, RENDERBUFFER, t);
+    if (spec[0] > 0) GL2.renderbufferStorageMultisample.call(gl, RENDERBUFFER, spec[0], spec[1], spec[2], spec[3]);
+    else GL2.renderbufferStorage.call(gl, RENDERBUFFER, spec[1], spec[2], spec[3]);
+    GL2.bindRenderbuffer.call(gl, RENDERBUFFER, prev);
+    g.twins.set(rb, t);
+    (st.made || (st.made = [])).push(t);
+    return t;
+  }
+  function twinFbo(st, fb) {
+    const g = st.g, gl = st.gl;
+    if (g.noTwin.has(fb)) return null;
+    let t = g.twinFbos.get(fb);
+    if (t) return t;
+    const fi = fboInfo(st, fb);
+    g.internal++;
+    try {
+      const objs = [];
+      for (const e of fi.atts) {
+        const o = e.kind === 'tex' ? twinTex(st, e.obj) : twinRb(st, e.obj, e.rb);
+        if (!o) { g.noTwin.add(fb); warnOnce('gl-notwin', 'GL-level: a render target could not be twinned (texture specified before the recorder saw it): that pass is drawn once'); return null; }
+        objs.push(o);
+      }
+      t = gl.createFramebuffer();
+      GL2.bindFramebuffer.call(gl, DRAW_FB, t);
+      fi.atts.forEach((e, i) => {
+        if (e.kind === 'tex') GL2.framebufferTexture2D.call(gl, DRAW_FB, e.a, TEXTURE_2D, objs[i], e.level);
+        else GL2.framebufferRenderbuffer.call(gl, DRAW_FB, e.a, RENDERBUFFER, objs[i]);
+      });
+      const db = g.drawBufs.get(fb);
+      if (db) GL2.drawBuffers.call(gl, db);
+      GL2.bindFramebuffer.call(gl, DRAW_FB, g.dfb);
+      g.twinFbos.set(fb, t);
+      (st.made || (st.made = [])).push(t);
+      return t;
+    } catch (e) { g.noTwin.add(fb); return null; } finally { g.internal--; }
+  }
+  function disposeTwins(st) {
+    const g = st.g, gl = st.gl;
+    for (const o of st.made || []) { try { if (o instanceof WebGLTexture) gl.deleteTexture(o); else if (o instanceof WebGLRenderbuffer) gl.deleteRenderbuffer(o); else gl.deleteFramebuffer(o); } catch (e) { /* ignore */ } }
+    st.made = [];
+    g.twins = new WeakMap(); g.twinFbos = new WeakMap(); g.noTwin = new WeakSet();
+  }
+
+  const eyeOut = [new Float32Array(16), new Float32Array(16)], tmpA = new Float32Array(16), tmpB = new Float32Array(16);
+  function eyeMatrix(st, i, e, pi) {
+    const m = e.m, o = eyeOut[i];
+    if (!st.haveViews) { o.set(m); return o; }
+    const E = core.eyePose(st, i, null) || IDENT;
+    const V = st.V[i].proj;
+    const disp = !!(st.rig && (st.rig.type === 'display' || (st.rigs && st.rig === st.rigs.morph)));
+    const P = e.kind === 'P' ? m : st.g.P;
+    if (!P) {
+      eyeClipFallback(m, [E[12], E[13], E[14]], V[8], V[9], o, disp && core.T.glEyeFocal !== false ? V : null);
+      eyeDepth(st, i, E, null, o, m, null);
+      return o;
+    }
+    let kx, ky;
+    if (disp && core.T.glEyeFocal !== false) { kx = Math.abs(P[0]) > 1e-12 ? V[0] / Math.abs(P[0]) : 1; ky = Math.abs(P[5]) > 1e-12 ? V[5] / Math.abs(P[5]) : 1; }
+    else {
+      const fy = st.rig && st.rig.type === 'camera' && st.rig.verticalFov > 0 ? 1 / Math.tan(st.rig.verticalFov / 2) : 0;
+      kx = ky = fy > 0 && V[5] > 0 ? Math.min(2, Math.max(0.5, V[5] / fy)) : 1; // the runtime's focal change (a lean in), as a ratio
+    }
+    tmpA.set(P); tmpA[0] *= kx; tmpA[5] *= ky; tmpA[8] += V[8] * (P[0] < 0 ? -1 : 1); tmpA[9] += V[9] * (P[5] < 0 ? -1 : 1);
+    if (GLX.isInfinite(pi)) { // at infinity: the shear only (no eye shift reaches a skybox)
+      if (e.kind === 'P') { o.set(tmpA); return o; }
+    }
+    const inv = invRigid(E, tmpB); // inv(E): a rigid eye pose
+    const fr = frXY[i]; fr[0] = tmpA[0]; fr[1] = tmpA[8]; fr[2] = tmpA[5]; fr[3] = tmpA[9];
+    mul4(tmpA, inv, o);
+    if (e.kind === 'P') { eyeDepth(st, i, E, P, o, null, fr); return o; }
+    const iP = st.g.Pinv || (st.g.Pinv = core.invert4(P));
+    mul4(o, iP, tmpA); mul4(tmpA, m, o);
+    eyeDepth(st, i, E, P, o, null, fr);
+    return o;
+  }
+  function depthMap(P, C) {
+    if (P) return Math.abs(P[11] + 1) < 1e-4 && Math.abs(P[3]) < 1e-6 && Math.abs(P[7]) < 1e-6 ? { a: P[10], b: P[14] } : null;
+    const r3 = Math.hypot(C[3], C[7], C[11]);
+    if (!(r3 > 1e-12)) return null;
+    const a = -(C[2] * C[3] + C[6] * C[7] + C[10] * C[11]) / (r3 * r3);
+    if (Math.hypot(C[2] + a * C[3], C[6] + a * C[7], C[10] + a * C[11]) > 1e-4 * Math.hypot(C[2], C[6], C[10], 1e-9)) return null;
+    return { a, b: C[14] + a * C[15] };
+  }
+  const frXY = [new Float64Array(4), new Float64Array(4)]; // the eye's x / y projection terms (P_eye[0], [8], [5], [9])
+  const depthCache = [{ key: new Float64Array(8), n: 0, f: 0, ok: false }, { key: new Float64Array(8), n: 0, f: 0, ok: false }];
+  function eyeDepth(st, i, E, P, o, C, fr) {
+    if (core.T.eyeDepth === false) return;
+    const map = P ? depthMap(P, null) : depthMap(null, C);
+    if (!map) return;
+    const { a, b } = map;
+    const d1 = b / (a - 1), d2 = b / (a + 1);
+    let Dn, Df;
+    if (d1 > 0 && d2 > 0 && isFinite(d1) && isFinite(d2)) { Dn = Math.min(d1, d2); Df = Math.max(d1, d2); }
+    else if (d1 > 0 && isFinite(d1)) { Dn = d1; Df = Infinity; } else if (d2 > 0 && isFinite(d2)) { Dn = d2; Df = Infinity; } else return;
+    const vN = -a + b / Dn, vF = isFinite(Df) ? -a + b / Df : -a;
+    const S = st.sf, set = S && (S.frozen && S.frozen !== true ? S.frozen : S.set);
+    const c = depthCache[i], K = c.key;
+    const sig = set ? set.parts.length + (S.Dframe || 0) * 1e3 : -1;
+    if (c.ok && K[0] === E[12] && K[1] === E[13] && K[2] === E[14] && K[3] === a && K[4] === b && K[5] === sig && K[6] === E[8] && K[7] === E[9]) { applyDepth(o, c.A, c.B); return; }
+    K[0] = E[12]; K[1] = E[13]; K[2] = E[14]; K[3] = a; K[4] = b; K[5] = sig; K[6] = E[8]; K[7] = E[9];
+    const r0 = E[8], r1 = E[9], r2 = E[10], rt = -(E[8] * E[12] + E[9] * E[13] + E[10] * E[14]);
+    let n = r2 * Dn - rt, f = isFinite(Df) ? r2 * Df - rt : Infinity;
+    if (!(n > 0)) n = Infinity;
+    let sn = Infinity, sf = 0;
+    if (set) {
+      const X = [E[0], E[1], E[2], -(E[0] * E[12] + E[1] * E[13] + E[2] * E[14])], Y = [E[4], E[5], E[6], -(E[4] * E[12] + E[5] * E[13] + E[6] * E[14])];
+      for (const q of set.parts) {
+        const M = q.m, P3 = q.pts, s4 = q.stride || 3;
+        const row = (R) => [R[0] * M[0] + R[1] * M[1] + R[2] * M[2], R[0] * M[4] + R[1] * M[5] + R[2] * M[6], R[0] * M[8] + R[1] * M[9] + R[2] * M[10], R[0] * M[12] + R[1] * M[13] + R[2] * M[14] + R[3]];
+        const z = row([r0, r1, r2, rt]), xr = row(X), yr = row(Y);
+        for (let j = 0, end = q.k * s4; j < end; j += s4) {
+          const px = P3[j], py = P3[j + 1], pz = P3[j + 2];
+          const D = -(z[0] * px + z[1] * py + z[2] * pz + z[3]);
+          if (!(D > 0)) continue;
+          if (fr) {
+            const xe = xr[0] * px + xr[1] * py + xr[2] * pz + xr[3], ye = yr[0] * px + yr[1] * py + yr[2] * pz + yr[3];
+            if (Math.abs((fr[0] * xe - fr[1] * D) / D) > 1.1 || Math.abs((fr[2] * ye - fr[3] * D) / D) > 1.1) continue;
+          }
+          if (D < sn) sn = D;
+          if (D > sf) sf = D;
+        }
+      }
+    }
+    if (isFinite(sn)) n = Math.min(n, 0.8 * sn);
+    if (sf > 0 && isFinite(f)) f = Math.max(f, 1.1 * sf);
+    if (!(n > 0) || !isFinite(n)) n = 0.05 * Dn;
+    if (!(f > n * 1.0001)) f = n * 1e3;
+    const B = (vN - vF) / (1 / n - (isFinite(f) ? 1 / f : 0)), A = B / n - vN;
+    c.A = A; c.B = B; c.n = n; c.f = f; c.ok = true; c.Dn = Dn; c.Df = Df;
+    applyDepth(o, A, B);
+  }
+  function applyDepth(o, A, B) { o[2] = -A * o[3]; o[6] = -A * o[7]; o[10] = -A * o[11]; o[14] = -A * o[15] + B; }
+  function invRigid(E, o) {
+    o[0] = E[0]; o[1] = E[4]; o[2] = E[8]; o[3] = 0;
+    o[4] = E[1]; o[5] = E[5]; o[6] = E[9]; o[7] = 0;
+    o[8] = E[2]; o[9] = E[6]; o[10] = E[10]; o[11] = 0;
+    o[12] = -(E[0] * E[12] + E[1] * E[13] + E[2] * E[14]);
+    o[13] = -(E[4] * E[12] + E[5] * E[13] + E[6] * E[14]);
+    o[14] = -(E[8] * E[12] + E[9] * E[13] + E[10] * E[14]);
+    o[15] = 1;
+    return o;
+  }
+
+  const HOOKS = ['useProgram', 'bindFramebuffer', 'viewport', 'scissor', 'enable', 'disable', 'activeTexture', 'bindTexture',
+    'uniformMatrix4fv', 'uniform1i', 'uniform1iv', 'drawBuffers', 'framebufferTexture2D', 'framebufferRenderbuffer', 'texImage2D',
+    'generateMipmap', 'clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer',
+    'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+  function hook(st) {
+    const g = st.g, rec = st.rec;
+    for (const name of HOOKS) {
+      const o = rec.base[name], h = HANDLERS[name];
+      if (typeof o !== 'function' || !h) continue;
+      rec.slot[name] = (self, args) => {
+        if (g.internal > 0 || st.dead) return apply(o, self, args);
+        if (DEV) g.calls[name] = (g.calls[name] || 0) + 1;
+        return h(st, o, self, args);
+      };
+    }
+  }
+  function unhook(st) {
+    unvirtualizeBuffer(st);
+    for (const name of HOOKS) delete st.rec.slot[name];
+  }
+  const live = (st) => st.active && !st.releasing;
+
+  const HANDLERS = {
+    useProgram(st, o, gl, a) { st.g.prog = a[0]; return apply(o, gl, a); },
+    bindFramebuffer(st, o, gl, a) {
+      const g = st.g;
+      if (a[0] === FRAMEBUFFER || a[0] === DRAW_FB) g.dfb = a[1];
+      if (a[0] === FRAMEBUFFER || a[0] === READ_FB) g.rfb = a[1];
+      return apply(o, gl, a);
+    },
+    viewport(st, o, gl, a) { const v = st.g.vp; v[0] = a[0]; v[1] = a[1]; v[2] = a[2]; v[3] = a[3]; return apply(o, gl, a); },
+    scissor(st, o, gl, a) { const v = st.g.sc; v[0] = a[0]; v[1] = a[1]; v[2] = a[2]; v[3] = a[3]; return apply(o, gl, a); },
+    enable(st, o, gl, a) { if (a[0] === SCISSOR_TEST) st.g.scOn = true; return apply(o, gl, a); },
+    disable(st, o, gl, a) { if (a[0] === SCISSOR_TEST) st.g.scOn = false; return apply(o, gl, a); },
+    activeTexture(st, o, gl, a) { st.g.unit = a[0] - TEXTURE0; return apply(o, gl, a); },
+    bindTexture(st, o, gl, a) { if (a[0] === TEXTURE_2D) st.g.units[st.g.unit] = a[1]; return apply(o, gl, a); },
+    uniformMatrix4fv(st, o, gl, a) {
+      const g = st.g, loc = a[0], d = a[2];
+      if (g.prog && loc && d && typeof d.length === 'number') {
+        const off = a[3] | 0, len = a[4] ? a[4] : d.length - off;
+        const pi = progInfo(st, g.prog);
+        if (len === 16) {
+          const key = uniKey(st, loc);
+          let e = pi.clip.get(key) || pi.aff.get(key);
+          const m = e ? e.m : new Float32Array(16);
+          for (let i = 0; i < 16; i++) m[i] = d[off + i];
+          if (a[1]) { for (let r = 0; r < 4; r++) for (let c = r + 1; c < 4; c++) { const x = m[c * 4 + r]; m[c * 4 + r] = m[r * 4 + c]; m[r * 4 + c] = x; } }
+          const kind = classify(m);
+          if (kind === 'P' || kind === 'clip') { pi.aff.delete(key); if (!e || e.kind !== kind || !pi.clip.has(key)) pi.clip.set(key, e = { m, kind, vs: inVS(st, pi, loc) }); e.loc = loc; }
+          else { pi.clip.delete(key); if (kind === 'rigid' && inVS(st, pi, loc)) { pi.aff.set(key, e = { m, kind }); e.loc = loc; } else pi.aff.delete(key); }
+        } else { const key = uniKey(st, loc); pi.clip.delete(key); pi.aff.delete(key); }
+      }
+      return apply(o, gl, a);
+    },
+    uniform1i(st, o, gl, a) {
+      const g = st.g;
+      if (g.prog && a[0]) { const pi = progInfo(st, g.prog), name = st.rec.loc.get(a[0]); if (name !== undefined && pi.samplers.has(name)) pi.units.set(name, a[1] | 0); }
+      return apply(o, gl, a);
+    },
+    uniform1iv(st, o, gl, a) {
+      const g = st.g;
+      if (g.prog && a[0] && a[1]) {
+        const pi = progInfo(st, g.prog), name = st.rec.loc.get(a[0]);
+        if (name !== undefined) { const base = name.replace(/\[0\]$/, ''); for (let i = 0; i < a[1].length; i++) { const n = i === 0 && pi.samplers.has(name) ? name : `${base}[${i}]`; if (pi.samplers.has(n)) pi.units.set(n, a[1][i] | 0); } }
+      }
+      return apply(o, gl, a);
+    },
+    drawBuffers(st, o, gl, a) {
+      const g = st.g;
+      if (g.dfb) { g.drawBufs.set(g.dfb, Array.from(a[0])); const t = g.twinFbos.get(g.dfb); if (t) { g.internal++; try { GL2.bindFramebuffer.call(gl, DRAW_FB, t); GL2.drawBuffers.call(gl, a[0]); GL2.bindFramebuffer.call(gl, DRAW_FB, g.dfb); } finally { g.internal--; } } }
+      return apply(o, gl, a);
+    },
+    framebufferTexture2D(st, o, gl, a) { return refb(st, o, gl, a); },
+    framebufferRenderbuffer(st, o, gl, a) { return refb(st, o, gl, a); },
+    texImage2D(st, o, gl, a) {
+      const r = apply(o, gl, a);
+      const g = st.g, tex = g.units[g.unit];
+      const tw = tex && g.twins.get(tex);
+      if (tw && a[0] === TEXTURE_2D && a.length >= 8 && typeof a[3] === 'number') {
+        g.internal++;
+        try { GL2.bindTexture.call(gl, TEXTURE_2D, tw); GL2.texImage2D.call(gl, TEXTURE_2D, a[1], a[2], a[3], a[4], 0, a[6], a[7], null); GL2.bindTexture.call(gl, TEXTURE_2D, tex); } finally { g.internal--; }
+        g.fbos = new WeakMap(); // sizes changed: re-read every framebuffer
+      }
+      return r;
+    },
+    generateMipmap(st, o, gl, a) {
+      const r = apply(o, gl, a);
+      const g = st.g, tex = g.units[g.unit], tw = tex && a[0] === TEXTURE_2D && g.twins.get(tex);
+      if (tw && live(st)) { g.internal++; try { GL2.bindTexture.call(gl, TEXTURE_2D, tw); GL2.generateMipmap.call(gl, TEXTURE_2D); GL2.bindTexture.call(gl, TEXTURE_2D, tex); } finally { g.internal--; } }
+      return r;
+    },
+    clear(st, o, gl, a) { return onClear(st, o, gl, a); },
+    clearBufferfv(st, o, gl, a) { return onClear(st, o, gl, a); },
+    clearBufferiv(st, o, gl, a) { return onClear(st, o, gl, a); },
+    clearBufferuiv(st, o, gl, a) { return onClear(st, o, gl, a); },
+    clearBufferfi(st, o, gl, a) { return onClear(st, o, gl, a); },
+    blitFramebuffer(st, o, gl, a) { return onBlit(st, o, gl, a); },
+    drawArrays(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'A'); return r; },
+    drawElements(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'E'); return r; },
+    drawArraysInstanced(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'I'); return r; },
+    drawElementsInstanced(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'I'); return r; },
+    drawRangeElements(st, o, gl, a) { const r = onDraw(st, o, gl, a); if (st.g.sdraw) surfAfter(st, gl, a, 'R'); return r; },
+  };
+  function refb(st, o, gl, a) {
+    const r = apply(o, gl, a);
+    const g = st.g, fb = a[0] === READ_FB ? g.rfb : g.dfb;
+    if (g.trace) g.trace.push({ attach: `${fb ? idOf(fb) : '-'} ${a[1].toString(16)} <- ${a[3] ? idOf(a[3]) : 'null'}` });
+    if (fb) {
+      g.fbos.delete(fb);
+      const t = g.twinFbos.get(fb);
+      if (t) { g.twinFbos.delete(fb); g.internal++; try { gl.deleteFramebuffer(t); } finally { g.internal--; } }
+      if (g.chain.has(fb)) { g.chain.delete(fb); markChainLater(st, fb); }
+    }
+    return r;
+  }
+  function markChainLater(st, fb) { (st.rechain || (st.rechain = new Set())).add(fb); }
+
+  function noteScreen(st) {
+    const g = st.g;
+    if (g.replaying) return; // a replay ends where replayFrame says, synchronously
+    g.pres = true;
+    if (!g.queued) { g.queued = true; queueMicrotask(() => { g.queued = false; frameEnd(st); }); }
+  }
+  function frameEnd(st) {
+    const g = st.g;
+    if (!g.pres || st.dead) return;
+    g.pres = false;
+    const f = g.frame;
+    g.frames++;
+    recFrame(st, f);
+    if (f.cam > 0) { g.camFrames++; g.lastCamFrame = g.frames; }
+    g.lastViewports = f.vps.size;
+    st.lastFrame = f;
+    g.frame = newFrame();
+    if (g.trace) { st.lastTrace = g.trace; g.trace = null; }
+    if (g.traceNext) { g.traceNext = false; g.trace = []; }
+    orbitTick(st);
+    surfFrame(st);
+    if (st.sf) st.sf.waitPage = surfWants(st); // the object test waits on the read (the rig flat until it decides): a larger budget
+    if (!st.active) {
+      g.drawnKey = null;
+      if (!st.pending && !st.armed) st.L = { w: realW(st.canvas), h: realH(st.canvas), pr: 1 };
+      core.considerActivation(st);
+      if (st.pending || st.armed || g.mono) copyBuffer(st, 'mono');
+      if (st.armed) core.flip(st);
+      return;
+    }
+    if (st.releasing) return;
+    if (g.scrDirty) { g.scrDirty = false; composeScreens(st); }
+    copyBuffer(st, 'copy');
+    g.drewSince = true;
+    if (f.cam > 0 && f.doubled > 0) g.drawnKey = eyeKey(st);
+    if (f.cam > 0 && f.doubled > 0) {
+      if (st.haveViews) st.stats.stereo++;
+      else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
+    }
+    core.drew(st);
+    if (st.outCoverDue) { g.internal++; st.depth++; try { core.takeOutCover(st); } finally { st.depth--; g.internal--; } }
+  }
+
+  function onDraw(st, o, gl, a) {
+    const g = st.g, f = g.frame;
+    f.draws++;
+    g.sdraw = null;
+    const tgt = g.dfb, prog = g.prog;
+    if (!prog) return apply(o, gl, a);
+    const pi = progInfo(st, prog);
+    let chain = false, fi = null;
+    if (tgt) {
+      chain = g.chain.has(tgt);
+      if (!chain) {
+        fi = fboInfo(st, tgt);
+        const aspect = fi.w > 0 ? fi.w / fi.h : 1;
+        const cam = pi.clip.size ? GLX.cameraOf(st, pi, aspect) : st.camBuf;
+        if ((cam.length && GLX.isSeedTarget(st, fi)) || samplesChain(st, pi) || (st.rechain && st.rechain.has(tgt))) { markChain(st, tgt); chain = true; if (st.rechain) st.rechain.delete(tgt); }
+      }
+    } else noteScreen(st);
+    if (chain) { const i3 = fi || (fi = fboInfo(st, tgt)); for (const e of i3.atts) if (e.kind === 'tex' && !g.chainTex.has(e.obj)) { g.chainTex.add(e.obj); g.texFbo.set(e.obj, tgt); } }
+    if (!f.hist && pi.units.size) for (const u of pi.units.values()) { const tx = g.units[u]; if (tx && g.chainTex.has(tx)) { const fb = g.texFbo.get(tx); if (fb && fb !== tgt && !f.drawn.has(fb)) { f.hist = true; break; } } }
+    if (tgt) { f.drawn.add(tgt); f.at.set(tgt, f.draws); }
+    let aspect = st.L.w / (st.L.h || 1);
+    if (tgt) { const i2 = fi || fboInfo(st, tgt); if (i2.w > 0 && i2.h > 0) aspect = i2.w / i2.h; } else if (g.vp[2] > 0 && g.vp[3] > 0) aspect = g.vp[2] / g.vp[3];
+    const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect) : (st.camBuf.length = 0, st.camBuf);
+    if (cam.length && st.sf && st.sf.on) g.sdraw = pi; // a camera draw: its vertices may be read back once (surfAfter)
+    if (DEV && pi.clip.size && f.draws < 4000) { // diagnostics (dev builds only) (state().renderers[].gl.last.clip): what projecting matrices the draws carry, per target size
+      const key = (tgt ? `${(fi || fboInfo(st, tgt)).w}x${(fi || fboInfo(st, tgt)).h}` : 'screen') + (chain ? '*' : '');
+      for (const e of pi.clip.values()) { const k = `${key} ${e.kind}${e.vs ? '' : '(fs)'} ${(e.kind === 'P' ? Math.abs(e.m[5] / (e.m[0] || 1)) : Math.hypot(e.m[1], e.m[5], e.m[9]) / (Math.hypot(e.m[0], e.m[4], e.m[8]) || 1)).toFixed(3)}`; f.clip[k] = (f.clip[k] || 0) + 1; }
+    }
+    if (cam.length) {
+      f.cam++;
+      f.vps.add((tgt ? 'fb:' : 'screen:') + g.vp.join(','));
+      if (tgt) f.camChain++; else f.camScreen++;
+      if (!g.replaying) noteAff(st, pi);
+      for (let i = 1; i < cam.length; i += 2) if (cam[i].kind === 'P') { const m = cam[i].m; if (!g.P || !arrEq(g.P, m)) { g.P = Float32Array.from(m); g.Pinv = null; } g.Pframe = g.frames; break; }
+      noteOrigin(st, pi, cam);
+    }
+    if (g.trace) g.trace.push({ p: pi.id, t: tgt ? idOf(tgt) : 'screen', sz: tgt ? `${(fi || fboInfo(st, tgt)).w}x${(fi || fboInfo(st, tgt)).h}` : '', chain, cam: cam.length / 2, tw: tgt ? !!g.twinFbos.get(tgt) : null, nt: tgt ? g.noTwin.has(tgt) : null, att: tgt ? (fi || fboInfo(st, tgt)).atts.map((e) => `${e.a.toString(16)}:${idOf(e.obj)}`).join(' ') : '',
+      s: [...pi.units.entries()].map(([n, u]) => { const tx = g.units[u]; return `${n}@${u}:${tx ? idOf(tx) : '-'}${tx && g.chainTex.has(tx) ? (g.twins.get(tx) ? '*T' : '*') : ''}${tx && !g.chainTex.has(tx) ? '[' + Object.prototype.toString.call(tx) + ' fb=' + (g.texFbo.get(tx) ? idOf(g.texFbo.get(tx)) : '-') + ']' : ''}`; }).join(' '), at3: tgt ? (fi || fboInfo(st, tgt)).atts.map((e) => `${e.kind}:${idOf(e.obj)}:${g.chainTex.has(e.obj)}`).join(' ') : '' });
+    if (!live(st) || (tgt && !chain) || GLX.single(st, pi, tgt)) { f.single++; return apply(o, gl, a); }
+    f.doubled++; if (!tgt) f.screen++;
+    const twin = tgt ? twinFbo(st, tgt) : null;
+    if (tgt && !twin) { f.single++; return apply(o, gl, a); }
+    const scr = tgt ? null : eyeScreens(st);
+    if (!tgt && !scr) { f.single++; return apply(o, gl, a); }
+    const hsub = g.replaying && f.hist && core.T.glReplayHistory !== false ? historySub(st, pi, tgt, f) : null;
+    const swaps = chainUnits(st, pi);
+    g.internal++;
+    let res;
+    try {
+      for (let i = 0; i < 2; i++) {
+        for (let j = 0; j < cam.length; j += 2) GL2.uniformMatrix4fv.call(gl, cam[j], false, eyeMatrix(st, i, cam[j + 1], pi));
+        if (!tgt) GL2.bindFramebuffer.call(gl, DRAW_FB, scr[i].fb);
+        if (i === 1) {
+          if (tgt) GL2.bindFramebuffer.call(gl, DRAW_FB, twin);
+          for (const u of swaps) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.twins.get(g.units[u]) || g.units[u]); }
+          if (swaps.length) GL2.activeTexture.call(gl, TEXTURE0 + g.unit);
+        }
+        res = apply(o, gl, a);
+      }
+    } finally {
+      for (let j = 0; j < cam.length; j += 2) GL2.uniformMatrix4fv.call(gl, cam[j], false, cam[j + 1].m);
+      GL2.bindFramebuffer.call(gl, DRAW_FB, tgt);
+      if (hsub) for (const [u, tx] of hsub) g.units[u] = tx; // the page's history binding back
+      if (swaps.length || hsub) { for (const u of swaps) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.units[u]); } if (hsub) for (const [u] of hsub) { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, g.units[u]); } GL2.activeTexture.call(gl, TEXTURE0 + g.unit); }
+      g.internal--;
+    }
+    if (!tgt) g.scrDirty = true;
+    return res;
+  }
+  function texFormat(st, t) {
+    const sp = st.rec.tex.get(t);
+    if (!sp) return null;
+    return sp.k === 'sto' ? sp.ifmt : sp.l && sp.l[0] ? sp.l[0][0] : null;
+  }
+  function historySub(st, pi, tgt, f) {
+    const g = st.g, gl = st.gl;
+    let out = null;
+    for (const u of pi.units.values()) {
+      const tx = g.units[u];
+      if (!tx || !g.chainTex.has(tx)) continue;
+      const fb = g.texFbo.get(tx);
+      if (!fb || fb === tgt || f.drawn.has(fb)) continue; // not a history
+      const fi = fboInfo(st, fb), fmt = texFormat(st, tx);
+      let inp = null, best = -1;
+      for (const v of pi.units.values()) {
+        const tv = g.units[v];
+        if (v === u || !tv || !g.chainTex.has(tv)) continue;
+        const fv = g.texFbo.get(tv);
+        if (!fv || fv === tgt || !f.drawn.has(fv)) continue;
+        const iv = fboInfo(st, fv);
+        if (iv.w !== fi.w || iv.h !== fi.h) continue;
+        const fv2 = texFormat(st, tv);
+        if (fmt && fv2 && fmt !== fv2) continue;
+        const at = f.at.get(fv) || 0;
+        if (at > best) { best = at; inp = tv; }
+      }
+      if (!inp) continue;
+      (out || (out = [])).push([u, tx]);
+      g.units[u] = inp;
+      g.internal++;
+      try { GL2.activeTexture.call(gl, TEXTURE0 + u); GL2.bindTexture.call(gl, TEXTURE_2D, inp); GL2.activeTexture.call(gl, TEXTURE0 + g.unit); } finally { g.internal--; }
+    }
+    if (out) st.r.hsubs = (st.r.hsubs || 0) + 1;
+    return out;
+  }
+  const ids = new WeakMap(); let nid = 0;
+  const idOf = (o) => { let i = ids.get(o); if (!i) ids.set(o, (i = ++nid)); return i; };
+  const arrEq = (a, b) => { for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false; return true; };
+  function chainUnits(st, pi) {
+    const g = st.g, out = [];
+    for (const u of pi.units.values()) { const t = g.units[u]; if (t && g.chainTex.has(t) && g.twins.get(t) && !out.includes(u)) out.push(u); }
+    for (const u of pi.units.values()) { const t = g.units[u]; if (t && g.chainTex.has(t) && !g.twins.get(t)) { const fb = g.texFbo.get(t); if (fb && twinFbo(st, fb) && !out.includes(u)) out.push(u); } }
+    return out;
+  }
+  function onClear(st, o, gl, a) {
+    const g = st.g, tgt = g.dfb;
+    if (!live(st)) return apply(o, gl, a);
+    if (tgt) {
+      const r = apply(o, gl, a);
+      if (g.chain.has(tgt)) {
+        const t = twinFbo(st, tgt);
+        if (t) { g.internal++; try { GL2.bindFramebuffer.call(gl, DRAW_FB, t); apply(o, gl, a); GL2.bindFramebuffer.call(gl, DRAW_FB, tgt); } finally { g.internal--; } }
+      }
+      return r;
+    }
+    const scr = eyeScreens(st);
+    if (!scr) return apply(o, gl, a);
+    g.internal++;
+    try { for (let i = 0; i < 2; i++) { GL2.bindFramebuffer.call(gl, DRAW_FB, scr[i].fb); apply(o, gl, a); } } finally { GL2.bindFramebuffer.call(gl, DRAW_FB, null); g.internal--; }
+    g.scrDirty = true;
+  }
+  function onBlit(st, o, gl, a) {
+    const g = st.g, src = g.rfb, dst = g.dfb;
+    if (g.trace) g.trace.push({ blit: `${src ? idOf(src) : 'screen'}->${dst ? idOf(dst) : 'screen'}`, mask: a[8], src: [a[0], a[1], a[2], a[3]], dst: [a[4], a[5], a[6], a[7]] });
+    if (!dst) noteScreen(st);
+    const srcChain = src && g.chain.has(src);
+    if (srcChain && dst && !g.chain.has(dst)) { fboInfo(st, dst); markChain(st, dst); }
+    if (!live(st)) return apply(o, gl, a);
+    if (dst && !srcChain) return apply(o, gl, a);
+    if (!dst && !src) return apply(o, gl, a); // the screen onto itself
+    const tsrc = srcChain ? twinFbo(st, src) : src, tdst = dst ? twinFbo(st, dst) : null;
+    if (dst && (!tsrc || !tdst)) return apply(o, gl, a);
+    g.internal++;
+    try {
+      if (dst) {
+        apply(o, gl, a);
+        GL2.bindFramebuffer.call(gl, READ_FB, tsrc); GL2.bindFramebuffer.call(gl, DRAW_FB, tdst);
+        apply(o, gl, a);
+      } else {
+        const scr = eyeScreens(st);
+        if (!scr) return apply(o, gl, a);
+        for (let i = 0; i < 2; i++) {
+          if (i === 1 && tsrc) GL2.bindFramebuffer.call(gl, READ_FB, tsrc);
+          GL2.bindFramebuffer.call(gl, DRAW_FB, scr[i].fb);
+          apply(o, gl, a);
+        }
+        g.scrDirty = true;
+      }
+    } finally { GL2.bindFramebuffer.call(gl, READ_FB, src); GL2.bindFramebuffer.call(gl, DRAW_FB, dst); g.internal--; }
+  }
+
+  function eyeScreens(st) {
+    const g = st.g, gl = st.gl;
+    const w = Math.max(1, Math.floor(st.L.w)), h = Math.max(1, Math.floor(st.L.h));
+    if (g.scr && g.scr[0].w === w && g.scr[0].h === h) return g.scr;
+    g.internal++;
+    try {
+      freeScreens(st);
+      const at = gl.getContextAttributes ? gl.getContextAttributes() || {} : {};
+      const ds = at.stencil ? 0x88F0 /* DEPTH24_STENCIL8 */ : at.depth !== false ? 0x81A6 /* DEPTH_COMPONENT24 */ : 0;
+      const prevT = g.units[g.unit] || null, prevR = gl.getParameter(RB_BINDING);
+      g.scr = [0, 1].map(() => {
+        const e = { w, h, ok: true, tex: gl.createTexture(), fb: gl.createFramebuffer(), rb: ds ? gl.createRenderbuffer() : null };
+        GL2.bindTexture.call(gl, TEXTURE_2D, e.tex);
+        GL2.texStorage2D.call(gl, TEXTURE_2D, 1, at.alpha === false ? 0x8051 /* RGB8 */ : 0x8058 /* RGBA8 */, w, h);
+        GL2.texParameteri.call(gl, TEXTURE_2D, MIN_FILTER, LINEAR); GL2.texParameteri.call(gl, TEXTURE_2D, MAG_FILTER, LINEAR);
+        GL2.bindFramebuffer.call(gl, DRAW_FB, e.fb);
+        GL2.framebufferTexture2D.call(gl, DRAW_FB, COLOR_ATT0, TEXTURE_2D, e.tex, 0);
+        if (e.rb) {
+          GL2.bindRenderbuffer.call(gl, RENDERBUFFER, e.rb);
+          GL2.renderbufferStorage.call(gl, RENDERBUFFER, ds, w, h);
+          GL2.framebufferRenderbuffer.call(gl, DRAW_FB, ds === 0x88F0 ? DEPTH_STENCIL_ATT : DEPTH_ATT, RENDERBUFFER, e.rb);
+        }
+        return e;
+      });
+      GL2.bindTexture.call(gl, TEXTURE_2D, prevT); GL2.bindRenderbuffer.call(gl, RENDERBUFFER, prevR);
+      GL2.bindFramebuffer.call(gl, DRAW_FB, g.dfb);
+      return g.scr;
+    } catch (e) { warnOnce('gl-scr', 'GL-level: could not make the eyes\' screens', e); g.scr = null; return null; } finally { g.internal--; }
+  }
+  function freeScreens(st) {
+    const g = st.g, gl = st.gl;
+    if (!g.scr) return;
+    for (const e of g.scr) { try { gl.deleteTexture(e.tex); gl.deleteFramebuffer(e.fb); if (e.rb) gl.deleteRenderbuffer(e.rb); } catch (x) { /* ignore */ } }
+    g.scr = null;
+  }
+  function composeScreens(st) {
+    const scr = st.g.scr, R = st.R;
+    if (!scr || !R) return;
+    paint(st, scr[0], 0, 0, scr[0].w, scr[0].h, 0, 0, R.eyeW, R.eyeH);
+    paint(st, scr[1], 0, 0, scr[1].w, scr[1].h, R.eyeW, 0, 2 * R.eyeW, R.eyeH);
+  }
+
+  function copyBuffer(st, which) {
+    const g = st.g, gl = st.gl;
+    const w = GL2_DBW(gl), h = GL2_DBH(gl);
+    if (!(w > 0 && h > 0)) return;
+    let c = g[which];
+    g.internal++;
+    try {
+      if (!c || c.w !== w || c.h !== h) {
+        if (c) { gl.deleteTexture(c.tex); gl.deleteFramebuffer(c.fb); }
+        c = g[which] = { w, h, tex: gl.createTexture(), fb: gl.createFramebuffer(), ok: false };
+        const prevT = g.units[g.unit] || null;
+        GL2.bindTexture.call(gl, TEXTURE_2D, c.tex);
+        GL2.texStorage2D.call(gl, TEXTURE_2D, 1, 0x8058 /* RGBA8 */, w, h);
+        GL2.bindTexture.call(gl, TEXTURE_2D, prevT);
+        GL2.bindFramebuffer.call(gl, DRAW_FB, c.fb);
+        GL2.framebufferTexture2D.call(gl, DRAW_FB, COLOR_ATT0, TEXTURE_2D, c.tex, 0);
+      }
+      GL2.bindFramebuffer.call(gl, READ_FB, null); GL2.bindFramebuffer.call(gl, DRAW_FB, c.fb);
+      const sc = g.scOn; if (sc) GL2.disable.call(gl, SCISSOR_TEST);
+      GL2.blitFramebuffer.call(gl, 0, 0, w, h, 0, 0, w, h, COLOR_BIT, NEAREST);
+      if (sc) GL2.enable.call(gl, SCISSOR_TEST);
+      c.ok = true;
+    } catch (e) { warnOnce('gl-copy', 'GL-level: could not copy the screen', e); } finally {
+      GL2.bindFramebuffer.call(gl, READ_FB, g.rfb); GL2.bindFramebuffer.call(gl, DRAW_FB, g.dfb); g.internal--;
+    }
+  }
+  function paint(st, c, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1) {
+    const g = st.g, gl = st.gl;
+    if (!c || !c.ok) return false;
+    g.internal++;
+    try {
+      if (!msaa(st)) {
+        GL2.bindFramebuffer.call(gl, READ_FB, c.fb); GL2.bindFramebuffer.call(gl, DRAW_FB, null);
+        const sc = g.scOn; if (sc) GL2.disable.call(gl, SCISSOR_TEST);
+        GL2.blitFramebuffer.call(gl, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, COLOR_BIT, (sx1 - sx0 === dx1 - dx0 && sy1 - sy0 === dy1 - dy0) ? NEAREST : LINEAR);
+        if (sc) GL2.enable.call(gl, SCISSOR_TEST);
+        GL2.bindFramebuffer.call(gl, READ_FB, g.rfb); GL2.bindFramebuffer.call(gl, DRAW_FB, g.dfb);
+      } else quad(st, c, sx0 / c.w, sy0 / c.h, sx1 / c.w, sy1 / c.h, dx0, dy0, dx1, dy1);
+      return true;
+    } catch (e) { warnOnce('gl-paint', 'GL-level: could not repaint the screen', e); return false; } finally { g.internal--; }
+  }
+  const msaa = (st) => { if (st.msaa === undefined) { const at = st.gl.getContextAttributes && st.gl.getContextAttributes(); st.msaa = !!(at && at.antialias); } return st.msaa; };
+  function quad(st, c, u0, v0, u1, v1, dx0, dy0, dx1, dy1) {
+    const gl = st.gl;
+    if (!st.qp) {
+      const vs = '#version 300 es\nuniform vec4 r;out vec2 uv;void main(){vec2 p=vec2(float(gl_VertexID&1),float(gl_VertexID>>1))*2.0;uv=mix(r.xy,r.zw,p);gl_Position=vec4(p*2.0-1.0,0.0,1.0);}';
+      const fs = '#version 300 es\nprecision mediump float;uniform sampler2D t;in vec2 uv;out vec4 o;void main(){o=texture(t,uv);}';
+      const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+      const p = gl.createProgram(); gl.attachShader(p, mk(VERTEX_SHADER, vs)); gl.attachShader(p, mk(0x8B30, fs)); gl.linkProgram(p);
+      st.qp = { p, r: GL2.getUniformLocation.call(gl, p, 'r'), t: GL2.getUniformLocation.call(gl, p, 't'), vao: gl.createVertexArray() };
+    }
+    const q = st.qp;
+    const caps = [0x0BE2 /* BLEND */, 0x0B71 /* DEPTH_TEST */, 0x0B90 /* STENCIL_TEST */, 0x0B44 /* CULL_FACE */, SCISSOR_TEST, 0x8C89 /* RASTERIZER_DISCARD */];
+    const was = caps.map((k) => gl.isEnabled(k));
+    const vao = gl.getParameter(0x85B5 /* VERTEX_ARRAY_BINDING */), prog = gl.getParameter(CURRENT_PROGRAM), at = gl.getParameter(ACTIVE_TEXTURE);
+    const cm = gl.getParameter(0x0C23 /* COLOR_WRITEMASK */), vp = gl.getParameter(VIEWPORT), dfb = gl.getParameter(FB_BINDING);
+    GL2.activeTexture.call(gl, TEXTURE0); const t0 = gl.getParameter(TEX_BINDING_2D), s0 = gl.getParameter(0x8919 /* SAMPLER_BINDING */);
+    try {
+      for (const k of caps) gl.disable(k);
+      gl.colorMask(true, true, true, true);
+      GL2.bindFramebuffer.call(gl, DRAW_FB, null);
+      gl.bindVertexArray(q.vao); GL2.useProgram.call(gl, q.p);
+      GL2.bindTexture.call(gl, TEXTURE_2D, c.tex); gl.bindSampler(0, null);
+      gl.uniform4f(q.r, u0, v0, u1, v1); GL2.uniform1i.call(gl, q.t, 0);
+      GL2.viewport.call(gl, dx0, dy0, dx1 - dx0, dy1 - dy0);
+      GL2.drawArrays.call(gl, 0x0005 /* TRIANGLE_STRIP */, 0, 4);
+    } finally {
+      caps.forEach((k, i) => (was[i] ? gl.enable(k) : gl.disable(k)));
+      gl.colorMask(cm[0], cm[1], cm[2], cm[3]);
+      GL2.bindTexture.call(gl, TEXTURE_2D, t0); gl.bindSampler(0, s0); GL2.activeTexture.call(gl, at);
+      gl.bindVertexArray(vao); GL2.useProgram.call(gl, prog);
+      GL2.viewport.call(gl, vp[0], vp[1], vp[2], vp[3]); GL2.bindFramebuffer.call(gl, DRAW_FB, dfb);
+    }
+  }
+  const DBW = GL2 && Object.getOwnPropertyDescriptor(GL2, 'drawingBufferWidth');
+  const DBH = GL2 && Object.getOwnPropertyDescriptor(GL2, 'drawingBufferHeight');
+  const GL2_DBW = (gl) => (DBW ? DBW.get.call(gl) : gl.drawingBufferWidth);
+  const GL2_DBH = (gl) => (DBH ? DBH.get.call(gl) : gl.drawingBufferHeight);
+  function virtualizeBuffer(st) {
+    const gl = st.gl, g = st.g;
+    const def = (k, D) => { try { Object.defineProperty(gl, k, { configurable: true, enumerable: false, get() { return g.internal > 0 || st.depth > 0 || !st.active ? D.get.call(this) : Math.floor(k === 'drawingBufferWidth' ? st.L.w : st.L.h); } }); } catch (e) { /* ignore */ } };
+    if (DBW) def('drawingBufferWidth', DBW);
+    if (DBH) def('drawingBufferHeight', DBH);
+  }
+  function unvirtualizeBuffer(st) { try { delete st.gl.drawingBufferWidth; delete st.gl.drawingBufferHeight; } catch (e) { /* ignore */ } }
+
+  const REC = { MAX_CALLS: 150000, MAX_UPLOAD: 512 * 1024, EYE_EPS: 2e-4 };
+  const isView = (a) => !!a && typeof a === 'object' && ArrayBuffer.isView(a) && !(a instanceof DataView);
+  function srcSpan(name) {
+    if (name === 'bufferData') return [1, 3];
+    if (name === 'bufferSubData' || name.startsWith('uniformMatrix')) return [2, 3];
+    if (/^uniform[1-4](f|i|ui)v$/.test(name)) return [1, 2];
+    return null;
+  }
+  function recTap(st) {
+    const R = st.r, g = st.g;
+    return (self, name, args) => {
+      if (self !== st.gl || g.internal > 0 || st.dead) return;
+      if (g.replaying) {
+        if (name.charCodeAt(0) === 117 && name.startsWith('uniform') && name !== 'uniformBlockBinding' && g.prog) {
+          const nm = st.rec.loc.get(args[0]);
+          if (nm !== undefined) { let m = g.uv.get(g.prog); if (!m) g.uv.set(g.prog, (m = new Map())); m.set(nm, [name, Array.from(args)]); }
+        }
+        return;
+      }
+      const n = args.length;
+      let a = null;
+      const sp = srcSpan(name);
+      if (sp) {
+        const d = args[sp[0]];
+        if (name === 'bufferData' && !isView(d) && !(d instanceof ArrayBuffer)) return; // an allocation: the store persists
+        if (isView(d) && ((args[sp[1]] | 0) > 0 || (args[sp[1] + 1] | 0) > 0)) {
+          const off = args[sp[1]] | 0, len = (args[sp[1] + 1] | 0) > 0 ? args[sp[1] + 1] | 0 : d.length - off;
+          if (len * d.BYTES_PER_ELEMENT > REC.MAX_UPLOAD) { R.lossy++; return; }
+          a = new Array(n);
+          for (let i = 0; i < n; i++) a[i] = args[i];
+          a[sp[0]] = d.slice(off, off + len); a[sp[1]] = 0; if (n > sp[1] + 1) a[sp[1] + 1] = 0;
+        } else if (((d && d.byteLength) || 0) > REC.MAX_UPLOAD) { R.lossy++; return; }
+      }
+      if (!a) {
+        a = new Array(n);
+        for (let i = 0; i < n; i++) {
+          const x = args[i];
+          a[i] = isView(x) ? x.slice() : x instanceof ArrayBuffer ? x.slice(0) : Array.isArray(x) ? x.slice() : x;
+        }
+      }
+      if (name.charCodeAt(0) === 117 /* u */ && name.startsWith('uniform') && name !== 'uniformBlockBinding' && g.prog) {
+        const nm = st.rec.loc.get(args[0]);
+        if (nm !== undefined) { let m = g.uv.get(g.prog); if (!m) g.uv.set(g.prog, (m = new Map())); m.set(nm, [name, a]); }
+      }
+      if (R.over) return;
+      if (R.cur.length >= 2 * REC.MAX_CALLS) { R.over = true; return; }
+      R.cur.push(name, a); R.calls++;
+    };
+  }
+  function recFrame(st, f) {
+    const R = st.r;
+    if (!R) return;
+    let drew = R.over;
+    for (let i = 0; !drew && i < R.cur.length; i += 2) if (R.cur[i].charCodeAt(0) === 100 /* d */ && R.cur[i].startsWith('draw')) drew = true;
+    if (!drew) return;
+    R.lastHist = !!(f && f.hist);
+    R.last = R.over ? null : R.cur;
+    R.why = R.over ? `the page's frame is over ${REC.MAX_CALLS} calls` : null;
+    R.cur = []; R.over = false; R.frames++;
+  }
+  function eyeKey(st) {
+    if (!st.haveViews || !st.V) return null;
+    const d = st.conv && st.conv.d > 0 ? st.conv.d : 1;
+    const out = new Float64Array(32);
+    for (let i = 0; i < 2; i++) {
+      const E = core.eyePose(st, i, null) || IDENT, V = st.V[i].proj, o = i * 16;
+      out[o] = V[0]; out[o + 1] = V[5]; out[o + 2] = V[8]; out[o + 3] = V[9];
+      out[o + 4] = E[0]; out[o + 5] = E[1]; out[o + 6] = E[2]; out[o + 7] = E[4]; out[o + 8] = E[5]; out[o + 9] = E[6]; out[o + 10] = E[8]; out[o + 11] = E[9]; out[o + 12] = E[10];
+      out[o + 13] = E[12] / d; out[o + 14] = E[13] / d; out[o + 15] = E[14] / d;
+    }
+    return out;
+  }
+  function keyMoved(st) {
+    const k = eyeKey(st), o = st.g.drawnKey;
+    if (!k) return false;
+    if (!o) return true;
+    let s = 0;
+    for (let i = 0; i < 32; i++) s += Math.abs(k[i] - o[i]);
+    return s > REC.EYE_EPS;
+  }
+  function surfWants(st) {
+    if (st.verdict && st.verdict.done) return false;
+    return surfPending(st, false);
+  }
+  function surfPending(st, onlyNew) {
+    const S = st.sf;
+    if (!S || !S.on || S.why || S.frozen || !S.lastKeys) return false;
+    for (const k of S.lastKeys) {
+      const p = S.parts.get(k);
+      if (p ? p.st === 'new' || (!onlyNew && p.st === 'capt') : roomFor(S)) return true;
+    }
+    return false;
+  }
+  function roomFor(S) {
+    if (S.parts.size < SURF.MAX_PARTS) return true;
+    for (const k of S.parts.keys()) if (!S.seen.has(k)) return true;
+    return S.camf - S.fullAt < 2 * SURF.KEEP;
+  }
+  function evictParts(st) {
+    const S = st.sf;
+    for (const [k, p] of S.parts) {
+      if (S.seen.has(k) || S.keys.has(k)) continue;
+      dropCapture(st.gl, p); S.parts.delete(k); S.evicted++;
+    }
+    if (S.parts.size < SURF.MAX_PARTS) { S.fullAt = -1; S.ovfFrame = -1e9; }
+  }
+  const NO_REAPPLY = /^(draw|clear|blitFramebuffer|invalidate|generateMipmap|beginTransformFeedback|endTransformFeedback|pauseTransformFeedback|resumeTransformFeedback)/;
+  function replay(st) {
+    const R = st.r, g = st.g, gl = st.gl;
+    if (!R || !R.last || R.over || g.replaying || st.dead) return null;
+    try { if (gl.isContextLost()) return null; } catch (e) { return null; }
+    const t0 = performance.now();
+    const f0 = g.frame;
+    g.frame = newFrame();
+    g.replaying = true;
+    const C = R.cur, L = R.last;
+    try {
+      for (let i = 0; i < L.length; i += 2) { const fn = gl[L[i]]; try { apply(fn, gl, L[i + 1]); } catch (e) { /* a deleted object: GL drops the call */ } }
+      for (let i = 0; i < C.length; i += 2) { if (NO_REAPPLY.test(C[i])) continue; const fn = gl[C[i]]; try { apply(fn, gl, C[i + 1]); } catch (e) { /* ignore */ } }
+    } finally {
+      g.replaying = false;
+      g.internal++;
+      try { for (let i = 0; i < 16 && gl.getError() !== 0; i++); } catch (e) { /* lost */ } finally { g.internal--; }
+    }
+    const f = g.frame;
+    g.frame = f0;
+    R.replays++; R.ms += performance.now() - t0;
+    st.lastReplay = f;
+    return f;
+  }
+  function replayFrame(st, forSurf) {
+    const g = st.g;
+    if (st.sf) { st.sf.boost = !!forSurf; st.sf.ms = 0; st.sf.rms = 0; }
+    const f = replay(st);
+    surfFrame(st);
+    if (st.sf) st.sf.boost = false;
+    if (!f) return false;
+    if (!live(st)) return false;
+    if (g.scrDirty) { g.scrDirty = false; composeScreens(st); }
+    if (!(f.screen > 0)) return false; // nothing reached the screen: the caller repaints the copy
+    copyBuffer(st, 'copy');
+    g.drawnKey = f.cam > 0 && f.doubled > 0 ? eyeKey(st) : null;
+    st.stats.replays++;
+    if (f.cam > 0 && f.doubled > 0) { if (st.haveViews) st.stats.stereo++; else st.stats.flat++; }
+    core.drew(st);
+    if (st.outCoverDue) { g.internal++; st.depth++; try { core.takeOutCover(st); } finally { st.depth--; g.internal--; } }
+    return true;
+  }
+
+  function noteOrigin(st, pi, cam) {
+    const o = st.g.origins;
+    if (o.length >= 512) return;
+    for (let j = 1; j < cam.length; j += 2) {
+      const e = cam[j];
+      if (e.kind === 'clip' && e.m[15] > 0) { o.push(0, 0, -e.m[15]); return; }
+      let best = null;
+      for (const a of pi.aff.values()) if (-a.m[14] > 0 && (!best || -a.m[14] > -best[14])) best = a.m;
+      if (best) { o.push(best[12], best[13], best[14]); return; }
+    }
+  }
+  function orbitTick(st) {
+    const g = st.g;
+    const cur = new Map();
+    for (const [k, m] of g.aff) cur.set(k, m);
+    g.aff = new Map();
+    if (!cur.size) { g.ow = 'no rigid matrices'; return; }
+    const prev = g.affPrev;
+    g.affPrev = cur;
+    const D = prev ? motion(cur, prev) : null;
+    if (D) g.camMovedAt = now(); // the camera moved this frame (the object test waits for it to rest: cameraStillMs)
+    if (D && g.tgt) { const p = g.tgt; g.tgt = [D[0] * p[0] + D[4] * p[1] + D[8] * p[2] + D[12], D[1] * p[0] + D[5] * p[1] + D[9] * p[2] + D[13], D[2] * p[0] + D[6] * p[1] + D[10] * p[2] + D[14]]; }
+    if (!g.affRef || g.frames - g.affRefAt > 90) { g.affRef = cur; g.affRefAt = g.frames; return; }
+    const A = motion(cur, g.affRef);
+    if (!A) { g.ow = `no motion (${cur.size} keys)`; return; }
+    const u = [A[8], A[9], A[10] - 1], t = [A[12], A[13], A[14]];
+    const uu = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    if (uu < 1e-4) return; // under ~0.6 degrees since the reference: keep accumulating
+    g.affRef = cur; g.affRefAt = g.frames;
+    const d = (t[0] * u[0] + t[1] * u[1] + t[2] * u[2]) / uu;
+    if (!(d > 0)) { g.ow = `pivot behind (d ${d.toPrecision(3)})`; return; }
+    const res = Math.hypot(t[0] - d * u[0], t[1] - d * u[1], t[2] - d * u[2]);
+    g.ow = `turn: d ${d.toPrecision(4)} res ${(res / (d * Math.sqrt(uu))).toFixed(3)}`;
+    if (res > 0.15 * d * Math.sqrt(uu)) return; // not a turn about a point of the axis (a walk, a pan + turn)
+    g.tgt = g.tgt && Math.abs(g.tgt[0]) + Math.abs(g.tgt[1]) < 0.05 * d ? [0, 0, g.tgt[2] + 0.5 * (-d - g.tgt[2])] : [0, 0, -d];
+    g.tgtAt = now();
+  }
+  function motion(cur, prev) {
+    const deltas = [];
+    for (const [k, m] of cur) {
+      const p = prev.get(k);
+      if (!p) continue;
+      deltas.push(mul4(m, invAffine(p), new Float32Array(16)));
+      if (deltas.length >= 12) break;
+    }
+    const moving = deltas.filter((D) => Math.abs(D[12]) + Math.abs(D[13]) + Math.abs(D[14]) + Math.abs(D[8]) + Math.abs(D[9]) + Math.abs(D[10] - 1) > 1e-6);
+    if (!moving.length) return null;
+    let D = moving[0], votes = -1;
+    for (const a of moving) {
+      let v = 0;
+      for (const b of moving) { let d = 0; for (let i = 0; i < 16; i++) d += Math.abs(a[i] - b[i]); if (d < 1e-3 * (1 + Math.abs(a[14]))) v++; }
+      if (v > votes) { votes = v; D = a; }
+    }
+    return D;
+  }
+  function invAffine(m) {
+    const s2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] || 1;
+    const o = invRigid(m, new Float32Array(16));
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) o[i * 4 + j] /= s2;
+    o[12] /= s2; o[13] /= s2; o[14] /= s2;
+    return o;
+  }
+  function orbitTarget(st) {
+    const t = st.g.tgt;
+    return t ? { x: t[0], y: t[1], z: t[2], via: 'orbit pivot (the camera\'s own motion)' } : null;
+  }
+  function noteAff(st, pi) {
+    const g = st.g;
+    if (g.aff.size >= 24) return;
+    for (const [key, e] of pi.aff) { const k = pi.id + ':' + (typeof key === 'string' ? key : st.rec.loc.get(key) || '?'); if (!g.aff.has(k)) g.aff.set(k, Float32Array.from(e.m)); }
+  }
+
+  const SURF = { CAP_V: 131072, MAX_IDX: 600000, PART_PTS: 2048, PART_TRIS: 24000, POINTS: 12000, BUDGET_MS: 4, READ_MS: 4, IDLE_MS: 24, WAIT_MS: 12, STALL_MS: 15000, MAX_PARTS: 256, LINKS_PER_FRAME: 2, FLAT_TRIS: 16, APART: 0.02, KEEP: 30 };
+  const TFB = 0x8C8E, TFO = 0x8E22, RAST_DISCARD = 0x8C89, COPY_READ = 0x8F36, ELEMENT = 0x8893, VAO_BINDING = 0x85B5, ELEMENT_BINDING = 0x8895;
+  const TF_BINDING = 0x8E25, TF_ACTIVE = 0x8E24, TFB_BINDING = 0x8C8F, SYNC_STATUS = 0x9114, SIGNALED = 0x9119;
+  function newSurf(gl) {
+    const S = { on: !!(GL2 && GL2.transformFeedbackVaryings && GL2.fenceSync), why: null, copies: new WeakMap(), parts: new Map(), keys: new Set(), lastKeys: null, seen: new Map(), camf: 0, pollFrame: -1, occ: new Map(), capMs: 0, rms: 0, tries: 0, firstAt: -1, readMs: 0, skipBudget: 0,
+      overflow: 0, ovfFrame: -1e9, fullAt: -1, tick: 0, evicted: 0, gets: 0, vlim: new Map(), tf: null, vao: null, par: null, ms: 0, links: 0, set: null, setKey: '', frozen: null, D: new Map(), Dframe: -1, captured: 0, reads: 0 };
+    if (!S.on) S.why = 'this context cannot read its vertices back (no transform feedback)';
+    try { S.par = S.on && GL2.getExtension.call(gl, 'KHR_parallel_shader_compile') ? 0x91B1 /* COMPLETION_STATUS_KHR */ : null; } catch (e) { S.par = null; }
+    return S;
+  }
+  function freeSurf(st) {
+    const S = st.sf, gl = st.gl;
+    if (!S) return;
+    S.on = false;
+    for (const p of S.parts.values()) dropCapture(gl, p);
+    try { if (S.tf) GL2.deleteTransformFeedback.call(gl, S.tf); if (S.vao) GL2.deleteVertexArray.call(gl, S.vao); } catch (e) { /* lost */ }
+    S.tf = S.vao = null;
+  }
+  function dropCapture(gl, p) {
+    try { if (p.buf) GL2.deleteBuffer.call(gl, p.buf); if (p.fence) GL2.deleteSync.call(gl, p.fence); } catch (e) { /* lost */ }
+    p.buf = p.fence = null;
+  }
+  function surfAfter(st, gl, a, kind) {
+    const S = st.sf, g = st.g, pi = g.sdraw;
+    g.sdraw = null;
+    if (!S || !S.on || !pi || pi.infinite) return; // a skybox (gl_Position.xyww) is stage by construction
+    const mode = a[0];
+    if (!(mode >= 4 && mode <= 6)) return; // points and lines carry no surface
+    let key, vao, ebo = null, geo;
+    try {
+      vao = gl.getParameter(VAO_BINDING);
+      if (kind === 'E' || kind === 'R') ebo = gl.getParameter(ELEMENT_BINDING);
+      if (vao) geo = 'v' + idOf(vao);
+      else { const b0 = gl.getVertexAttrib(0, 0x889F); geo = 'b' + (b0 ? idOf(b0) : 0) + '+' + gl.getVertexAttribOffset(0, 0x8645); }
+    } catch (e) { return; }
+    if (kind === 'A') key = `A${geo}:${mode}:${a[1]}:${a[2]}`;
+    else if (kind === 'E') key = `E${geo}:${ebo ? idOf(ebo) : 0}:${mode}:${a[1]}:${a[2]}:${a[3]}`;
+    else if (kind === 'R') key = `E${geo}:${ebo ? idOf(ebo) : 0}:${mode}:${a[3]}:${a[4]}:${a[5]}`;
+    else key = `I${geo}:${mode}`;
+    const nth = S.occ.get(key) || 0;
+    S.occ.set(key, nth + 1);
+    key += '#' + nth;
+    S.keys.add(key);
+    let p = S.parts.get(key);
+    if (!p) {
+      if (S.parts.size >= SURF.MAX_PARTS) evictParts(st);
+      if (S.parts.size >= SURF.MAX_PARTS) { S.overflow++; S.ovfFrame = S.camf; if (S.fullAt < 0) S.fullAt = S.camf; return; }
+      S.parts.set(key, (p = { key, st: kind === 'I' ? 'bad' : 'new', why: kind === 'I' ? 'instanced' : null }));
+    }
+    if (p.st !== 'new') return;
+    if (S.ms > (S.boost ? SURF.IDLE_MS : S.waitPage ? SURF.WAIT_MS : SURF.BUDGET_MS)) { S.skipBudget++; return; }
+    const t0 = performance.now();
+    g.internal++;
+    try { capture(st, gl, p, a, kind, ebo, geo); } catch (e) { p.st = 'bad'; p.why = 'capture failed: ' + (e && e.message); dropCapture(gl, p); } finally { g.internal--; }
+    const dt = performance.now() - t0;
+    S.ms += dt; S.capMs += dt; S.tries++;
+    if (S.firstAt < 0) S.firstAt = now();
+  }
+  const MAT_COLS = { 0x8B5A: 2, 0x8B5B: 3, 0x8B5C: 4, 0x8B65: 2, 0x8B66: 2, 0x8B67: 3, 0x8B68: 3, 0x8B69: 4, 0x8B6A: 4 };
+  const TYPE_BYTES = { 0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x140B: 2, 0x1404: 4, 0x1405: 4, 0x1406: 4, 0x140C: 4 };
+  function vertexLimit(st, gl, c, geo) {
+    const S = st.sf;
+    const hit = S.vlim.get(geo);
+    if (hit !== undefined) return hit;
+    let n = Infinity;
+    const prev = gl.getParameter(COPY_READ);
+    try {
+      for (const i of c.locs) {
+        if (!gl.getVertexAttrib(i, 0x8622)) continue; // ENABLED
+        const b = gl.getVertexAttrib(i, 0x889F); // BUFFER_BINDING
+        if (!b) return 0;
+        if (gl.getVertexAttrib(i, 0x88FE)) continue; // DIVISOR: per instance
+        const type = gl.getVertexAttrib(i, 0x8625), size = gl.getVertexAttrib(i, 0x8623);
+        const bytes = type === 0x8D9F || type === 0x8368 ? 4 : size * (TYPE_BYTES[type] || 4), stride = gl.getVertexAttrib(i, 0x8624) || bytes;
+        const off = gl.getVertexAttribOffset(i, 0x8645);
+        let len = st.rec.bufs ? st.rec.bufs.get(b) : undefined; // the size the sentinel saw uploaded
+        if (len === undefined) { GL2.bindBuffer.call(gl, COPY_READ, b); len = gl.getBufferParameter(COPY_READ, 0x8764) | 0; } // BUFFER_SIZE
+        n = Math.min(n, len >= off + bytes ? Math.floor((len - off - bytes) / stride) + 1 : 0);
+      }
+    } finally { GL2.bindBuffer.call(gl, COPY_READ, prev); }
+    n = n === Infinity ? 0 : n;
+    if (S.vlim.size > 4096) S.vlim.clear();
+    S.vlim.set(geo, n);
+    return n;
+  }
+  function capture(st, gl, p, a, kind, ebo, geo) {
+    const S = st.sf, g = st.g;
+    const c = copyOf(st, gl, g.prog);
+    if (c === false) { p.st = 'bad'; p.why = 'its program could not be copied'; return; }
+    if (!c) return; // still linking: the next time it is drawn
+    if (!g.P || g.Pframe !== g.frames) return; // no projection in this frame (yet) to undo
+    let first, n;
+    if (kind === 'A') { first = a[1] | 0; n = a[2] | 0; }
+    else if (kind === 'R') { first = a[1] | 0; n = (a[2] | 0) - first + 1; }
+    else { first = 0; n = Infinity; }
+    n = Math.min(n, Math.max(0, vertexLimit(st, gl, c, geo) - first), SURF.CAP_V);
+    if (!(n >= 3)) { p.st = 'bad'; p.why = 'no vertex range'; return; }
+    if (gl.getParameter(TF_ACTIVE) || gl.isEnabled(RAST_DISCARD)) return; // the page's own transform feedback: not now
+    if (!S.tf) S.tf = GL2.createTransformFeedback.call(gl);
+    const prevTf = gl.getParameter(TF_BINDING), prevTfb = gl.getParameter(TFB_BINDING);
+    const buf = GL2.createBuffer.call(gl);
+    p.buf = buf;
+    try {
+      GL2.bindBuffer.call(gl, TFB, buf);
+      GL2.bufferData.call(gl, TFB, n * 16, 0x88E1 /* STREAM_READ */);
+      GL2.useProgram.call(gl, c.prog);
+      copyUniforms(st, gl, c, g.prog);
+      GL2.bindTransformFeedback.call(gl, TFO, S.tf);
+      GL2.bindBufferBase.call(gl, TFB, 0, buf);
+      GL2.enable.call(gl, RAST_DISCARD);
+      GL2.beginTransformFeedback.call(gl, 0 /* POINTS */);
+      GL2.drawArrays.call(gl, 0, first, n);
+      GL2.endTransformFeedback.call(gl);
+    } finally {
+      GL2.disable.call(gl, RAST_DISCARD);
+      try { GL2.bindBufferBase.call(gl, TFB, 0, null); GL2.bindBuffer.call(gl, TFB, null); } catch (e) { /* ignore */ }
+      GL2.bindTransformFeedback.call(gl, TFO, prevTf);
+      GL2.bindBuffer.call(gl, TFB, prevTfb);
+      GL2.useProgram.call(gl, g.prog);
+    }
+    p.fence = GL2.fenceSync.call(gl, 0x9117 /* SYNC_GPU_COMMANDS_COMPLETE */, 0);
+    GL2.flush.call(gl); // a fence only signals once it reaches the GPU: on an idle page nothing else flushes it
+    p.first = first; p.n = n; p.mode = a[0];
+    p.Pinv = core.invert4(g.P); p.ref = g.replaying ? g.affPrev : g.aff; // a replay draws the last page frame's camera
+    if (kind === 'E' || kind === 'R') { p.ebo = ebo; p.count = kind === 'E' ? a[1] | 0 : a[3] | 0; p.itype = kind === 'E' ? a[2] : a[4]; p.ioff = kind === 'E' ? a[3] | 0 : a[5] | 0; }
+    else { p.ebo = null; p.count = n; }
+    if (!p.ebo && (kind === 'E' || kind === 'R')) { p.st = 'bad'; p.why = 'no index buffer'; dropCapture(gl, p); return; }
+    p.st = 'capt';
+    S.captured++;
+  }
+  function copyOf(st, gl, prog) {
+    const S = st.sf;
+    let c = S.copies.get(prog);
+    if (c === undefined) {
+      if (S.links >= (S.boost ? 4 * SURF.LINKS_PER_FRAME : SURF.LINKS_PER_FRAME)) return null;
+      S.links++;
+      c = makeCopy(gl, prog);
+      if (c) c.at = S.tick;
+      S.copies.set(prog, c);
+      if (!c) warnOnce('gl-surf-copy', 'GL-level: a camera program could not be copied to read its vertices back: those draws stay unread');
+      return c ? null : false;
+    }
+    if (!c) return false;
+    if (!c.ready) {
+      if (S.par && !gl.getProgramParameter(c.prog, S.par)) return null;
+      if (!S.par && c.at === S.tick) return null; // at least a frame (a page frame or a replay) to link
+      if (!gl.getProgramParameter(c.prog, 0x8B82 /* LINK_STATUS */)) {
+        warnOnce('gl-surf-link', 'GL-level: a copied camera program did not link: those draws stay unread', gl.getProgramInfoLog(c.prog));
+        try { GL2.deleteProgram.call(gl, c.prog); } catch (e) { /* ignore */ }
+        S.copies.set(prog, false);
+        return false;
+      }
+      finishCopy(gl, prog, c);
+      c.ready = true;
+    }
+    return c;
+  }
+  function makeCopy(gl, prog) {
+    let src = '';
+    for (const sh of gl.getAttachedShaders(prog) || []) if (gl.getShaderParameter(sh, SHADER_TYPE) === VERTEX_SHADER) src = gl.getShaderSource(sh) || '';
+    const MAIN = /\bvoid\s+main\s*\(\s*(?:void\s*)?\)/;
+    if (!MAIN.test(src)) return false;
+    const v3 = /^\s*#\s*version\s+300\s+es/.test(src);
+    const vs = src.replace(MAIN, 'void dxr_tf_main()') + (v3 ? '\nout highp vec4 dxr_tf_p;\n' : '\nvarying highp vec4 dxr_tf_p;\n') + 'void main(){dxr_tf_main();dxr_tf_p=gl_Position;}\n';
+    const fs = v3 ? '#version 300 es\nprecision mediump float;\nout vec4 dxr_tf_o;\nvoid main(){dxr_tf_o=vec4(0.0);}\n' : 'precision mediump float;\nvoid main(){gl_FragColor=vec4(0.0);}\n';
+    const p = GL2.createProgram.call(gl);
+    for (const [type, s] of [[VERTEX_SHADER, vs], [0x8B30 /* FRAGMENT_SHADER */, fs]]) {
+      const sh = GL2.createShader.call(gl, type);
+      GL2.shaderSource.call(gl, sh, s); GL2.compileShader.call(gl, sh); GL2.attachShader.call(gl, p, sh); GL2.deleteShader.call(gl, sh);
+    }
+    const nA = gl.getProgramParameter(prog, 0x8B89) | 0; // ACTIVE_ATTRIBUTES: the page's locations
+    const locs = [];
+    for (let i = 0; i < nA; i++) {
+      const at = gl.getActiveAttrib(prog, i);
+      if (!at || /^gl_/.test(at.name)) continue;
+      const l = gl.getAttribLocation(prog, at.name);
+      if (l < 0) continue;
+      GL2.bindAttribLocation.call(gl, p, l, at.name);
+      const cols = MAT_COLS[at.type] || 1; // a matrix attribute takes one location per column, an array one per element
+      for (let k = 0; k < cols * Math.max(1, at.size); k++) locs.push(l + k);
+    }
+    GL2.transformFeedbackVaryings.call(gl, p, ['dxr_tf_p'], 0x8C8D /* SEPARATE_ATTRIBS */);
+    GL2.linkProgram.call(gl, p);
+    return { prog: p, ready: false, at: -1, unis: [], blocks: [], fixed: new Map(), bound: false, locs };
+  }
+  function finishCopy(gl, prog, c) {
+    const n = gl.getProgramParameter(c.prog, ACTIVE_UNIFORMS) | 0;
+    const idx = [];
+    for (let i = 0; i < n; i++) idx.push(i);
+    const inBlock = n ? gl.getActiveUniforms(c.prog, idx, 0x8A3A /* UNIFORM_BLOCK_INDEX */) : [];
+    let budget = 1024;
+    for (let i = 0; i < n && budget > 0; i++) {
+      if (inBlock[i] !== -1) continue;
+      const u = gl.getActiveUniform(c.prog, i);
+      if (!u) continue;
+      const base = u.name.replace(/\[0\]$/, '');
+      for (let k = 0; k < Math.max(1, u.size) && budget > 0; k++, budget--) {
+        const name = u.size > 1 ? `${base}[${k}]` : u.name;
+        const lc = GL2.getUniformLocation.call(gl, c.prog, name), lp = GL2.getUniformLocation.call(gl, prog, name);
+        if (lc && lp) c.unis.push({ type: u.type, lc, lp, name });
+      }
+    }
+    const nb = gl.getProgramParameter(c.prog, 0x8A36 /* ACTIVE_UNIFORM_BLOCKS */) | 0;
+    for (let i = 0; i < nb; i++) {
+      const pb = gl.getUniformBlockIndex(prog, gl.getActiveUniformBlockName(c.prog, i));
+      if (pb !== 0xFFFFFFFF) c.blocks.push({ ci: i, pi: pb });
+    }
+  }
+  function copyUniforms(st, gl, c, prog) {
+    const sh = st.g.uv.get(prog);
+    let whole = null;
+    for (const u of c.unis) {
+      const nm = u.name, k = nm.lastIndexOf('['), base = k > 0 ? nm.slice(0, k) : nm;
+      let sv = sh && sh.get(nm);
+      if (!sv && sh) {
+        if (nm === base + '[0]') sv = sh.get(base);
+        else if (nm === base) sv = sh.get(base + '[0]');
+      }
+      if (sv) {
+        const a = sv[1].slice();
+        a[0] = u.lc;
+        try { apply(GL2[sv[0]], gl, a); } catch (e) { /* a mismatched setter: the copy keeps its default */ }
+        if (k > 0 || nm === base) (whole || (whole = new Set())).add(base);
+        continue;
+      }
+      if (k > 0 && whole && whole.has(base)) continue; // set with the array's first element
+      let v = c.fixed.get(nm);
+      if (v === undefined) { v = gl.getUniform(prog, u.lp); c.fixed.set(nm, v); st.sf.gets++; }
+      if (v !== null && v !== undefined) setUniform(gl, u.type, u.lc, v);
+    }
+    if (!c.bound) { c.bound = true; for (const b of c.blocks) GL2.uniformBlockBinding.call(gl, c.prog, b.ci, gl.getActiveUniformBlockParameter(prog, b.pi, 0x8A3F /* UNIFORM_BLOCK_BINDING */)); }
+  }
+  function setUniform(gl, type, l, v) {
+    const iv = (x) => (typeof x === 'number' || typeof x === 'boolean' ? +x : Int32Array.from(x, Number));
+    switch (type) {
+      case 0x1406: return GL2.uniform1f.call(gl, l, v);
+      case 0x8B50: return GL2.uniform2fv.call(gl, l, v);
+      case 0x8B51: return GL2.uniform3fv.call(gl, l, v);
+      case 0x8B52: return GL2.uniform4fv.call(gl, l, v);
+      case 0x8B53: case 0x8B57: return GL2.uniform2iv.call(gl, l, iv(v));
+      case 0x8B54: case 0x8B58: return GL2.uniform3iv.call(gl, l, iv(v));
+      case 0x8B55: case 0x8B59: return GL2.uniform4iv.call(gl, l, iv(v));
+      case 0x1405: return GL2.uniform1ui.call(gl, l, v);
+      case 0x8DC6: return GL2.uniform2uiv.call(gl, l, v);
+      case 0x8DC7: return GL2.uniform3uiv.call(gl, l, v);
+      case 0x8DC8: return GL2.uniform4uiv.call(gl, l, v);
+      case 0x8B5A: return GL2.uniformMatrix2fv.call(gl, l, false, v);
+      case 0x8B5B: return GL2.uniformMatrix3fv.call(gl, l, false, v);
+      case 0x8B5C: return GL2.uniformMatrix4fv.call(gl, l, false, v);
+      case 0x8B65: return GL2.uniformMatrix2x3fv.call(gl, l, false, v);
+      case 0x8B66: return GL2.uniformMatrix2x4fv.call(gl, l, false, v);
+      case 0x8B67: return GL2.uniformMatrix3x2fv.call(gl, l, false, v);
+      case 0x8B68: return GL2.uniformMatrix3x4fv.call(gl, l, false, v);
+      case 0x8B69: return GL2.uniformMatrix4x2fv.call(gl, l, false, v);
+      case 0x8B6A: return GL2.uniformMatrix4x3fv.call(gl, l, false, v);
+      default: return GL2.uniform1i.call(gl, l, iv(v)); // int, bool, the samplers
+    }
+  }
+  function surfFrame(st) {
+    const S = st.sf;
+    if (!S) return;
+    S.ms = 0; S.rms = 0; S.links = 0; S.occ.clear(); S.tick++;
+    if (S.keys.size) {
+      S.camf++;
+      for (const k of S.keys) S.seen.set(k, S.camf);
+      S.keys = new Set();
+      const keep = [];
+      for (const [k, f] of S.seen) { if (S.camf - f < SURF.KEEP) keep.push(k); else S.seen.delete(k); }
+      S.lastKeys = keep.sort();
+    }
+    surfPoll(st);
+  }
+  function surfPoll(st) {
+    const S = st.sf, gl = st.gl;
+    if (!S || !S.on) return;
+    for (const p of S.parts.values()) {
+      if (p.st !== 'capt' || S.rms > (S.boost ? SURF.IDLE_MS : S.waitPage ? SURF.WAIT_MS : SURF.READ_MS)) continue;
+      let ok = false;
+      try { ok = gl.getSyncParameter(p.fence, SYNC_STATUS) === SIGNALED; } catch (e) { p.st = 'bad'; p.why = 'fence lost'; dropCapture(gl, p); continue; }
+      if (!ok) continue;
+      const t0 = performance.now();
+      st.g.internal++;
+      try { readBack(st, gl, p); } catch (e) { p.st = 'bad'; p.why = 'read-back failed: ' + (e && e.message); } finally { st.g.internal--; dropCapture(gl, p); }
+      S.rms += performance.now() - t0; S.readMs += performance.now() - t0;
+    }
+  }
+  function readBack(st, gl, p) {
+    const S = st.sf;
+    const clip = new Float32Array(p.n * 4);
+    const prev = gl.getParameter(COPY_READ);
+    try { GL2.bindBuffer.call(gl, COPY_READ, p.buf); GL2.getBufferSubData.call(gl, COPY_READ, 0, clip); } finally { GL2.bindBuffer.call(gl, COPY_READ, prev); }
+    let I = null;
+    if (p.ebo) {
+      const cnt = Math.min(p.count, SURF.MAX_IDX), T = p.itype === 0x1401 ? Uint8Array : p.itype === 0x1403 ? Uint16Array : Uint32Array;
+      I = new T(cnt);
+      if (!S.vao) S.vao = GL2.createVertexArray.call(gl);
+      const pv = gl.getParameter(VAO_BINDING);
+      try { GL2.bindVertexArray.call(gl, S.vao); GL2.bindBuffer.call(gl, ELEMENT, p.ebo); GL2.getBufferSubData.call(gl, ELEMENT, p.ioff, I); GL2.bindBuffer.call(gl, ELEMENT, null); } finally { GL2.bindVertexArray.call(gl, pv); }
+    }
+    const tri = [];
+    let total = 0;
+    const nIdx = I ? I.length : p.count;
+    const at = I ? (i) => I[i] - p.first : (i) => i;
+    const push = (x, y, z) => { total++; if (x >= 0 && y >= 0 && z >= 0 && x < p.n && y < p.n && z < p.n) tri.push(x, y, z); };
+    if (p.mode === 4) for (let i = 0; i + 2 < nIdx; i += 3) push(at(i), at(i + 1), at(i + 2));
+    else if (p.mode === 5) for (let i = 0; i + 2 < nIdx; i++) push(at(i), at(i + 1), at(i + 2));
+    else for (let i = 1; i + 1 < nIdx; i++) push(at(0), at(i), at(i + 1));
+    p.tris = total;
+    if (!total || tri.length / 3 < 0.5 * total) { p.st = 'bad'; p.why = `only ${tri.length / 3} of ${total} triangle(s) inside the captured range`; return; }
+    const M = p.Pinv, P3 = new Float32Array(p.n * 3);
+    let bad = 0, inView = 0;
+    for (let v = 0; v < p.n; v++) {
+      const x = clip[v * 4], y = clip[v * 4 + 1], z = clip[v * 4 + 2], w = clip[v * 4 + 3];
+      const hw = M[3] * x + M[7] * y + M[11] * z + M[15] * w;
+      if (!isFinite(x + y + z + w) || !(Math.abs(hw) > 1e-12)) { bad++; continue; }
+      P3[v * 3] = (M[0] * x + M[4] * y + M[8] * z + M[12] * w) / hw;
+      P3[v * 3 + 1] = (M[1] * x + M[5] * y + M[9] * z + M[13] * w) / hw;
+      P3[v * 3 + 2] = (M[2] * x + M[6] * y + M[10] * z + M[14] * w) / hw;
+      if (w > 0 && Math.abs(x) <= 1.05 * w && Math.abs(y) <= 1.05 * w) inView++;
+    }
+    if (bad) { p.st = 'bad'; p.why = `${bad} vertex position(s) not finite`; return; }
+    const cand = { m: IDENT, P: P3, I: Uint32Array.from(tri) };
+    const parts = core.sampleSurface([cand], SURF.PART_PTS, SURF.PART_TRIS);
+    if (!parts.length || !(cand.area > 0)) { p.st = 'bad'; p.why = 'no area'; return; }
+    const q = parts[0].pts, k = parts[0].k;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < k * 3; i += 3) { cx += q[i]; cy += q[i + 1]; cz += q[i + 2]; }
+    cx /= k; cy /= k; cz /= k;
+    let r = 0;
+    const C = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < k * 3; i += 3) {
+      const x = q[i] - cx, y = q[i + 1] - cy, z = q[i + 2] - cz;
+      r = Math.max(r, Math.hypot(x, y, z));
+      C[0] += x * x; C[1] += y * y; C[2] += z * z; C[3] += x * y; C[4] += x * z; C[5] += y * z;
+    }
+    p.pts = q; p.k = k; p.area = cand.area; p.c = [cx, cy, cz]; p.r = r; p.ext = eig3(C.map((x) => x / k)).map((x) => Math.sqrt(Math.max(0, x)));
+    p.inView = +(inView / p.n).toFixed(3);
+    p.st = 'done';
+    S.reads++;
+  }
+  function eig3(c) {
+    const a = [[c[0], c[3], c[4]], [c[3], c[1], c[5]], [c[4], c[5], c[2]]];
+    for (let sweep = 0; sweep < 12; sweep++) {
+      for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
+        if (Math.abs(a[i][j]) < 1e-30) continue;
+        const th = 0.5 * Math.atan2(2 * a[i][j], a[j][j] - a[i][i]), cs = Math.cos(th), sn = Math.sin(th);
+        for (let k = 0; k < 3; k++) { const x = a[k][i], y = a[k][j]; a[k][i] = cs * x - sn * y; a[k][j] = sn * x + cs * y; }
+        for (let k = 0; k < 3; k++) { const x = a[i][k], y = a[j][k]; a[i][k] = cs * x - sn * y; a[j][k] = sn * x + cs * y; }
+      }
+    }
+    return [a[0][0], a[1][1], a[2][2]];
+  }
+  function sinceCapture(st, ref) {
+    const S = st.sf, g = st.g;
+    if (S.Dframe !== g.frames) { S.D.clear(); S.Dframe = g.frames; }
+    let D = S.D.get(ref);
+    if (D === undefined) {
+      D = (ref && g.affPrev && ref !== g.affPrev && motion(g.affPrev, ref)) || IDENT;
+      S.D.set(ref, D);
+    }
+    return D;
+  }
+  function coreSet(st, s, ref) {
+    const S = st.sf;
+    if (!S) return null;
+    if (S.why) return { none: S.why };
+    if (st.g.frames === S.pollFrame) S.rms = 0; // a page that stopped drawing: the budget is per session frame then
+    S.pollFrame = st.g.frames;
+    const done = st.verdict && st.verdict.done;
+    if (done && !S.frozen) { S.frozen = S.set || true; S.on = false; for (const p of S.parts.values()) if (p.st === 'capt') dropCapture(st.gl, p); }
+    if (done) { if (S.frozen === true) return null; livePose(st, S.frozen); return S.frozen; }
+    surfPoll(st);
+    const keys = S.lastKeys;
+    if (!keys || !keys.length) { S.nullWhy = 'no keys'; return null; }
+    let pending = 0, unread = S.camf - S.ovfFrame < SURF.KEEP ? 1 : 0; // draws past SURF.MAX_PARTS in the scene's recent frames
+    const use = [];
+    for (const k of keys) {
+      const p = S.parts.get(k);
+      if (!p) { if (roomFor(S)) pending++; else unread++; } // a draw with no part yet: read on a later draw / replay, unless the scene really has too many
+      else if (p.st === 'new' || p.st === 'capt') pending++;
+      else if (p.st === 'bad') unread++;
+      else use.push(p);
+    }
+    if (pending) { S.nullWhy = `pending ${pending} of ${keys.length}`; return null; } // the whole frame is read before anything is decided from it
+    const live = (p) => { const m = sinceCapture(st, p.ref), c = p.c; return [m[0] * c[0] + m[4] * c[1] + m[8] * c[2] + m[12], m[1] * c[0] + m[5] * c[1] + m[9] * c[2] + m[13], m[2] * c[0] + m[6] * c[1] + m[10] * c[2] + m[14]]; };
+    for (const p of use) p.lc = live(p);
+    for (let i = use.length - 1; i > 0; i--) {
+      const a = use[i], base = a.key.replace(/#\d+$/, '');
+      const same = (b) => b.key.replace(/#\d+$/, '') === base && Math.abs(b.area - a.area) <= 1e-4 * a.area && Math.abs(b.r - a.r) <= 1e-4 * a.r &&
+        Math.hypot(b.lc[0] - a.lc[0], b.lc[1] - a.lc[1], b.lc[2] - a.lc[2]) <= 1e-3 * (a.r + Math.hypot(a.lc[0], a.lc[1], a.lc[2]));
+      if (use.slice(0, i).some(same)) use.splice(i, 1);
+    }
+    if (!use.length) {
+      const why = [...S.parts.values()].map((p) => p.why).filter(Boolean)[0] || 'unread';
+      return { none: `none of the scene's draws could be read back (${why})` };
+    }
+    const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    const setKey = use.map((p) => p.key).join('|') + '#' + unread + '@' + [F.tx, F.ty, F.tz, F.Rf].map((x) => (isFinite(x) ? x.toPrecision(4) : 'inf')).join(',');
+    if (S.set && S.setKey === setKey) { livePose(st, S.set); return S.set; }
+    const subj = [];
+    let skipped = 0, other = 0, total = 0;
+    for (const p of use) {
+      const m = p.m || (p.m = new Float32Array(16));
+      m.set(sinceCapture(st, p.ref));
+      const x = m[0] * p.c[0] + m[4] * p.c[1] + m[8] * p.c[2] + m[12], y = m[1] * p.c[0] + m[5] * p.c[1] + m[9] * p.c[2] + m[13], z = m[2] * p.c[0] + m[6] * p.c[1] + m[10] * p.c[2] + m[14];
+      let sg = core.isStage(x, y, z, p.r, p.ext[0], p.ext[1], p.ext[2], F);
+      if (!sg && use.length > 1 && p.tris <= SURF.FLAT_TRIS && p.r >= 0.1 * F.Rf && Math.min(...p.ext) < 0.03 * Math.max(...p.ext)) sg = 3;
+      p.stage = sg;
+      p.wc = [x, y, z];
+      if (sg) { skipped++; if (sg === 2 || sg === 4) other++; continue; }
+      subj.push(p); total += p.area;
+    }
+    const apart = groups(subj, total);
+    other += apart;
+    const parts = subj.map((p) => {
+      const k = Math.min(p.k, Math.max(8, Math.round((SURF.POINTS * p.area) / total)));
+      return { pts: k === p.k ? p.pts : p.pts.subarray(0, k * 3), k, stride: 3, m: p.m, name: p.key };
+    });
+    if (!parts.length) S.nullWhy = `every part is stage (${use.length} read, ${skipped} stage: ${JSON.stringify(use.slice(0, 6).map((p) => [p.stage, +p.r.toPrecision(3), p.wc.map((x) => +x.toPrecision(3))]))})`;
+    const set = parts.length ? { parts, other: other + unread, note: `${use.length} draw(s) read back from the page's vertex shader, ${skipped} left out as stage (${other - apart} of them other geometry)${apart ? `, ${apart + 1} separate objects` : ''}${unread ? `, ${unread} unread` : ''}` } : null;
+    S.set = set; S.setKey = setKey;
+    return set;
+  }
+  function groups(subj, total) {
+    const n = subj.length, up = subj.map((_, i) => i);
+    const find = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of subj) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], p.wc[c] - p.r); hi[c] = Math.max(hi[c], p.wc[c] + p.r); }
+    const gap = 0.02 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const a = subj[i], b = subj[j];
+      if (Math.hypot(a.wc[0] - b.wc[0], a.wc[1] - b.wc[1], a.wc[2] - b.wc[2]) <= a.r + b.r + gap) up[find(i)] = find(j);
+    }
+    const area = new Map();
+    subj.forEach((p, i) => { const r = find(i); area.set(r, (area.get(r) || 0) + p.area); });
+    const big = [...area.values()].filter((x) => x >= SURF.APART * total).length;
+    return Math.max(0, big - 1);
+  }
+  function livePose(st, set) { for (const q of set.parts) { const p = st.sf.parts.get(q.name); if (p) q.m.set(sinceCapture(st, p.ref)); } }
+  function surfStats(st) {
+    const S = st.sf;
+    if (!S) return null;
+    const n = { new: 0, capt: 0, done: 0, bad: 0 }, why = {};
+    for (const p of S.parts.values()) { n[p.st]++; if (p.why) why[p.why] = (why[p.why] || 0) + 1; }
+    const parts = DEV ? [...S.parts.values()].filter((p) => p.st === 'done').slice(0, 40).map((p) => ({ key: p.key, tris: p.tris, area: +p.area.toPrecision(3), c: p.c.map((x) => +x.toPrecision(4)), r: +p.r.toPrecision(3), ext: p.ext.map((x) => +x.toPrecision(3)), inView: p.inView, stage: p.stage })) : undefined;
+    return { on: S.on, why: S.why, parts: S.parts.size, ...n, frameKeys: S.lastKeys ? S.lastKeys.length : 0, overflow: S.overflow, captured: S.captured, reads: S.reads, unread: why, tries: S.tries, capMs: +S.capMs.toFixed(1), readMs: +S.readMs.toFixed(1), gets: S.gets, evicted: S.evicted, skipBudget: S.skipBudget, sinceFirst: S.firstAt < 0 ? null : Math.round(now() - S.firstAt), camf: S.camf,
+      set: S.set ? S.set.note : null, frozen: !!S.frozen, nullWhy: S.nullWhy || null, list: parts };
+  }
+
+  const ad = {
+    label: () => 'WebGL2 (GL level)',
+    unqualified(st) {
+      if (st.dead) return st.flatReason || 'left';
+      const g = st.g;
+      if (core.claims(st.canvas, ENGINE)) { retire(st, 'an engine adapter claimed the canvas'); return 'an engine adapter claimed the canvas'; }
+      const where = core.canvasPlacement(st.canvas);
+      if (where) return where;
+      if (g.frames < 3) return `watching the WebGL stream (${g.frames} frames so far)`;
+      if (g.lastCamFrame < 0 || g.frames - g.lastCamFrame > 30) return 'no perspective camera draw seen at the WebGL level (a 2D / orthographic canvas)';
+      if (!g.P && !(st.lastFrame && st.lastFrame.cam)) return 'no camera projection recognised';
+      if (g.lastViewports > 1) return 'the screen is drawn in several viewports';
+      if (!(st.L.w > 0 && st.L.h > 0)) return 'canvas has no size yet';
+      return core.cssEffect(st.canvas);
+    },
+    hasCamera: (st) => !!st.g.P || (st.g.frames - st.g.lastCamFrame) < 120,
+    depthRange: (st) => { const P = st.g.P; if (!P) return { near: 0.1, far: 1000 }; const f = frustumOf(P); return { near: f.near * NEAR_LOOSEN, far: f.far }; },
+    rigFov: (st) => (st.g.P ? frustumOf(st.g.P).fov : Math.PI / 4),
+    sampler(st) {
+      const P = st.g.P;
+      if (!P) return null;
+      const f = frustumOf(P);
+      const pts = st.g.origins.slice();
+      st.g.origins.length = 0;
+      if (pts.length) st.lastOrigins = pts; // the last frames that had any
+      const use = pts.length ? pts : st.lastOrigins || [];
+      return {
+        cameraPose: IDENT, viewMatrix: IDENT, tanHalfFov: f.tan, aspect: f.aspect, near: f.near * NEAR_LOOSEN, far: f.far,
+        forEachBounds(cb) { for (let i = 0; i < use.length; i += 3) if (cb(use[i], use[i + 1], use[i + 2], 0) === false) return; },
+      };
+    },
+    target: (st) => GLX.target(st),
+    coreSet: (st, s, ref) => coreSet(st, s, ref),
+    inferredTarget: () => true,
+    cameraStillMs: (st) => (st.g.camMovedAt ? now() - st.g.camMovedAt : Infinity),
+    surfacePending(st) {
+      const S = st.sf;
+      if (!S || !surfPending(st, false)) return false;
+      let bad = 0;
+      for (const p of S.parts.values()) if (p.st === 'bad') bad++;
+      const sig = S.captured * 1e6 + S.reads * 1e3 + bad + S.evicted * 1e9 + S.parts.size * 1e12;
+      const t = now();
+      if (sig !== S.progSig || !S.progAt) { S.progSig = sig; S.progAt = t; }
+      const ok = t - S.progAt < SURF.STALL_MS;
+      if (!ok) warnOnce('gl-surf-stall', `GL-level: the surface read made no progress for ${SURF.STALL_MS} ms (${JSON.stringify({ parts: S.parts.size, captured: S.captured, reads: S.reads, bad, keys: S.lastKeys && S.lastKeys.length, camf: S.camf })}): the object test decides from what there is`);
+      return ok;
+    },
+    fakeViewParams(st) { const f = frustumOf(st.g.P || IDENT); return { near: f.near, far: f.far, t: f.near * f.tan, aspect: st.L.w / (st.L.h || 1) }; },
+    beforeActive(st) {
+      st.L = { w: realW(st.canvas), h: realH(st.canvas), pr: 1 };
+      core.virtualizeCanvas(st, () => { if (applyRealSize(st)) repaint(st); });
+    },
+    afterActive(st) {
+      st.made = st.made || [];
+      applyRealSize(st);
+      virtualizeBuffer(st);
+    },
+    firstDraw(st) {
+      const c = st.g.mono, R = st.R;
+      if (!c) return;
+      paint(st, c, 0, 0, c.w, c.h, 0, 0, R.eyeW, R.eyeH);
+      paint(st, c, 0, 0, c.w, c.h, R.eyeW, 0, 2 * R.eyeW, R.eyeH);
+      copyBuffer(st, 'copy');
+      core.drew(st);
+    },
+    redraw(st) {
+      const g = st.g;
+      if (g.drewSince) { g.drewSince = false; return; }
+      if (st.r && st.r.last) {
+        const R = st.r, sw = surfWants(st), mv = keyMoved(st);
+        if ((sw || mv) && replayFrame(st, sw)) return;
+      }
+      const c = g.copy, R = st.R;
+      if (!c || !R || c.w !== R.W || c.h !== R.H) return;
+      if (paint(st, c, 0, 0, c.w, c.h, 0, 0, c.w, c.h)) {
+        st.stats.replays++;
+        core.drew(st);
+        if (st.outCoverDue) { g.internal++; st.depth++; try { core.takeOutCover(st); } finally { st.depth--; g.internal--; } }
+      }
+    },
+    coverAfterDraw: true,
+    surface: (st) => core.surfaces.gl(st.gl),
+    restore(st, wasLive) {
+      const g = st.g, gl = st.gl;
+      core.unvirtualizeCanvas(st);
+      unvirtualizeBuffer(st);
+      if (wasLive) {
+        st.depth++;
+        try {
+          const c = g.copy, R = st.R;
+          const w = Math.floor(st.L.w), h = Math.floor(st.L.h);
+          if (realW(st.canvas) !== w) CANVAS_W.set.call(st.canvas, w);
+          if (realH(st.canvas) !== h) CANVAS_H.set.call(st.canvas, h);
+          if (c && R) {
+            paint(st, c, 0, 0, Math.min(R.eyeW, c.w), Math.min(R.eyeH, c.h), 0, 0, w, h);
+            copyBuffer(st, 'mono'); // the picture on screen now is where the next go-live starts (wake), not the last go-live's
+          }
+        } catch (e) { /* the page's next frame repaints */ } finally { st.depth--; }
+      }
+      disposeTwins(st);
+      freeScreens(st);
+      g.copy = null;
+      return true;
+    },
+    flipIdle(st) {
+      if (!st.armed || !st.g.mono) return;
+      const c = st.g.mono;
+      paint(st, c, 0, 0, c.w, c.h, 0, 0, c.w, c.h); // the page's last frame back on the screen: the cover is taken from it
+      core.flip(st);
+    },
+    wake(st) {
+      const c = st.g.mono || st.g.copy;
+      if (!c || st.active) return;
+      paint(st, c, 0, 0, c.w, c.h, 0, 0, GL2_DBW(st.gl), GL2_DBH(st.gl));
+      noteScreen(st);
+    },
+    describe: (st) => ({
+      page: { w: st.L.w, h: st.L.h, pr: 1, canvasWidthSeenByPage: st.canvas.width },
+      extra: { gl: glStats(st) },
+    }),
+  };
+  function glStats(st) {
+    const g = st.g, f = st.lastFrame || newFrame();
+    return {
+      frames: g.frames, camFrames: g.camFrames, calls: g.calls, P: g.P ? Array.from(g.P, (x) => +x.toPrecision(5)) : null,
+      last: { clip: f.clip, draws: f.draws, cam: f.cam, camScreen: f.camScreen, camChain: f.camChain, doubled: f.doubled, single: f.single, screen: f.screen, viewports: [...f.vps] },
+      ow: g.ow, affKeys: g.affPrev ? [...g.affPrev.keys()] : null, twins: (st.made || []).length, target: g.tgt ? g.tgt.map((x) => +x.toPrecision(4)) : null, msaa: st.msaa === undefined ? null : st.msaa,
+      surface: surfStats(st),
+      replay: st.r ? { frames: st.r.frames, calls: st.r.calls, last: st.r.last ? st.r.last.length / 2 : 0, lossy: st.r.lossy, hist: !!st.r.lastHist, hsubs: st.r.hsubs || 0, replays: st.r.replays, ms: +st.r.ms.toFixed(1), cur: st.r.cur.length / 2, why: st.r.why, lastFrame: st.lastReplay ? { draws: st.lastReplay.draws, cam: st.lastReplay.cam, doubled: st.lastReplay.doubled, screen: st.lastReplay.screen } : null } : null,
+    };
+  }
+  function applyRealSize(st) {
+    const R = core.realSizeFor(st);
+    st.R = R;
+    if (realW(st.canvas) === R.W && realH(st.canvas) === R.H) return false;
+    st.stats.resizes++;
+    st.depth++;
+    try { CANVAS_W.set.call(st.canvas, R.W); CANVAS_H.set.call(st.canvas, R.H); } finally { st.depth--; }
+    return true;
+  }
+  function repaint(st) {
+    const c = st.g.copy, R = st.R;
+    if (c && R) paint(st, c, 0, 0, c.w, c.h, 0, 0, R.W, R.H);
+  }
+
+  if (core.cfg.dev) {
+    window.__dxrGlState = () => [...states.values()][0];
+    window.__dxrGlId = (o) => idOf(o);
+    window.__dxrGlReplayTrace = () => { const st = [...states.values()][0]; if (!st) return null; st.g.trace = []; replayFrame(st, false); const t = st.g.trace; st.g.trace = null; return t; };
+    window.__dxrGlKey = () => { const st = [...states.values()][0]; if (!st) return null; const k = eyeKey(st), o = st.g.drawnKey; return { now: k && Array.from(k), drawn: o && Array.from(o), moved: keyMoved(st) }; };
+    window.__dxrGlEyes = () => {
+      const st = [...states.values()][0];
+      if (!st || !st.g.P || !st.haveViews) return null;
+      const e = { m: st.g.P, kind: 'P' }, pi = { infinite: false };
+      const M = [0, 1].map((i) => Array.from(eyeMatrix(st, i, e, pi)));
+      const r = st.rig, k = st.eyeK > 0 ? st.eyeK : 1;
+      return { P: Array.from(st.g.P), M, E: [0, 1].map((i) => Array.from(core.eyePose(st, i, null) || IDENT)), V: [0, 1].map((i) => Array.from(st.V[i].proj)),
+        planes: depthCache.map((c) => ({ n: c.n, f: c.f, Dn: c.Dn, Df: c.Df })),
+        rig: r && { type: r.type, z: r.position && r.position.z * (r.type === 'display' ? k : 1), vdh: r.virtualDisplayHeight * (r.type === 'display' ? k : 1) }, aspect: st.L.w / st.L.h,
+        portal: st.dpLive > 0 ? { z: -st.dpLive, vdh: 2 * st.dpLive * Math.tan(ad.rigFov(st) / 2) } : null, rampK: core.rampK(st) };
+    };
+    window.__dxrGlTrace = (fetch) => { for (const st of states.values()) { if (fetch) return st.lastTrace || null; st.g.traceNext = true; } return null; };
+    window.__dxrGlGrab = (which) => {
+      for (const st of states.values()) {
+        const c = st.g[which || 'copy'];
+        if (!c || !c.ok) continue;
+        const gl = st.gl, g = st.g, px = new Uint8Array(c.w * c.h * 4);
+        g.internal++;
+        try {
+          GL2.bindFramebuffer.call(gl, READ_FB, c.fb);
+          gl.readPixels(0, 0, c.w, c.h, 0x1908 /* RGBA */, 0x1401 /* UNSIGNED_BYTE */, px);
+        } finally { GL2.bindFramebuffer.call(gl, READ_FB, g.rfb); g.internal--; }
+        const cv = document.createElement('canvas'); cv.width = c.w; cv.height = c.h;
+        const id = new ImageData(c.w, c.h), row = c.w * 4;
+        for (let y = 0; y < c.h; y++) { id.data.set(px.subarray((c.h - 1 - y) * row, (c.h - y) * row), y * row); }
+        for (let i = 3; i < id.data.length; i += 4) id.data[i] = 255;
+        cv.getContext('2d').putImageData(id, 0, 0);
+        return { w: c.w, h: c.h, png: cv.toDataURL('image/png') };
+      }
+      return null;
+    };
+  }
+  return { consider, yieldCanvas, GLX, states };
 }
 return dxrCore(cfg, cap, S);
 };
