@@ -98,10 +98,10 @@ function dxrThree(core) {
     const tag = rev == null ? 'r? (revision not announced)' : `r${rev}`;
     const miss = missingHooks(r);
     let why = null;
-    // Unannounced: converted only with T.gpuUnannounced (off by default). The one page of this kind seen
-    // on a panel draws two full-view screen passes per frame whose result depends on three's frame
-    // counter; per eye the second pass blanked the left eye (2026-11-28). Until that is understood such
-    // a page stays 2D, as before v0.8.3.
+    // Unannounced: converted with T.gpuUnannounced (v0.9.2: on). The one page of this kind seen on a
+    // panel draws two full-view clearing screen passes per frame; per eye the second one blanked the
+    // left eye (v0.8.3 kept it 2D). The cause: three's ONE shared frame-buffer target, cleared whole by
+    // each pass; fixed by a target per eye (eyeFrameBuffer). false = 2D with the reason, as in v0.8.3.
     if (rev == null && core.T.gpuUnannounced !== true) why = 'WebGPURenderer with no revision announced (the build dropped the register event of three)';
     else if (rev != null && !(rev >= GPU_MIN)) why = `WebGPURenderer r${revision} — the driver needs r${GPU_MIN} or later`;
     else if (miss.length) why = `WebGPURenderer ${tag} without what the driver uses: ${miss.join(', ')}`;
@@ -902,6 +902,34 @@ function dxrThree(core) {
     const x1 = Math.min(R.eyeW, (cx + cw) * sx), y1 = Math.min(R.eyeH, (cy + ch) * sy);
     st.call('setScissor', ox + x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
     st.call('setScissorTest', true); // confines three's autoClear to this eye's half
+    eyeFrameBuffer(st, i);
+  }
+  // WebGPURenderer, 'fb' clear path: three draws every screen render() through ONE intermediate
+  // frame-buffer target and clears it whole (loadOp 'clear' ignores the scissor). With two screen draws
+  // in a frame (the unannounced-r187 asset hub, lepoly.com: two full-view clearing passes, layer masks 21
+  // then 10), the second pass's clear wiped the half the first had drawn for the OTHER eye: the left
+  // eye came out blank, the right complete (README 'Known open (v0.8.3)'; seated: "foggy, hurts your
+  // eyes", v0.8.6). Each eye gets a frame-buffer target of its own, so an eye's colour and
+  // depth survive the other eye's passes. Newer three keeps them in _frameBufferTargets (keyed by the
+  // output target) with a quad per target (_quadCache); older three is left on its one shared target.
+  function eyeFrameBuffer(st, i) {
+    if (!st.common || core.T.gpuEyeFb === false) return;
+    const r = st.r;
+    // Only where three keeps an output quad per frame-buffer target (_quadCache, r18x). r180's single
+    // _quad keeps sampling the texture it was first built for (its output-node cache is per texture),
+    // so the left eye output the right eye's target: blank (harness three-webgpu).
+    if (!(r._quadCache instanceof Map)) return;
+    try {
+      const fbt = st.eyeFbt || (st.eyeFbt = [undefined, undefined]);
+      if (r._frameBufferTargets instanceof Map) {
+        const key = r._outputRenderTarget || r._canvasTarget;
+        if (!key) return;
+        const cur = r._frameBufferTargets.get(key), j = st.eyeFbAt === undefined ? i : st.eyeFbAt;
+        fbt[j] = cur; // whatever three made (or resized) for the last eye drawn
+        if (fbt[i]) r._frameBufferTargets.set(key, fbt[i]); else r._frameBufferTargets.delete(key); // three makes one on first use
+      } else return;
+      st.eyeFbAt = i;
+    } catch (e) { /* private API moved: one shared target, as before */ }
   }
   function forEyes(st, fn) {
     try { for (let i = 0; i < 2; i++) { setEyeViewport(st, i); fn(i); } }

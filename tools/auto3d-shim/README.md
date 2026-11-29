@@ -363,7 +363,7 @@ only once decoded (`decoding = 'sync'`): inserted earlier, its box paints its ba
 | the same, with a node that carries a history from frame to frame (`TRAANode`, `TAAUNode`, `AfterImageNode`, `RecurrentDenoiseNode`, `TemporalReprojectNode`) or makes its own stereo pair (`StereoPassNode`, `AnaglyphPassNode`, `ParallaxBarrierPassNode`, `StereoCompositePassNode`) | **2D**, reported `flat` with `WebGPU RenderPipeline with a node of type … — not split (…)`. Harness case `three-webgpu-chain-temporal` |
 | `WebGPURenderer` + the page's own chain of top-level `render()` calls into targets, then a quad to the screen | **2D**, reported `flat` with `WebGPU post chain drawn as top-level render() calls into targets — not split …` |
 | `WebGPURenderer` newer than the last verified revision (`GPU_VERIFIED`, r187) | **3D** since v0.7.3, with one console note (`WebGPURenderer r188 is newer than the last verified r187; converting …`), as long as every hook the driver uses is present. Through v0.7.2 a revision ceiling (r186) left every newer release 2D, which is how threejs.org's `webgpu_loader_gltf` went 2D when the examples moved to r187. Harness case `three-webgpu-newer` |
-| `WebGPURenderer` from a build that dropped three's module-level `register` event (tree-shaken side effects: lepoly.com, r187 through Vite / Rolldown), so no revision is ever known | **3D** since v0.8.3: the renderer still announces itself from its constructor, which three does from r178 on only, so it is gated on the hooks alone, with one console note (`WebGPURenderer r? (revision not announced): …; converting`). Harness case `three-webgpu-norev` (the test page's `?norev=1` drops the event). Before: 2D, `WebGPURenderer r? — the driver needs r178 or later` |
+| `WebGPURenderer` from a build that dropped three's module-level `register` event (tree-shaken side effects: lepoly.com, r187 through Vite / Rolldown), so no revision is ever known | **3D** since v0.9.2 (v0.8.3 behind `gpuUnannounced`, off: one eye came out blank; fixed by a frame-buffer target per eye, `gpuEyeFb`): the renderer still announces itself from its constructor, which three does from r178 on only, so it is gated on the hooks alone, with one console note (`WebGPURenderer r? (revision not announced): …; converting`). Harness case `three-webgpu-norev` (the test page's `?norev=1` drops the event). Before: 2D, `WebGPURenderer r? — the driver needs r178 or later` |
 | `WebGPURenderer` below r178 (never announced in practice), or one missing a hook the driver uses (the common `Renderer` API, `hasInitialized()` / `_initialized`, `needsFrameBufferTarget` / `_getFrameBufferTarget()`) | **2D**, reported `flat` with the reason, naming what is missing (`WebGPURenderer r190 without what the driver uses: …`). Nothing on the renderer or its canvas is touched. Harness cases `p-webgpu`, `p-webgpu-api` |
 | r104 and older, OffscreenCanvas / worker rendering | **2D** / not seen |
 | a second renderer in the same document | 2D (one converted canvas per document) |
@@ -1576,6 +1576,33 @@ On the camera rig that is `metersToVirtual` (it scales both); on the display rig
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
 
+### v0.9.2: a frame-buffer target per eye (three.js `WebGPURenderer`); the asset hub converts
+
+The v0.8.3 open item, understood. On three's frame-buffer path (`WebGPURenderer` with tone mapping or an
+output colour space, the usual case) every screen `render()` draws into ONE intermediate frame-buffer
+target, which three clears WHOLE (`loadOp: 'clear'` ignores the scissor), and an output quad then copies
+it into the viewport. Per eye, a frame with two clearing screen passes (the asset hub: layer masks 21,
+then 10) cleared the target the other eye had just filled, so one eye's output copied an empty picture:
+the left eye blank, the right complete. In 2D there is one view, so nothing is lost. The frame-number
+dependence noted in v0.8.3 was three making (or not) that shared target, not the cause.
+
+- **`eyeFrameBuffer` (three-adapter, `gpuEyeFb`, on):** each eye gets a frame-buffer target of its own,
+  swapped into three's `_frameBufferTargets` map (keyed by the output target) before the eye's passes;
+  three makes the second one on first use and keeps an output quad per target (`_quadCache`). Only where
+  that map and cache exist (r18x); r178–r181 builds with a single `_quad` keep the shared target (their
+  output node is cached per texture, so swapping blanks the left eye instead). A thrown access (the
+  private API moved) falls back to the shared target.
+- **`gpuUnannounced` is on by default (v0.9.2):** an unannounced `WebGPURenderer` converts on the driver's hooks.
+- **Panel (Leia SR, runtime 2.63.2, 2026-11-28/29):** lepoly.com's embed of a car (r187, unannounced):
+  both eyes complete, seated Pass on v0.8.5 + this change (core glass 33 % in front, 7.24 units); not re-seated after the rebase onto v0.9.1; Byungju confirmed lepoly in 3D on the panel on this branch (2026-11-29): depth good, no flicker.
+  Before (v0.7.x branch, same fix absent): seated "foggy, not crisp, hurts your eyes": one eye blank.
+- **Harness:** the three.js WebGPU cases (`three-webgpu*`, `p-three-webgpu`) pass on the default r180
+  (no `_quadCache`: unchanged path) and on r187 (`THREE_VERSION=0.187.0 node deps.mjs`: the per-eye
+  path). No harness page draws the hub's two clearing passes yet; the panel is the check.
+- **Known (not changed here):** the hub's car runs about 13–15 fps in 3D on the panel box (the guard
+  only notes it now); halving the eye pixels did not raise it (v0.7.x experiment), so the cost is not
+  resolution.
+
 ### v0.9.1: the GL level keeps a square shadow map out of the eyes
 
 **The defect (seen on the panel).** A model viewer in a narrow window (its canvas about square) showed large blocky,
@@ -1749,7 +1776,7 @@ replayed with the state it ran with; the scene camera is the stereo draw that dr
 last; and the scale waits for a page that is still loading (`scaleLoadMaxMs`, a camera whose `far` is
 not finite yet bounds nothing). Cases `three-webgpu-norev`, `a-gizmo`.
 
-**Known open (v0.8.3): the unannounced-`WebGPURenderer` asset hub is not converted.** What was
+**Known open (v0.8.3), resolved in v0.9.2 (see there): the unannounced-`WebGPURenderer` asset hub is not converted.** What was
 established on the panel (2026-11-28), for whoever picks it up:
 
 - The page draws two full-view, clearing screen passes per frame with the same scene and camera
