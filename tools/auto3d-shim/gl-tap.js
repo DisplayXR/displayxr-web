@@ -398,9 +398,12 @@ function dxrGlTap(core) {
     // read from that copy with the draw's own vertex layout: up to VERTS_PER_DRAW of its first vertices,
     // transformed by the clip matrix, go to F.verts as [u, v, w] (clip x, y, w). Queries only on the
     // client-side vertex state; nothing waits on the GPU.
-    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 8; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (v0.8.3);
+    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 48; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (v0.8.3);
     // the labels' nearest surface reads LABEL_VERTS more, spread over the whole kept head (F.lverts: more than a corner of each tile)
     const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
+    // beyond the head: SPREAD_N slices of SPREAD_B bytes spread evenly over the rest of a big upload, so the labels'
+    // nearest surface sees the whole tile (a tall building is often far into a photogrammetry tile's vertex data)
+    const SPREAD_N = 96, SPREAD_B = 64, bufSpread = new WeakMap();
     let arrayBuf = null;
     try { arrayBuf = G.getParameter(G.ARRAY_BUFFER_BINDING); } catch (e) { /* ignore */ }
     def('bindBuffer', function (t, b) { if (t === G.ARRAY_BUFFER) { arrayBuf = b; SH.arrayBuf = b; } else if (t === G.UNIFORM_BUFFER) SH.ubo = b; return O.bindBuffer.call(G, t, b); });
@@ -442,13 +445,20 @@ function dxrGlTap(core) {
           if (d && typeof d === 'object' && arguments.length <= 3) {
             const u8 = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, Math.min(d.byteLength, HEAD_BYTES)) : new Uint8Array(d, 0, Math.min(d.byteLength, HEAD_BYTES));
             bufHead.set(arrayBuf, u8.slice());
-          } else bufHead.delete(arrayBuf);
+            const all = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
+            if (all.length > HEAD_BYTES + SPREAD_B) {
+              const offs = new Int32Array(SPREAD_N), data = new Uint8Array(SPREAD_N * SPREAD_B), span = all.length - HEAD_BYTES - SPREAD_B;
+              for (let i = 0; i < SPREAD_N; i++) { const o = HEAD_BYTES + Math.floor(span * (i + 0.5) / SPREAD_N); offs[i] = o; data.set(all.subarray(o, o + SPREAD_B), i * SPREAD_B); }
+              bufSpread.set(arrayBuf, { offs, data });
+            } else bufSpread.delete(arrayBuf);
+          } else { bufHead.delete(arrayBuf); bufSpread.delete(arrayBuf); }
           layouts.delete(arrayBuf);
         } catch (e) { /* ignore */ }
       }
       return O.bufferData.apply(G, arguments);
     });
     def('bufferSubData', function (t, off, d) {
+      if (t === G.ARRAY_BUFFER && arrayBuf) bufSpread.delete(arrayBuf); // its slices may be stale: the head alone from now
       if (t === G.ARRAY_BUFFER && arrayBuf && off < HEAD_BYTES) {
         try {
           const h = bufHead.get(arrayBuf);
@@ -508,6 +518,18 @@ function dxrGlTap(core) {
             for (let i = 0, j = 0; j < nf && i < n; i += step, j++) put(j, i);
             const stepL = Math.max(1, Math.floor(all / LABEL_VERTS));
             for (let i = 0, j = 0; j < nl && i < all; i += stepL, j++) put(nf + j, i);
+            const sp = bufSpread.get(buf), elem = T0[0] * size;
+            if (sp && elem <= SPREAD_B) {
+              const extra = [];
+              for (let c = 0; c < SPREAD_N; c++) {
+                const o0 = sp.offs[c], i = Math.ceil((o0 - off) / st), at = off + i * st;
+                if (at + elem > o0 + SPREAD_B) continue;
+                const v = [0, 0, 0, 1], dvs = new DataView(sp.data.buffer, c * SPREAD_B, SPREAD_B);
+                for (let k = 0; k < Math.min(4, size); k++) { let x = dvs[T0[1]](at - o0 + k * T0[0], true); if (norm && T0[2]) x = Math.max(-1, x / T0[2]); v[k] = x; }
+                extra.push(v);
+              }
+              if (extra.length) { const Q = new Float32Array(P.length + extra.length * 4); Q.set(P); extra.forEach((v, j) => Q.set(v, P.length + j * 4)); Q.nFocus = nf; P = Q; }
+            }
           }
         }
         L.set(key, P);
@@ -574,7 +596,7 @@ function dxrGlTap(core) {
     // Vertices at the screen's corners (a full-screen pass) are not moved. The shadow program gets the
     // page's uniform values (read back when the page changed them: getUniform), its attribute locations and
     // uniform-block bindings. A shader that cannot be wrapped (no plain main()) keeps the labels at the glass.
-    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 90, LABEL_ABOVE = 20, LABEL_SOFT = 1; // px of the drawing buffer; n per 100 px
+    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 0.14, LABEL_ABOVE = 0.03, LABEL_SOFT_X = 12, LABEL_SOFT_Y = 8, LABEL_LIFT = 0.004; // NDC (resolution- and store-independent); n per NDC unit outside the footprint
     const BLEND_IX = SAVE_ENABLES.indexOf('BLEND');
     const labelProgs = new WeakMap(); // page program -> { sp, ent: [[locPage, locShadow, type, size]], l, d, dirty } | { failed }
     // the wrapped vertex shader: dxr_d holds the eye's NDC shift per CELL (LABEL_COLS x LABEL_BANDS, 4 columns a
@@ -666,43 +688,43 @@ function dxrGlTap(core) {
     }
     // this frame's cells: per cell centre, the NEARNESS n = 1 − C / w (the shift is k · n) a label there takes:
     // the nearest sampled surface it may stand over, each sample counted as farther the further it lies
-    // outside that footprint (LABEL_SOFT of n per 100 canvas px). The footprint: half a cell to each side,
-    // LABEL_BELOW px under the label (what it names stands under it: an icon, then its text, over the point),
-    // LABEL_ABOVE px over it. A soft footprint, not a hard window: a sample that walks into it while the map
+    // outside that footprint (LABEL_SOFT_X / _Y of n per NDC unit). The footprint, in NDC (a share of the view, never
+    // drawing-buffer pixels: the store is 2:1 and its size follows the panel): half a cell to each side, LABEL_BELOW
+    // under the label (what it names stands under it: an icon, then its text, over the point), LABEL_ABOVE over it. A soft footprint, not a hard window: a sample that walks into it while the map
     // pans raises the label gradually instead of in one step. Brought LABEL_MARGIN nearer.
     function cellsOf(f, C) {
       if (f.cells && f.cellsC === C) return f.cells;
-      const NB = LABEL_BANDS, NC = LABEL_COLS, W2 = dbw() / 2, H2 = dbh() / 2;
+      const NB = LABEL_BANDS, NC = LABEL_COLS;
       const P = [];
       for (const q of f.lverts) {
         const z = q[2];
         if (!(z > 0)) continue;
         const x = q[0] / z, y = q[1] / z;
         if (x < -1.05 || x > 1.05 || y < -1.05 || y > 1.05) continue;
-        P.push(x * W2, y * H2, 1 - C / (z * (1 - LABEL_MARGIN)));
+        P.push(x, y, 1 - C / (z * (1 - LABEL_MARGIN)));
       }
       if (P.length < 9) { f.cells = null; return null; }
       // only the nearest sample of each 1/32 x 1/24 bin of the screen goes on (thousands of samples, a few
       // hundred bins: the footprint search below is per cell x bin, not per cell x sample)
       { const BX = 32, BY = 24, best = new Map();
-        for (let i = 0; i < P.length; i += 3) { const k = Math.min(BY - 1, Math.max(0, Math.floor((P[i + 1] / H2 * 0.5 + 0.5) * BY))) * BX + Math.min(BX - 1, Math.max(0, Math.floor((P[i] / W2 * 0.5 + 0.5) * BX))); const o = best.get(k); if (o === undefined || P[i + 2] < P[o + 2]) best.set(k, i); }
+        for (let i = 0; i < P.length; i += 3) { const k = Math.min(BY - 1, Math.max(0, Math.floor((P[i + 1] * 0.5 + 0.5) * BY))) * BX + Math.min(BX - 1, Math.max(0, Math.floor((P[i] * 0.5 + 0.5) * BX))); const o = best.get(k); if (o === undefined || P[i + 2] < P[o + 2]) best.set(k, i); }
         const Q = []; for (const i of best.values()) Q.push(P[i], P[i + 1], P[i + 2]); P.length = 0; P.push(...Q); }
-      const RX = W2 / NC, out = new Float64Array(NB * NC), g = LABEL_SOFT / 100;
+      const RX = 1 / NC, out = new Float64Array(NB * NC);
       for (let b = 0; b < NB; b++) {
-        const cy = ((b + 0.5) / NB * 2 - 1) * H2;
+        const cy = (b + 0.5) / NB * 2 - 1;
         for (let c = 0; c < NC; c++) {
-          const cx = ((c + 0.5) / NC * 2 - 1) * W2;
+          const cx = (c + 0.5) / NC * 2 - 1;
           let v = Infinity;
           for (let i = 0; i < P.length; i += 3) {
             const dx = Math.abs(P[i] - cx) - RX, dy = cy - P[i + 1];
-            const pen = (dx > 0 ? dx : 0) + (dy >= 0 ? (dy > LABEL_BELOW ? dy - LABEL_BELOW : 0) : (-dy > LABEL_ABOVE ? -dy - LABEL_ABOVE : 0));
-            const n = P[i + 2] + g * pen;
+            const pen = LABEL_SOFT_X * (dx > 0 ? dx : 0) + LABEL_SOFT_Y * (dy >= 0 ? (dy > LABEL_BELOW ? dy - LABEL_BELOW : 0) : (-dy > LABEL_ABOVE ? -dy - LABEL_ABOVE : 0));
+            const n = P[i + 2] + pen;
             if (n < v) v = n;
           }
           // the surface plane (the adapter's: the ground around the centre of the view, in this frame's camera) at the
           // bottom of the footprint: a label is never behind the ground it stands on where no vertex was sampled
           const gp = T.ground;
-          if (gp) { const gx = cx / W2, gy = (cy - LABEL_BELOW) / H2, den = 1 - gp.a * gx - gp.b * gy; if (den > 1e-3) { const wg = gp.c / den; if (wg > 0) v = Math.min(v, 1 - C / (wg * (1 - LABEL_MARGIN))); } }
+          if (gp) { const gx = cx, gy = cy - LABEL_BELOW, den = 1 - gp.a * gx - gp.b * gy; if (den > 1e-3) { const wg = gp.c / den; if (wg > 0) v = Math.min(v, 1 - C / (wg * (1 - LABEL_MARGIN))); } }
           out[b * NC + c] = v;
         }
       }
@@ -711,7 +733,7 @@ function dxrGlTap(core) {
       // fast the shift changes across the screen, so the two ends of one label move alike (one coherent object).
       const sm = new Float64Array(NB * NC);
       for (let b = 0; b < NB; b++) {
-        const r = b * NC, d = (c) => Math.min(out[r + Math.max(0, c - 1)], out[r + c], out[r + Math.min(NC - 1, c + 1)]);
+        const r = b * NC, d = (c) => out[r + c];
         const dl = []; for (let c = 0; c < NC; c++) dl.push(d(c));
         for (let c = 0; c < NC; c++) sm[r + c] = (dl[Math.max(0, c - 1)] + 2 * dl[c] + dl[Math.min(NC - 1, c + 1)]) / 4;
       }
@@ -741,7 +763,10 @@ function dxrGlTap(core) {
         O.uniform4f.call(G, L.l, 1, 0, 0, 0);
         for (let i = 0; i < 2; i++) {
           const k = +st.k[i] || 0;
-          for (let j = 0; j < near.length; j++) cellShift[j] = k * near[j];
+          // ... and LABEL_LIFT of NDC disparity nearer still (half per eye, crossed): the sampled surface is a few
+          // vertices per tile, the surface between them can be a little nearer than the nearest one sampled
+          const lift = k > 0 ? -LABEL_LIFT / 2 : k < 0 ? LABEL_LIFT / 2 : 0;
+          for (let j = 0; j < near.length; j++) cellShift[j] = k * near[j] + lift;
           O.uniform4fv.call(G, L.d, cellShift);
           const x0 = i * W / 2;
           O.viewport.call(G, x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
@@ -785,7 +810,7 @@ function dxrGlTap(core) {
                   // the point's own homogeneous weight: (u, v, w) scaled back to a weight of 1, so depths compare
                   const pt = [(m[0] * x + m[4] * y + m[8] * z + m[12] * q) / q, (m[1] * x + m[5] * y + m[9] * z + m[13] * q) / q, (m[3] * x + m[7] * y + m[11] * z + m[15] * q) / q];
                   if (i / 4 < Pp.nFocus) { f.verts.push(pt); if (f.wq.length < 64) f.wq.push(q); }
-                  if (T.labels && f.lverts.length < 8192) f.lverts.push(pt);
+                  if (T.labels && f.lverts.length < 16384) f.lverts.push(pt);
                 }
               }
               break;

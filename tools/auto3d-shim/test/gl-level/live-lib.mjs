@@ -7,14 +7,14 @@ const WIN = process.platform === 'win32';
 export const CHROME = process.env.CHROME || (WIN ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function launch({ inject = [], width = 1280, height = 720, headed = false, extraArgs = [] } = {}) {
+export async function launch({ inject = [], width = 1280, height = 720, headed = false, extraArgs = [], dsf = 1 } = {}) {
   const args = [`--use-angle=${WIN ? 'd3d11' : 'vulkan'}`, '--enable-gpu', '--ignore-gpu-blocklist', `--window-size=${width},${height + 80}`,
-    '--hide-scrollbars', '--force-device-scale-factor=1', '--disable-features=OpenXR,WebXR', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--lang=en-US', ...extraArgs];
+    '--hide-scrollbars', `--force-device-scale-factor=${dsf}`, '--disable-features=OpenXR,WebXR', '--mute-audio', '--no-first-run', '--no-default-browser-check', '--lang=en-US', ...extraArgs];
   if (headed) args.push('--window-position=-32000,-32000');
   const browser = await puppeteer.launch({ executablePath: CHROME, headless: !headed, args, defaultViewport: null });
   const UA = (await browser.userAgent()).replace('HeadlessChrome', 'Chrome');
   const page = await (await browser.createBrowserContext()).newPage();
-  await page.setViewport({ width, height, deviceScaleFactor: 1 });
+  await page.setViewport({ width, height, deviceScaleFactor: dsf });
   await page.setUserAgent(UA);
   for (const src of inject) await page.evaluateOnNewDocument(src);
   const log = [];

@@ -974,12 +974,15 @@ coordinates and a data texture) is drawn through a shadow program: the page's ve
 `main()` wrapped, which moves `gl_Position.x` by an NDC shift read bilinearly from a per-eye table of
 16 × 24 screen cells, and the page's fragment shader (uniform values copied over with `getUniform`
 when the page changed them, attribute locations and uniform-block bindings kept). A cell's shift is
-the disparity of the nearest surface a label there may stand over: this frame's vertex samples within
-a soft footprint (half a cell to each side, 90 px under the label, 20 px over it; a sample outside it
-counts as farther the further out it lies, so one that walks in during a pan raises the label
-gradually), floored by the surface plane at the bottom of the footprint, brought 3 % nearer, then a
-min-and-blur over neighbouring cells (each blurred value stays as near as its own cell, and the shift
-cannot change fast across a label: its glyphs move alike). Limits: the tap cannot tell where a label
+the disparity of the nearest surface a label there may stand over: this frame's label vertex samples
+(48 a draw, from the kept head of each vertex buffer and from 96 slices spread over the rest of a big
+upload, so a tower deep in a photogrammetry tile is seen) within a soft footprint in NDC, never in
+drawing-buffer pixels (half a cell to each side, 0.14 under the label, 0.03 over it; a sample outside
+it counts as farther the further out it lies), floored by the surface plane at the bottom of the
+footprint, brought 3 % nearer and LABEL_LIFT (0.004 of NDC disparity) nearer still, then a vertical
+min and a [1 2 1] blur over neighbouring cells. (v0.8.3+ first cut measured its footprint in drawing-
+buffer pixels: on the panel's 2:1 store of 4152 × 1581 it was a third of the size tuned headless, and
+the labels landed 2–3 px BEHIND the ground; panel atlas check, 2026-11-28.) Limits: the tap cannot tell where a label
 is or which quads form it (the page's shader places them), so the depth is that of the nearest
 surface in the label's screen region, not of the object it names: a label next to a much nearer
 building floats at that building's depth; the field is smooth, so the two ends of one label can
