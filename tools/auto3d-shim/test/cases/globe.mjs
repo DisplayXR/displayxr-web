@@ -78,7 +78,7 @@ export default function cases({ P, NEW }) {
       url: P + 'globe-tiles.html', shim: NEW, cfg, fake,
       async run(page, h) {
         const ok = await live(page);
-        await page.waitForFunction(() => window.__frozen, { timeout: 15000 }).catch(() => {}); // the tiles' buffers were streamed again by now
+        await page.waitForFunction(() => window.__frozen, { timeout: 40000 }).catch(() => {}); // the tiles' buffers were streamed again by now
         const st = await stateOf(page);
         const g1 = ok ? await grab(page) : null;
         // a scripted zoom out (globe scale) and in (street scale), the page drawing on demand
@@ -124,11 +124,111 @@ export default function cases({ P, NEW }) {
       },
     },
     {
+      id: 'g-globe-zoom', name: 'globe page, wheel zoom (the camera eases over several frames, one frame drawn per step), a tracked viewer whose head sways (the eye pair moves every frame) and session frames dispatched BEFORE the page frames: every frame is sheared with the focus of ITS OWN camera, so the surface at the centre stays at the glass through the zoom (no two-step jump), and no replay is issued while the page draws',
+      // ZOOM_AB=off: the v0.8.3 behaviour (globeFocusFollow false) for the before / after table (TABLE=1)
+      url: P + 'globe-tiles.html?clear=1', shim: NEW, cfg: process.env.ZOOM_AB === 'off' ? { ...cfg, globeFocusFollow: false } : cfg, fake: { ...fake, headSway: +(process.env.SWAY || 0.05), sessionFirst: true },
+      async run(page, h) {
+        const ok = await live(page);
+        await page.waitForFunction(() => window.__frozen, { timeout: 40000 }).catch(() => {});
+        await h.sleep(800);
+        // per page frame, in its drawing task: the disparity of the ground just below the centre of the
+        // view (block-matched between the halves of the drawing buffer), the camera, the focus used
+        await page.evaluate(() => {
+          window.__zrows = [];
+          window.__afterDraw = (gl, cam) => {
+            const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, E = W / 2, y0 = (H >> 1) - 26, bh = 24, x0 = (E >> 1) - 64, bw = 128, S = 40; // centred, just below the centre (the pin and label of the centre anchor sit above it)
+            const px = new Uint8Array(W * bh * 4); gl.readPixels(0, y0, W, bh, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const L = (x, y) => { const i = (y * W + x) * 4; return 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; };
+            const cost = []; for (let d = -S; d <= S; d++) { let e = 0; for (let y = 0; y < bh; y++) for (let x = x0; x < x0 + bw; x++) { const a = L(x, y) - L(E + x + d, y); e += a * a; } cost.push(e); }
+            let b = 0; for (let i = 1; i < cost.length; i++) if (cost[i] < cost[b]) b = i;
+            const sub = b > 0 && b < cost.length - 1 ? 0.5 * (cost[b - 1] - cost[b + 1]) / (cost[b - 1] - 2 * cost[b] + cost[b + 1] || 1) : 0;
+            const g = window.__dxrGlobe.states().find((s) => s.recognised);
+            window.__zrows.push({ frame: cam.frame, dist: cam.dist, d: b - S + sub, k: g && g.stereo ? g.stereo.k.slice() : null });
+          };
+          window.__dxrGlobe.zlog(true);
+        });
+        const t0 = await page.evaluate(() => performance.now());
+        // one wheel step in (x0.67), settle, one step out, settle
+        await page.mouse.move(640, 360);
+        await page.mouse.wheel({ deltaY: -200 }); await h.sleep(900);
+        await page.mouse.wheel({ deltaY: 200 }); await h.sleep(900);
+        if (process.env.KEEP) { const png = await page.evaluate(() => document.getElementById('gl').toDataURL('image/png')); mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, 'g-globe-zoom-end.png'), Buffer.from(png.split(',')[1], 'base64')); }
+        const res = await page.evaluate(() => { const z = window.__dxrGlobe.zlog(false); window.__afterDraw = null; return { rows: window.__zrows, zlog: z, A: window.__dxrAuto3D.state().renderers.find((r) => r.engine === 'WebGL globe') }; });
+        return { live: ok, t0, ...res };
+      },
+      check(r, t) {
+        t('converted', r.live, '');
+        const rows = r.rows || [], pageLog = (r.zlog || []).filter((z) => !z.replay), reps = (r.zlog || []).filter((z) => z.replay && !z.fix), fixes = (r.zlog || []).filter((z) => z.fix);
+        // page frames in order: zlog's non-replay entries are the same frames as the page's rows
+        const n = Math.min(rows.length, pageLog.length);
+        const tab = [];
+        for (let i = 0; i < n; i++) {
+          const a = rows[rows.length - n + i], z = pageLog[pageLog.length - n + i], k = a.k ? a.k[1] - a.k[0] : 0; // the pair's shear difference: content at depth z sits at k · (1 − C / z) of NDC disparity
+          tab.push({ frame: a.frame, kL: a.k ? +a.k[0].toFixed(5) : null, camera: +a.dist.toFixed(1), focusOfThisFrame: +z.C.toFixed(1), focusUsed: z.used != null ? +z.used.toFixed(1) : null, errPx: z.used ? +(k * (1 - z.used / z.C) * 320).toFixed(2) : null, redrawn: !!z.fixed, centreDisparityPx: +a.d.toFixed(2) });
+        }
+        if (process.env.TABLE) console.table(tab);
+        t(`the wheel zoom drew several eased frames (${tab.length})`, tab.length >= 10, String(tab.length));
+        const bad = tab.filter((x) => x.focusUsed == null || (Math.abs(x.focusUsed / x.focusOfThisFrame - 1) > 0.01 && !x.redrawn));
+        t(`every page frame was sheared with the focus of its own camera (within 1 %, the re-draw threshold: ~0.15 px at the centre; or drawn again at once with it: ${fixes.length} of ${tab.length})`, tab.length > 0 && bad.length === 0 && fixes.length <= tab.length / 4, `${bad.length} of ${tab.length} off: ${JSON.stringify(bad.slice(0, 6))}`);
+        const d = tab.map((x) => x.centreDisparityPx), worst = d.reduce((m, x) => Math.max(m, Math.abs(x)), 0);
+        t('the ground at the centre stays at the glass through the zoom (|disparity| <= 1 px in every page frame)', tab.length > 0 && worst <= 1, `worst ${worst.toFixed(2)} px; ${JSON.stringify(d)}`);
+        // an eye-pair replay less than 50 ms after a page frame: the page was still drawing (a replay ahead of the
+        // gesture's first frame cannot be avoided: nothing says the page is about to draw)
+        const during = reps.filter((z) => pageLog.some((p) => z.t - p.t > 0 && z.t - p.t < 50));
+        t('no eye-pair replay while the page is drawing its own frames', during.length === 0, `${reps.length} eye-pair replays, ${during.length} within 50 ms after a page frame (focus re-draws: ${fixes.length})`);
+      },
+    },
+    {
+      // COST_AB=off: the shim's globe route off (the page as it is, 2D); COST_AB=v083: the v0.8.3 focus (one frame late);
+      // default: as shipped. Reports the page frame's cost (its draw call + the tap's work in that task, the GPU
+      // waited for with finish()) and the replays issued between page frames, during three wheel steps in and out.
+      id: 'g-globe-zoom-cost', name: 'globe page, wheel zoom: what a converted frame costs (CPU + GPU of the page\'s drawing task) and how many replays the gesture adds; reported, judged only loosely',
+      url: P + 'globe-tiles.html?clear=1', shim: process.env.COST_AB === 'off' ? [] : NEW,
+      cfg: process.env.COST_AB === 'off' ? cfg : process.env.COST_AB === 'v083' ? { ...cfg, globeFocusFollow: false } : cfg,
+      fake: { ...fake, headSway: 0.05, sessionFirst: true },
+      async run(page, h) {
+        const off = process.env.COST_AB === 'off';
+        const ok = off ? true : await live(page);
+        await page.waitForFunction(() => window.__frozen, { timeout: 40000 }).catch(() => {});
+        await h.sleep(800);
+        await page.evaluate(() => {
+          window.__cost = []; let t0 = 0;
+          window.__beforeDraw = () => { t0 = performance.now(); };
+          // queued after the tap's end-of-frame microtask (FIFO): the measure includes it (and a re-draw it issues)
+          window.__afterDraw = (gl) => { const td = performance.now(); queueMicrotask(() => { const t1 = performance.now(); gl.finish(); window.__cost.push([t1 - t0, performance.now() - t0, performance.now(), td - t0]); }); };
+          if (window.__dxrGlobe && window.__dxrGlobe.zlog) window.__dxrGlobe.zlog(true);
+        });
+        await page.mouse.move(640, 360);
+        // PROFILE=1: a CPU profile of the gesture, self time by function (top 25) — where a converted frame's time goes
+        const cdp = process.env.PROFILE ? await page.createCDPSession() : null;
+        if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start'); }
+        for (const dy of [-200, -200, -200, 200, 200, 200]) { await page.mouse.wheel({ deltaY: dy }); await h.sleep(450); }
+        await h.sleep(600);
+        if (cdp) {
+          const { profile: p } = await cdp.send('Profiler.stop');
+          const self = new Map(), byId = new Map(p.nodes.map((n) => [n.id, n])), dt = new Map();
+          for (let i = 0; i < p.samples.length; i++) dt.set(p.samples[i], (dt.get(p.samples[i]) || 0) + (p.timeDeltas[i] || 0));
+          for (const [id, us] of dt) { const n = byId.get(id), k = `${n.callFrame.functionName || '(anon)'} :${n.callFrame.lineNumber}`; self.set(k, (self.get(k) || 0) + us); }
+          console.table([...self].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, us]) => ({ fn: k, ms: +(us / 1000).toFixed(1) })));
+        }
+        return { live: ok, off, ...(await page.evaluate(() => { const z = window.__dxrGlobe && window.__dxrGlobe.zlog ? window.__dxrGlobe.zlog(false) : null; window.__afterDraw = window.__beforeDraw = null; return { cost: window.__cost, zlog: z }; })) };
+      },
+      check(r, t) {
+        const pick = (j) => (r.cost || []).map((x) => x[j]).sort((a, b) => a - b), cpu = pick(0), c = pick(1), q = (a, f) => a.length ? +a[Math.min(a.length - 1, Math.floor(f * a.length))].toFixed(2) : NaN;
+        const ts = (r.cost || []).map((x) => x[2]), gaps = ts.slice(1).map((x, i) => x - ts[i]).filter((g) => g < 100).sort((a, b) => a - b);
+        const z = r.zlog || [], reps = z.filter((x) => x.replay && !x.fix).length, fixes = z.filter((x) => x.fix).length, pf = z.filter((x) => !x.replay).length;
+        const sum = { mode: process.env.COST_AB || 'shipped', pageFrames: c.length, drawCallMedianMs: q(pick(3), 0.5), cpuMedianMs: q(cpu, 0.5), cpuP90Ms: q(cpu, 0.9), withGpuMedianMs: q(c, 0.5), withGpuP90Ms: q(c, 0.9), frameGapMedianMs: q(gaps, 0.5), replaysBetweenFrames: reps, focusRedraws: fixes, tapPageFrames: pf };
+        if (process.env.TABLE) console.table([sum]);
+        t(`the zoom drew page frames (${c.length}) ${JSON.stringify(sum)}`, c.length >= 20, '');
+        if (!r.off) t('converted', r.live, '');
+      },
+    },
+    {
       id: 'g-globe-golive-off', name: 'globe page: the layer follows a committed side-by-side frame under the cover (go-live), and turning off (Ctrl+Alt+3) never shows a raw pair; the page is idle (render on demand) throughout, so both rely on replay',
       url: P + 'globe-tiles.html', shim: NEW, cfg, fake, commits: true,
       async run(page, h) {
         const ok = await live(page);
-        await page.waitForFunction(() => window.__frozen, { timeout: 15000 }).catch(() => {});
+        await page.waitForFunction(() => window.__frozen, { timeout: 40000 }).catch(() => {});
         await h.sleep(800); // idle: nothing draws now but our replays
         const framesBefore = await page.evaluate(() => window.__frames);
         await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.press('Digit3'); await page.keyboard.up('Alt'); await page.keyboard.up('Control');

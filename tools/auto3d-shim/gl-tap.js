@@ -76,7 +76,7 @@ function dxrGlTap(core) {
     let taint = new WeakSet(); // textures this tap filled side by side (cleared when stereo ends: clearTaint)
     const T = {
       stereo: null, frames: 0, F: null, sampleVerts: true,
-      uninstall() { for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
+      uninstall() { try { flushEye(); } catch (e) { /* lost */ } for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
     };
     // Every wrapper records its call while recording is on (T.record), for replay() (below).
     const def = (name, fn) => {
@@ -84,10 +84,10 @@ function dxrGlTap(core) {
       if (typeof orig !== 'function') return;
       O[name] = orig;
       const rec = !NO_REPLAY.test(name);
-      const w = function () { if (recOn && rec && !replaying) record(G, name, arguments); return fn.apply(this, arguments); };
+      const f = fn || orig; // no fn: a pass-through (recorded, nothing else)
+      const w = function () { if (recOn && rec && !replaying) record(G, name, arguments); return f.apply(G, arguments); };
       try { Object.defineProperty(G, name, { configurable: true, writable: true, enumerable: false, value: w }); own.push(name); } catch (e) { /* frozen */ }
     };
-    const call = (name, ...a) => O[name].apply(G, a);
 
     // ---- recording and replay
     // REPLAY: a frame the page did not draw (the flip on a page that is idle, the first stereo frame, a
@@ -117,59 +117,86 @@ function dxrGlTap(core) {
       for (let i = 0; i < args.length; i++) a[i] = copyArg(args[i]);
       cur.push(target, name, a);
     }
+    // ---- the context state around a replay, kept as a SHADOW. Every state call the page makes goes through
+    // a wrapper of ours, so the state a replay must put back is known without asking the context: the
+    // shadow is read from the context ONCE (here, at install) and then follows every state call. Asking
+    // the context instead (getParameter, ~130 queries a replay) is a synchronous round trip to the GPU
+    // process each time, ~50 ms a replay in Chrome, and a tracked viewer asks for a replay in nearly every
+    // frame the page itself does not draw.
     const SAVE_ENABLES = ['BLEND', 'DEPTH_TEST', 'CULL_FACE', 'SCISSOR_TEST', 'STENCIL_TEST', 'POLYGON_OFFSET_FILL', 'SAMPLE_ALPHA_TO_COVERAGE', 'DITHER', 'RASTERIZER_DISCARD'].filter((k) => G[k] !== undefined);
-    const SAVE_PARAMS = ['CURRENT_PROGRAM', 'ARRAY_BUFFER_BINDING', 'FRAMEBUFFER_BINDING', 'READ_FRAMEBUFFER_BINDING', 'RENDERBUFFER_BINDING', 'ACTIVE_TEXTURE', 'VIEWPORT', 'SCISSOR_BOX',
-      'BLEND_SRC_RGB', 'BLEND_DST_RGB', 'BLEND_SRC_ALPHA', 'BLEND_DST_ALPHA', 'BLEND_EQUATION_RGB', 'BLEND_EQUATION_ALPHA', 'BLEND_COLOR', 'DEPTH_FUNC', 'DEPTH_WRITEMASK', 'COLOR_WRITEMASK',
-      'CULL_FACE_MODE', 'FRONT_FACE', 'STENCIL_FUNC', 'STENCIL_REF', 'STENCIL_VALUE_MASK', 'STENCIL_FAIL', 'STENCIL_PASS_DEPTH_FAIL', 'STENCIL_PASS_DEPTH_PASS', 'STENCIL_WRITEMASK',
-      'STENCIL_BACK_FUNC', 'STENCIL_BACK_REF', 'STENCIL_BACK_VALUE_MASK', 'STENCIL_BACK_FAIL', 'STENCIL_BACK_PASS_DEPTH_FAIL', 'STENCIL_BACK_PASS_DEPTH_PASS', 'STENCIL_BACK_WRITEMASK',
-      'COLOR_CLEAR_VALUE', 'DEPTH_CLEAR_VALUE', 'STENCIL_CLEAR_VALUE', 'POLYGON_OFFSET_FACTOR', 'POLYGON_OFFSET_UNITS', 'LINE_WIDTH', 'DEPTH_RANGE', 'VERTEX_ARRAY_BINDING', 'UNIFORM_BUFFER_BINDING'].filter((k) => G[k] !== undefined);
+    const ENABLE_IX = new Map(SAVE_ENABLES.map((k, i) => [G[k], i]));
+    const TEX_T = [G.TEXTURE_2D, G.TEXTURE_CUBE_MAP, G.TEXTURE_3D, G.TEXTURE_2D_ARRAY];
+    const TEX_IX = new Map(TEX_T.map((t, i) => [t, i]).filter(([t]) => t !== undefined));
+    const SEED_UNITS = 16;
+    const SH = (() => {
+      const P = (k) => { try { return G[k] === undefined ? undefined : G.getParameter(G[k]); } catch (e) { return undefined; } };
+      const A = (v) => (v && typeof v.length === 'number' ? Array.from(v) : v);
+      const o = {
+        en: SAVE_ENABLES.map((k) => { try { return G.isEnabled(G[k]); } catch (e) { return false; } }),
+        prog: P('CURRENT_PROGRAM'), arrayBuf: P('ARRAY_BUFFER_BINDING'), ubo: P('UNIFORM_BUFFER_BINDING'),
+        fbo: P('FRAMEBUFFER_BINDING'), readFbo: P('READ_FRAMEBUFFER_BINDING'), rb: P('RENDERBUFFER_BINDING'),
+        vao: P('VERTEX_ARRAY_BINDING'), vaoOES: undefined, unit: P('ACTIVE_TEXTURE'), tex: [],
+        vp: A(P('VIEWPORT')), sc: A(P('SCISSOR_BOX')),
+        blendF: [P('BLEND_SRC_RGB'), P('BLEND_DST_RGB'), P('BLEND_SRC_ALPHA'), P('BLEND_DST_ALPHA')], blendE: [P('BLEND_EQUATION_RGB'), P('BLEND_EQUATION_ALPHA')], blendC: A(P('BLEND_COLOR')),
+        depthF: P('DEPTH_FUNC'), depthM: P('DEPTH_WRITEMASK'), colorM: A(P('COLOR_WRITEMASK')), cull: P('CULL_FACE_MODE'), front: P('FRONT_FACE'),
+        // stencil, per face: [func, ref, valueMask, fail, zfail, zpass, writeMask]
+        st: [[P('STENCIL_FUNC'), P('STENCIL_REF'), P('STENCIL_VALUE_MASK'), P('STENCIL_FAIL'), P('STENCIL_PASS_DEPTH_FAIL'), P('STENCIL_PASS_DEPTH_PASS'), P('STENCIL_WRITEMASK')],
+          [P('STENCIL_BACK_FUNC'), P('STENCIL_BACK_REF'), P('STENCIL_BACK_VALUE_MASK'), P('STENCIL_BACK_FAIL'), P('STENCIL_BACK_PASS_DEPTH_FAIL'), P('STENCIL_BACK_PASS_DEPTH_PASS'), P('STENCIL_BACK_WRITEMASK')]],
+        clrC: A(P('COLOR_CLEAR_VALUE')), clrD: P('DEPTH_CLEAR_VALUE'), clrS: P('STENCIL_CLEAR_VALUE'), poly: [P('POLYGON_OFFSET_FACTOR'), P('POLYGON_OFFSET_UNITS')], lineW: P('LINE_WIDTH'), dRange: A(P('DEPTH_RANGE')),
+      };
+      try {
+        for (let u = 0; u < SEED_UNITS; u++) { G.activeTexture(G.TEXTURE0 + u); o.tex.push(TEX_T.map((t, i) => (t === undefined ? null : P(['TEXTURE_BINDING_2D', 'TEXTURE_BINDING_CUBE_MAP', 'TEXTURE_BINDING_3D', 'TEXTURE_BINDING_2D_ARRAY'][i]) || null))); }
+        G.activeTexture(o.unit);
+      } catch (e) { /* lost */ }
+      return o;
+    })();
+    // the shadow setters (wrappers, below): the face of a stencil call
+    const faces = (f) => (f === G.FRONT ? [0] : f === G.BACK ? [1] : [0, 1]);
     function saveState() {
-      const P = (k) => { try { return G.getParameter(G[k]); } catch (e) { return undefined; } };
-      const o = { en: SAVE_ENABLES.map((k) => G.isEnabled(G[k])) };
-      for (const k of SAVE_PARAMS) o[k] = P(k);
-      if (vaoExt) { try { o.vaoOES = G.getParameter(vaoExt.VERTEX_ARRAY_BINDING_OES); } catch (e) { /* ignore */ } }
-      o.tex = [];
-      const n = Math.min(32, Math.max(s.units.length, 1));
-      for (let u = 0; u < n; u++) { call('activeTexture', G.TEXTURE0 + u); o.tex.push([P('TEXTURE_BINDING_2D'), P('TEXTURE_BINDING_CUBE_MAP'), G.TEXTURE_BINDING_3D !== undefined ? P('TEXTURE_BINDING_3D') : null, G.TEXTURE_BINDING_2D_ARRAY !== undefined ? P('TEXTURE_BINDING_2D_ARRAY') : null]); }
-      call('activeTexture', o.ACTIVE_TEXTURE);
+      const o = Object.assign({}, SH);
+      for (const k of ['en', 'vp', 'sc', 'blendF', 'blendE', 'blendC', 'colorM', 'clrC', 'poly', 'dRange']) if (o[k]) o[k] = o[k].slice();
+      o.st = [SH.st[0].slice(), SH.st[1].slice()];
+      o.tex = SH.tex.map((t) => t.slice());
       return o;
     }
     function restoreState(o) {
       const g = G, C = (n, ...a) => { try { (O[n] || g[n]).apply(g, a); } catch (e) { /* ignore */ } };
-      SAVE_ENABLES.forEach((k, i) => C(o.en[i] ? 'enable' : 'disable', g[k]));
+      SAVE_ENABLES.forEach((k, i) => { if (o.en[i] !== SH.en[i]) C(o.en[i] ? 'enable' : 'disable', g[k]); });
       for (let u = 0; u < o.tex.length; u++) {
+        const t = o.tex[u], now = SH.tex[u] || [];
+        if (t.every((x, i) => x === now[i])) continue;
         C('activeTexture', g.TEXTURE0 + u);
-        const t = o.tex[u];
-        C('bindTexture', g.TEXTURE_2D, t[0]); C('bindTexture', g.TEXTURE_CUBE_MAP, t[1]);
-        if (g.TEXTURE_3D !== undefined) { C('bindTexture', g.TEXTURE_3D, t[2]); C('bindTexture', g.TEXTURE_2D_ARRAY, t[3]); }
+        for (let i = 0; i < TEX_T.length; i++) if (TEX_T[i] !== undefined && t[i] !== now[i]) C('bindTexture', TEX_T[i], t[i]);
       }
-      C('activeTexture', o.ACTIVE_TEXTURE);
-      if (o.VERTEX_ARRAY_BINDING !== undefined) C('bindVertexArray', o.VERTEX_ARRAY_BINDING);
+      C('activeTexture', o.unit);
+      if (o.vao !== undefined) C('bindVertexArray', o.vao);
       if (vaoExt && o.vaoOES !== undefined) { try { vaoExt.__dxrOrig.bindVertexArrayOES.call(vaoExt, o.vaoOES); } catch (e) { /* ignore */ } }
-      C('useProgram', o.CURRENT_PROGRAM);
-      C('bindBuffer', g.ARRAY_BUFFER, o.ARRAY_BUFFER_BINDING);
-      if (o.UNIFORM_BUFFER_BINDING !== undefined) C('bindBuffer', g.UNIFORM_BUFFER, o.UNIFORM_BUFFER_BINDING);
-      if (o.READ_FRAMEBUFFER_BINDING !== undefined) { C('bindFramebuffer', 0x8CA8, o.READ_FRAMEBUFFER_BINDING); C('bindFramebuffer', 0x8CA9, o.FRAMEBUFFER_BINDING); }
-      else C('bindFramebuffer', g.FRAMEBUFFER, o.FRAMEBUFFER_BINDING);
-      C('bindRenderbuffer', g.RENDERBUFFER, o.RENDERBUFFER_BINDING);
-      const v = o.VIEWPORT, b = o.SCISSOR_BOX;
+      C('useProgram', o.prog);
+      C('bindBuffer', g.ARRAY_BUFFER, o.arrayBuf);
+      if (o.ubo !== undefined) C('bindBuffer', g.UNIFORM_BUFFER, o.ubo);
+      if (o.readFbo !== undefined) { C('bindFramebuffer', 0x8CA8, o.readFbo); C('bindFramebuffer', 0x8CA9, o.fbo); }
+      else C('bindFramebuffer', g.FRAMEBUFFER, o.fbo);
+      C('bindRenderbuffer', g.RENDERBUFFER, o.rb);
+      const v = o.vp, b = o.sc;
       if (v) C('viewport', v[0], v[1], v[2], v[3]);
       if (b) C('scissor', b[0], b[1], b[2], b[3]);
-      C('blendFuncSeparate', o.BLEND_SRC_RGB, o.BLEND_DST_RGB, o.BLEND_SRC_ALPHA, o.BLEND_DST_ALPHA);
-      C('blendEquationSeparate', o.BLEND_EQUATION_RGB, o.BLEND_EQUATION_ALPHA);
-      if (o.BLEND_COLOR) C('blendColor', o.BLEND_COLOR[0], o.BLEND_COLOR[1], o.BLEND_COLOR[2], o.BLEND_COLOR[3]);
-      C('depthFunc', o.DEPTH_FUNC); C('depthMask', o.DEPTH_WRITEMASK);
-      if (o.COLOR_WRITEMASK) C('colorMask', o.COLOR_WRITEMASK[0], o.COLOR_WRITEMASK[1], o.COLOR_WRITEMASK[2], o.COLOR_WRITEMASK[3]);
-      C('cullFace', o.CULL_FACE_MODE); C('frontFace', o.FRONT_FACE);
-      C('stencilFuncSeparate', g.FRONT, o.STENCIL_FUNC, o.STENCIL_REF, o.STENCIL_VALUE_MASK); C('stencilFuncSeparate', g.BACK, o.STENCIL_BACK_FUNC, o.STENCIL_BACK_REF, o.STENCIL_BACK_VALUE_MASK);
-      C('stencilOpSeparate', g.FRONT, o.STENCIL_FAIL, o.STENCIL_PASS_DEPTH_FAIL, o.STENCIL_PASS_DEPTH_PASS); C('stencilOpSeparate', g.BACK, o.STENCIL_BACK_FAIL, o.STENCIL_BACK_PASS_DEPTH_FAIL, o.STENCIL_BACK_PASS_DEPTH_PASS);
-      C('stencilMaskSeparate', g.FRONT, o.STENCIL_WRITEMASK); C('stencilMaskSeparate', g.BACK, o.STENCIL_BACK_WRITEMASK);
-      if (o.COLOR_CLEAR_VALUE) C('clearColor', o.COLOR_CLEAR_VALUE[0], o.COLOR_CLEAR_VALUE[1], o.COLOR_CLEAR_VALUE[2], o.COLOR_CLEAR_VALUE[3]);
-      C('clearDepth', o.DEPTH_CLEAR_VALUE); C('clearStencil', o.STENCIL_CLEAR_VALUE);
-      C('polygonOffset', o.POLYGON_OFFSET_FACTOR, o.POLYGON_OFFSET_UNITS); C('lineWidth', o.LINE_WIDTH);
-      if (o.DEPTH_RANGE) C('depthRange', o.DEPTH_RANGE[0], o.DEPTH_RANGE[1]);
-      // the shadows follow the restored state
-      s.prog = o.CURRENT_PROGRAM; s.fbo = o.FRAMEBUFFER_BINDING; s.unit = o.ACTIVE_TEXTURE - g.TEXTURE0;
+      C('blendFuncSeparate', o.blendF[0], o.blendF[1], o.blendF[2], o.blendF[3]);
+      C('blendEquationSeparate', o.blendE[0], o.blendE[1]);
+      if (o.blendC) C('blendColor', o.blendC[0], o.blendC[1], o.blendC[2], o.blendC[3]);
+      C('depthFunc', o.depthF); C('depthMask', o.depthM);
+      if (o.colorM) C('colorMask', o.colorM[0], o.colorM[1], o.colorM[2], o.colorM[3]);
+      C('cullFace', o.cull); C('frontFace', o.front);
+      const F0 = o.st[0], B0 = o.st[1];
+      C('stencilFuncSeparate', g.FRONT, F0[0], F0[1], F0[2]); C('stencilFuncSeparate', g.BACK, B0[0], B0[1], B0[2]);
+      C('stencilOpSeparate', g.FRONT, F0[3], F0[4], F0[5]); C('stencilOpSeparate', g.BACK, B0[3], B0[4], B0[5]);
+      C('stencilMaskSeparate', g.FRONT, F0[6]); C('stencilMaskSeparate', g.BACK, B0[6]);
+      if (o.clrC) C('clearColor', o.clrC[0], o.clrC[1], o.clrC[2], o.clrC[3]);
+      C('clearDepth', o.clrD); C('clearStencil', o.clrS);
+      C('polygonOffset', o.poly[0], o.poly[1]); C('lineWidth', o.lineW);
+      if (o.dRange) C('depthRange', o.dRange[0], o.dRange[1]);
+      Object.assign(SH, o);
+      // the older shadows follow the restored state
+      s.prog = o.prog; s.fbo = o.fbo; s.unit = o.unit - g.TEXTURE0; arrayBuf = o.arrayBuf; s.rb = o.rb;
       if (v) s.vp = [v[0], v[1], v[2], v[3]];
       if (b) s.sc = [b[0], b[1], b[2], b[3]];
       s.scOn = o.en[SAVE_ENABLES.indexOf('SCISSOR_TEST')];
@@ -179,14 +206,16 @@ function dxrGlTap(core) {
     // F.replay set); false when there is none.
     T.replay = function () {
       if (!last || replaying || queued || (G.isContextLost && G.isContextLost())) return false;
+      flushEye();
       const saved = saveState();
       replaying = true;
-      F = newF(); F.replay = true;
+      F = newF(true);
       const L = last;
       try {
         for (let i = 0; i < L.length; i += 3) { const tg = L[i], fn = tg[L[i + 1]]; try { fn.apply(tg, L[i + 2]); } catch (e) { /* a deleted object: GL drops the call */ } }
       } finally {
         replaying = false;
+        flushEye();
         restoreState(saved);
         // a replayed call on an object the page has deleted since raises a GL error: never let the page
         // read ours (an engine that checks getError may stop drawing)
@@ -201,14 +230,16 @@ function dxrGlTap(core) {
     Object.defineProperty(T, 'canReplay', { get: () => !!last });
 
     // ---- the page frame
-    let F = null, queued = false;
-    const newF = () => ({ draws: 0, screen: 0, clip: 0, flat: 0, through: 0, skipped: 0, offscreen: 0, tiles: [], verts: [], wq: [], p11: [], stereo: !!T.stereo });
+    let F = null, queued = false, pageSerial = 0;
+    // ps: the page frame's serial (a replay carries the serial of the frame it replays)
+    const newF = (rep) => ({ replay: !!rep, ps: rep ? pageSerial : ++pageSerial, draws: 0, screen: 0, clip: 0, flat: 0, through: 0, skipped: 0, offscreen: 0, tiles: [], verts: [], wq: [], p11: [], stereo: !!T.stereo });
     function touch() {
       if (!F) F = newF();
       if (!queued && !replaying) { queued = true; queueMicrotask(endFrame); }
     }
     function endFrame() {
       queued = false;
+      flushEye();
       const f = F; F = null;
       if (recOn) { if (f && f.screen > 0 && !curBig) last = cur; cur = []; curBig = false; }
       if (!f) return;
@@ -225,12 +256,12 @@ function dxrGlTap(core) {
         z = null;
         try { // a framebuffer made before the tap: ask what is attached
           const prev = s.fbo;
-          if (prev !== f) call('bindFramebuffer', FB, f);
+          if (prev !== f) O.bindFramebuffer.call(G, FB, f);
           const t = G.getFramebufferAttachmentParameter(FB, COLOR0, G.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
           const o = G.getFramebufferAttachmentParameter(FB, COLOR0, G.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
-          if (t === G.RENDERBUFFER && o) { const p = G.getParameter(G.RENDERBUFFER_BINDING); call('bindRenderbuffer', G.RENDERBUFFER, o); z = [G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_WIDTH), G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_HEIGHT)]; call('bindRenderbuffer', G.RENDERBUFFER, p); }
+          if (t === G.RENDERBUFFER && o) { const p = G.getParameter(G.RENDERBUFFER_BINDING); O.bindRenderbuffer.call(G, G.RENDERBUFFER, o); z = [G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_WIDTH), G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_HEIGHT)]; O.bindRenderbuffer.call(G, G.RENDERBUFFER, p); }
           else if (t === G.TEXTURE && o) { z = texSize.get(o) || null; fboColor.set(f, o); }
-          if (prev !== f) call('bindFramebuffer', FB, prev);
+          if (prev !== f) O.bindFramebuffer.call(G, FB, prev);
         } catch (e) { z = null; }
         fboSize.set(f, z);
       }
@@ -245,30 +276,35 @@ function dxrGlTap(core) {
     const targetH = () => (s.fbo ? (sizeOfFbo(s.fbo) || [0, dbh()])[1] : dbh());
 
     // ---- state shadows
-    def('useProgram', function (p) { s.prog = p; return call('useProgram', p); });
-    def('bindFramebuffer', function (t, f) { if (t === FB || t === DRAW_FB) s.fbo = f; return call('bindFramebuffer', t, f); });
-    def('viewport', function (x, y, w, h) { s.vp = [x, y, w, h]; return call('viewport', x, y, w, h); });
-    def('scissor', function (x, y, w, h) { s.sc = [x, y, w, h]; return call('scissor', x, y, w, h); });
-    def('enable', function (c) { if (c === SCISSOR) s.scOn = true; return call('enable', c); });
-    def('disable', function (c) { if (c === SCISSOR) s.scOn = false; return call('disable', c); });
-    def('activeTexture', function (u) { s.unit = u - G.TEXTURE0; return call('activeTexture', u); });
-    def('bindTexture', function (t, x) { if (t === TEX2D) s.units[s.unit] = x; return call('bindTexture', t, x); });
+    def('useProgram', function (p) { if (eye && p !== s.prog) flushMatrices(); s.prog = p; SH.prog = p; return O.useProgram.call(G, p); });
+    def('bindFramebuffer', function (t, f) { if (t === FB || t === DRAW_FB) { s.fbo = f; SH.fbo = f; } if ((t === FB || t === 0x8CA8) && SH.readFbo !== undefined) SH.readFbo = f; return O.bindFramebuffer.call(G, t, f); });
+    def('viewport', function (x, y, w, h) { s.vp = [x, y, w, h]; SH.vp = s.vp; return O.viewport.call(G, x, y, w, h); });
+    def('scissor', function (x, y, w, h) { s.sc = [x, y, w, h]; SH.sc = s.sc; return O.scissor.call(G, x, y, w, h); });
+    def('enable', function (c) { if (c === SCISSOR) s.scOn = true; const i = ENABLE_IX.get(c); if (i !== undefined) SH.en[i] = true; return O.enable.call(G, c); });
+    def('disable', function (c) { if (c === SCISSOR) s.scOn = false; const i = ENABLE_IX.get(c); if (i !== undefined) SH.en[i] = false; return O.disable.call(G, c); });
+    def('activeTexture', function (u) { s.unit = u - G.TEXTURE0; SH.unit = u; return O.activeTexture.call(G, u); });
+    def('bindTexture', function (t, x) {
+      if (t === TEX2D) s.units[s.unit] = x;
+      const i = TEX_IX.get(t);
+      if (i !== undefined && s.unit >= 0 && s.unit < 64) { while (SH.tex.length <= s.unit) SH.tex.push(TEX_T.map(() => null)); SH.tex[s.unit][i] = x; }
+      return O.bindTexture.call(G, t, x);
+    });
     def('texImage2D', function () {
       const a = arguments, x = s.units[s.unit];
       if (x && a[0] === TEX2D && a[1] === 0) { if (a.length >= 8) texSize.set(x, [a[3], a[4]]); else if (a[5] && a[5].width) texSize.set(x, [a[5].width, a[5].height]); }
       return O.texImage2D.apply(G, a);
     });
-    def('texStorage2D', function (t, l, f, w, h) { const x = s.units[s.unit]; if (x && t === TEX2D) texSize.set(x, [w, h]); return call('texStorage2D', t, l, f, w, h); });
-    def('bindRenderbuffer', function (t, r) { s.rb = r; return call('bindRenderbuffer', t, r); });
-    def('renderbufferStorage', function (t, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return call('renderbufferStorage', t, f, w, h); });
-    def('renderbufferStorageMultisample', function (t, n, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return call('renderbufferStorageMultisample', t, n, f, w, h); });
+    def('texStorage2D', function (t, l, f, w, h) { const x = s.units[s.unit]; if (x && t === TEX2D) texSize.set(x, [w, h]); return O.texStorage2D.call(G, t, l, f, w, h); });
+    def('bindRenderbuffer', function (t, r) { s.rb = r; SH.rb = r; return O.bindRenderbuffer.call(G, t, r); });
+    def('renderbufferStorage', function (t, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return O.renderbufferStorage.call(G, t, f, w, h); });
+    def('renderbufferStorageMultisample', function (t, n, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return O.renderbufferStorageMultisample.call(G, t, n, f, w, h); });
     def('framebufferTexture2D', function (t, att, tt, tex, l) {
       if (att === COLOR0 && s.fbo && (t === FB || t === DRAW_FB)) { fboColor.set(s.fbo, tex); fboSize.set(s.fbo, (tex && texSize.get(tex)) || null); }
-      return call('framebufferTexture2D', t, att, tt, tex, l);
+      return O.framebufferTexture2D.call(G, t, att, tt, tex, l);
     });
     def('framebufferRenderbuffer', function (t, att, rt, rb) {
       if (att === COLOR0 && s.fbo && (t === FB || t === DRAW_FB)) { fboColor.delete(s.fbo); fboSize.set(s.fbo, (rb && rbSize.get(rb)) || null); }
-      return call('framebufferRenderbuffer', t, att, rt, rb);
+      return O.framebufferRenderbuffer.call(G, t, att, rt, rb);
     });
     def('getUniformLocation', function (p, name) {
       const l = O.getUniformLocation.call(G, p, name);
@@ -293,13 +329,14 @@ function dxrGlTap(core) {
       return O.uniformMatrix4fv.apply(G, arguments);
     });
     def('clear', function (mask) {
+      flushEye();
       if (T.stereo && s.scOn && isScreen()) {
         const sc = s.sc, W = targetW();
-        try { for (let i = 0; i < 2; i++) { call('scissor', i * W / 2 + sc[0] / 2, sc[1], sc[2] / 2, sc[3]); call('clear', mask); } }
-        finally { call('scissor', sc[0], sc[1], sc[2], sc[3]); }
+        try { for (let i = 0; i < 2; i++) { O.scissor.call(G, i * W / 2 + sc[0] / 2, sc[1], sc[2] / 2, sc[3]); O.clear.call(G, mask); } }
+        finally { O.scissor.call(G, sc[0], sc[1], sc[2], sc[3]); }
         return;
       }
-      return call('clear', mask);
+      return O.clear.call(G, mask);
     });
 
     // ---- draws
@@ -313,25 +350,43 @@ function dxrGlTap(core) {
       for (let i = 0; i < s.units.length; i++) { const x = s.units[i]; if (x && taint.has(x)) return true; }
       return false;
     }
+    // THE EYE STATE IS PUT BACK LAZILY. A sheared draw leaves the viewport, the scissor box (and the scissor
+    // test, if the page had it off) and its program's clip matrices at the right eye's values; they go back
+    // to the page's own only where something could see them (flushEye): another kind of draw or clear, a
+    // read of the state, pixels or the framebuffer, a program switch (the matrices), the end of the page's
+    // task, a replay. A run of tile draws then costs two uniform uploads, two viewports, two scissors and
+    // two draws each, not that plus five restores (the tap's work is most of a converted frame's CPU time).
+    let eye = null; // null, or { scOn: we enabled the scissor test, prog, M: the program whose matrices hold an eye's }
+    function flushEye() {
+      const e = eye;
+      if (!e) return;
+      eye = null;
+      if (e.M && e.prog === s.prog) for (const x of e.M.values()) O.uniformMatrix4fv.call(G, x.loc, false, x.m);
+      const vp = s.vp, sc = s.sc;
+      O.viewport.call(G, vp[0], vp[1], vp[2], vp[3]);
+      O.scissor.call(G, sc[0], sc[1], sc[2], sc[3]);
+      if (e.scOn && !s.scOn) O.disable.call(G, SCISSOR);
+    }
+    // the current program's matrices back to the page's, before it switches program
+    function flushMatrices() {
+      if (eye && eye.M && eye.prog === s.prog) { for (const x of eye.M.values()) O.uniformMatrix4fv.call(G, x.loc, false, x.m); eye.M = null; }
+    }
     function inHalves(fn, args, M) {
       const vp = s.vp, sc = s.sc, scOn = s.scOn, W = targetW(), H = targetH(), st = T.stereo;
       const C = st.C > 0 ? st.C : 1;
-      try {
-        if (!scOn) call('enable', SCISSOR);
-        for (let i = 0; i < 2; i++) {
-          if (M) { const k = +st.k[i] || 0; for (const e of M.values()) O.uniformMatrix4fv.call(G, e.loc, false, eyeMatrix(e.m, k, C)); }
-          const x0 = i * W / 2;
-          call('viewport', x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
-          let a = x0, b = x0 + W / 2, y0 = 0, y1 = H;
-          if (scOn) { a = Math.max(a, x0 + sc[0] / 2); b = Math.min(b, x0 + (sc[0] + sc[2]) / 2); y0 = sc[1]; y1 = sc[1] + sc[3]; }
-          call('scissor', a, y0, Math.max(0, b - a), Math.max(0, y1 - y0));
-          fn.apply(G, args);
-        }
-      } finally {
-        if (M) for (const e of M.values()) O.uniformMatrix4fv.call(G, e.loc, false, e.m);
-        call('viewport', vp[0], vp[1], vp[2], vp[3]);
-        call('scissor', sc[0], sc[1], sc[2], sc[3]);
-        if (!scOn) call('disable', SCISSOR);
+      if (M && F) { if (F.usedC === undefined) F.usedC = C; else if (F.usedC !== C) F.mixedC = true; } // the focus this frame's sheared draws used
+      if (!eye) eye = { scOn: false, prog: null, M: null };
+      if (!scOn && !eye.scOn) { O.enable.call(G, SCISSOR); eye.scOn = true; }
+      if (M) { if (eye.M && eye.M !== M) flushMatrices(); eye.prog = s.prog; eye.M = M; }
+      const k0 = +st.k[0] || 0, k1 = +st.k[1] || 0;
+      for (let i = 0; i < 2; i++) {
+        if (M) { const k = i ? k1 : k0; for (const e of M.values()) O.uniformMatrix4fv.call(G, e.loc, false, eyeMatrix(e.m, k, C)); }
+        const x0 = i * W / 2;
+        O.viewport.call(G, x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
+        let a = x0, b = x0 + W / 2, y0 = 0, y1 = H;
+        if (scOn) { a = Math.max(a, x0 + sc[0] / 2); b = Math.min(b, x0 + (sc[0] + sc[2]) / 2); y0 = sc[1]; y1 = sc[1] + sc[3]; }
+        O.scissor.call(G, a, y0, Math.max(0, b - a), Math.max(0, y1 - y0));
+        fn.apply(G, args);
       }
       if (s.fbo) { const c = fboColor.get(s.fbo); if (c) taint.add(c); }
     }
@@ -346,7 +401,35 @@ function dxrGlTap(core) {
     const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
     let arrayBuf = null;
     try { arrayBuf = G.getParameter(G.ARRAY_BUFFER_BINDING); } catch (e) { /* ignore */ }
-    def('bindBuffer', function (t, b) { if (t === G.ARRAY_BUFFER) arrayBuf = b; return call('bindBuffer', t, b); });
+    def('bindBuffer', function (t, b) { if (t === G.ARRAY_BUFFER) { arrayBuf = b; SH.arrayBuf = b; } else if (t === G.UNIFORM_BUFFER) SH.ubo = b; return O.bindBuffer.call(G, t, b); });
+    for (const n of ['getParameter', 'isEnabled', 'getUniform', 'readPixels', 'blitFramebuffer', 'copyTexImage2D', 'copyTexSubImage2D', 'copyTexSubImage3D']) {
+      def(n, function () { flushEye(); return O[n].apply(G, arguments); });
+    }
+    // the rest of the state a replay puts back (saveState / restoreState): the shadow follows each call
+    const setter = (name, f) => def(name, function () { try { f.apply(null, arguments); } catch (e) { /* never break the call */ } return O[name].apply(G, arguments); });
+    setter('bindVertexArray', (v) => { SH.vao = v; });
+    setter('blendFunc', (a, b) => { SH.blendF = [a, b, a, b]; });
+    setter('blendFuncSeparate', (a, b, c, d) => { SH.blendF = [a, b, c, d]; });
+    setter('blendEquation', (m) => { SH.blendE = [m, m]; });
+    setter('blendEquationSeparate', (a, b) => { SH.blendE = [a, b]; });
+    setter('blendColor', (r, g, b, a) => { SH.blendC = [r, g, b, a]; });
+    setter('depthFunc', (f) => { SH.depthF = f; });
+    setter('depthMask', (m) => { SH.depthM = !!m; });
+    setter('colorMask', (r, g, b, a) => { SH.colorM = [!!r, !!g, !!b, !!a]; });
+    setter('cullFace', (m) => { SH.cull = m; });
+    setter('frontFace', (m) => { SH.front = m; });
+    setter('stencilFunc', (f, r, m) => { for (const i of [0, 1]) { SH.st[i][0] = f; SH.st[i][1] = r; SH.st[i][2] = m; } });
+    setter('stencilFuncSeparate', (face, f, r, m) => { for (const i of faces(face)) { SH.st[i][0] = f; SH.st[i][1] = r; SH.st[i][2] = m; } });
+    setter('stencilOp', (a, b, c) => { for (const i of [0, 1]) { SH.st[i][3] = a; SH.st[i][4] = b; SH.st[i][5] = c; } });
+    setter('stencilOpSeparate', (face, a, b, c) => { for (const i of faces(face)) { SH.st[i][3] = a; SH.st[i][4] = b; SH.st[i][5] = c; } });
+    setter('stencilMask', (m) => { SH.st[0][6] = m; SH.st[1][6] = m; });
+    setter('stencilMaskSeparate', (face, m) => { for (const i of faces(face)) SH.st[i][6] = m; });
+    setter('clearColor', (r, g, b, a) => { SH.clrC = [r, g, b, a]; });
+    setter('clearDepth', (d) => { SH.clrD = d; });
+    setter('clearStencil', (v) => { SH.clrS = v; });
+    setter('polygonOffset', (f, u) => { SH.poly = [f, u]; });
+    setter('lineWidth', (w) => { SH.lineW = w; });
+    setter('depthRange', (n, f) => { SH.dRange = [n, f]; });
     def('bufferData', function (t, d) {
       if (t === G.ARRAY_BUFFER && arrayBuf) {
         try {
@@ -443,16 +526,40 @@ function dxrGlTap(core) {
       for (const [k, e] of M0) if (e.m[15] > 1e-6 * (Math.abs(e.m[3]) + Math.abs(e.m[7]) + Math.abs(e.m[11]) + 1e-30)) sub.set(k, e);
       return sub;
     }
+    // ---- the camera move of THIS frame, before its first sheared draw. A tile drawn in the previous page
+    // frame and again in this one has the same model matrix in both, so M_now · M_prev⁻¹ is the camera's
+    // move in clip space, the same for every tile. hooks.camera(mPrev, mNow) gets the pair at the first such
+    // draw of the frame, so whatever the adapter derives from the camera (the focus) is moved into this
+    // frame's camera before the frame is drawn, not one frame later. A tile is known by its position
+    // attribute's buffer; the matrix kept is the first model-view-projection of the draw.
+    const lastM = new WeakMap();
+    function cameraStep(f, M) {
+      let e0 = null;
+      for (const e of M.values()) if (e.m[15] > 1e-9) { e0 = e; break; }
+      if (!e0) return;
+      const loc = positionAttrib(s.prog);
+      let buf = null;
+      try { buf = loc >= 0 ? G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) : null; } catch (e) { buf = null; }
+      if (!buf) return;
+      let r = lastM.get(buf);
+      if (!f.cam && T.stereo && r && r.ps === f.ps - 1) {
+        f.cam = true;
+        try { hooks.camera(r.m, e0.m); } catch (e) { core.warnOnce('gltap-camera', "the WebGL tap's camera hook failed", e); }
+      }
+      if (!r) lastM.set(buf, (r = { m: new Float32Array(16), ps: 0 }));
+      r.m.set(e0.m); r.ps = f.ps;
+    }
     function onDraw(fn, args) {
       touch();
       const f = F;
       f.draws++;
-      if (!isScreen()) { f.offscreen++; return fn.apply(G, args); }
+      if (!isScreen()) { f.offscreen++; flushEye(); return fn.apply(G, args); }
       f.screen++;
       const M0 = s.prog ? progU.get(s.prog) : null;
       const M = M0 && M0.size ? eyeSet(M0) : null;
       if (M) {
         f.clip++;
+        if (hooks.camera && !f.replay) cameraStep(f, M);
         if (f.tiles.length < 4096) {
           for (const e of M.values()) {
             const m = e.m;
@@ -475,8 +582,8 @@ function dxrGlTap(core) {
           }
         }
       } else f.flat++;
-      if (!T.stereo) return fn.apply(G, args);
-      if (!M && samplesTainted()) { f.through++; return fn.apply(G, args); }
+      if (!T.stereo) { flushEye(); return fn.apply(G, args); }
+      if (!M && samplesTainted()) { f.through++; flushEye(); return fn.apply(G, args); }
       return inHalves(fn, args, M);
     }
     for (const dn of DRAWS) { if (typeof G[dn] === 'function') { const o = G[dn]; def(dn, function () { return onDraw(o, arguments); }); } }
@@ -498,6 +605,7 @@ function dxrGlTap(core) {
         const isDraw = drawNames.includes(k), rec = !/^(create|delete|is[A-Z])/.test(k);
         Object.defineProperty(x, k, { configurable: true, writable: true, enumerable: false, value: function () {
           if (recOn && rec && !replaying) record(x, k, arguments);
+          if (k === 'bindVertexArrayOES') SH.vaoOES = arguments[0];
           return isDraw ? onDraw(fx.bind(x), arguments) : fx.apply(x, arguments);
         } });
       }
@@ -505,7 +613,7 @@ function dxrGlTap(core) {
     def('getExtension', function (name) {
       const x = O.getExtension.call(G, name);
       try {
-        if (x && /^OES_vertex_array_object$/i.test(String(name))) { wrapExt(x, []); vaoExt = x; }
+        if (x && /^OES_vertex_array_object$/i.test(String(name))) { if (!vaoExt) { try { SH.vaoOES = G.getParameter(x.VERTEX_ARRAY_BINDING_OES); } catch (e) { /* ignore */ } } wrapExt(x, []); vaoExt = x; }
         if (x && /^(ANGLE_instanced_arrays)$/i.test(String(name))) wrapExt(x, ['drawArraysInstancedANGLE', 'drawElementsInstancedANGLE']);
         if (x && /^WEBGL_multi_draw/i.test(String(name)) && !x.__dxrTap) {
           Object.defineProperty(x, '__dxrTap', { value: true });
@@ -523,7 +631,7 @@ function dxrGlTap(core) {
         if (k === 'constructor' || O[k]) continue;
         let v; try { v = G[k]; } catch (e) { continue; }
         if (typeof v !== 'function') continue;
-        def(k, function () { return O[k].apply(G, arguments); });
+        def(k, null);
       }
     }
     T.clearTaint = () => { taint = new WeakSet(); };

@@ -97,11 +97,11 @@ function dxrGlobe(core, glTap) {
     // median depth of the vertices at the centre; else the plane through all of them
     const local = F.verts.filter((p) => p[2] > 0 && Math.abs(p[0] / p[2]) <= 0.5 && Math.abs(p[1] / p[2]) <= 0.5);
     const fl = local.length >= MIN_VERTS ? fitGround(local) : null;
-    if (fl && fl.c > 0 && fl.relres <= 0.25) return { c: fl.c, near, n: V.length, via: 'plane through the vertices at the centre' };
+    if (fl && fl.c > 0 && fl.relres <= 0.25) return { c: fl.c, a: fl.a, b: fl.b, near, n: V.length, via: 'plane through the vertices at the centre' };
     const mid = V.filter((p) => Math.abs(p[0]) <= CENTRE_R && Math.abs(p[1]) <= CENTRE_R).map((p) => p[2]).sort((a, b) => a - b);
-    if (mid.length >= 6) return { c: mid[mid.length >> 1], near, n: V.length, via: 'vertices at the centre' };
+    if (mid.length >= 6) return { c: mid[mid.length >> 1], a: 0, b: 0, near, n: V.length, via: 'vertices at the centre' };
     const f = fitGround(F.verts);
-    return f && f.c > 0 ? { c: f.c, near, n: V.length, via: 'plane through the vertices' } : null;
+    return f && f.c > 0 ? { c: f.c, a: f.a, b: f.b, near, n: V.length, via: 'plane through the vertices' } : null;
   }
 
   // ---------------------------------------------------------------- per context
@@ -110,7 +110,7 @@ function dxrGlobe(core, glTap) {
     seen.add(gl);
     if (takenByOther(canvas)) return;
     const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0 };
-    G.tap = glTap(gl, { frame: (F) => onFrame(G, F) });
+    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) });
     states.push(G);
   }
   function takenByOther(canvas) {
@@ -146,11 +146,21 @@ function dxrGlobe(core, glTap) {
     if (!F.replay) {
       const sf = surfaceOf(F);
       if (sf) { G.surf = sf; G.C = focusOf(sf); }
-      else if (fit) { G.surf = { c: fit.c, near: fit.near, n: fit.n, via: 'tile origins' }; G.C = focusOf(fit); }
+      else if (fit) { G.surf = { c: fit.c, a: fit.a, b: fit.b, near: fit.near, n: fit.n, via: 'tile origins' }; G.C = focusOf(fit); }
     }
+    if (core.cfg.dev && G.zlog) { G.zlog.push({ t: +t.toFixed(1), replay: !!F.replay, fix: !!G.inFix, used: F.usedC, C: G.C }); if (G.zlog.length > 600) G.zlog.shift(); }
     if (G.tap.stereo) {
       if (F.stereo) G.tap.drawnK = G.tap.stereo.k.slice();
       G.tap.stereo.C = G.C * (core.site.convScale || 1);
+      // A page frame drawn with a focus other than its own camera's (the move could not be read from a tile
+      // drawn in both frames: only new tiles, a jump), or with two focuses: drawn again now, in the same
+      // task, with its own focus, so the frame that is presented is never the stale one.
+      if (T.globeFocusFollow !== false && !F.replay && F.stereo && F.usedC > 0 && (F.mixedC || Math.abs(F.usedC / G.tap.stereo.C - 1) > FOCUS_TOL)) {
+        G.focusFixes = (G.focusFixes || 0) + 1;
+        const z = G.zlog && G.zlog[G.zlog.length - 1];
+        G.inFix = true;
+        try { if (G.tap.replay() && z) z.fixed = true; } finally { G.inFix = false; }
+      }
       if (st.active) {
         if (G.drawnW !== G.gl.drawingBufferWidth || G.drawnH !== G.gl.drawingBufferHeight) setR(st, G);
         if (st.haveViews) st.stats.stereo++; else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
@@ -167,11 +177,70 @@ function dxrGlobe(core, glTap) {
   // C: the ground at the centre of the view, never beyond NEAR_FACTOR x the nearest ground in view.
   const focusOf = (fit) => Math.max(1e-6, Math.min(fit.c, NEAR_FACTOR * fit.near));
 
+  // THE FOCUS FOLLOWS THE CAMERA IN THE SAME FRAME. The focus is read from a frame's vertices when the
+  // frame ENDS (onFrame), after its draws, so on its own it would shear every frame with the previous
+  // frame's camera: during a wheel zoom each frame drawn one camera step late, and a second jump when
+  // the next frame (or a replay) catches up. gl-tap.js hands over the camera's move at the first tile of
+  // the frame that the previous frame drew too (hooks.camera(mPrev, mNow)); the surface the focus was read
+  // on (a plane in the previous frame's clip space: w = a·u + b·v + c for weight-1 points) is moved with it
+  // and read on the new view axis, and the focus scales with it before the frame's first sheared draw.
+  // What the move cannot carry (the cap at the nearest surface, new tiles) is caught when the frame ends:
+  // a frame whose focus is off by more than FOCUS_TOL is drawn again at once (onFrame).
+  const FOCUS_TOL = 0.01, PAGE_BUSY_MS = 50;
+  function onCamera(G, mPrev, mNow) {
+    const S = G.surf, sto = G.tap.stereo;
+    if (!S || !(S.c > 0) || !sto || !(G.C > 0) || T.globeFocusFollow === false) return;
+    const c2 = movedDepth(S, mPrev, mNow);
+    if (!(c2 > 0) || c2 / S.c < 0.2 || c2 / S.c > 5) return;
+    sto.C = G.C * (c2 / S.c) * (core.site.convScale || 1);
+  }
+  // The depth on the view axis of plane S (previous frame's clip space) after the move from A to B.
+  function movedDepth(S, A, B) {
+    const inv = inv4(A);
+    if (!inv) return NaN;
+    const D = mul4(B, inv);
+    // a projection's rows 2 and 3: clip z = al·w + be for a weight-1 point
+    const r3 = A[3] * A[3] + A[7] * A[7] + A[11] * A[11];
+    if (!(r3 > 0)) return NaN;
+    const al = (A[2] * A[3] + A[6] * A[7] + A[10] * A[11]) / r3, be = A[14] - al * A[15];
+    const a = S.a || 0, b = S.b || 0, P = [];
+    for (const [x, y] of [[0, 0], [0.1, 0], [0, 0.1]]) {
+      const den = 1 - a * x - b * y;
+      if (!(den > 1e-6)) return NaN;
+      const w = S.c / den, X = [x * w, y * w, al * w + be, w], Y = [0, 0, 0, 0];
+      for (let r = 0; r < 4; r++) Y[r] = D[r] * X[0] + D[4 + r] * X[1] + D[8 + r] * X[2] + D[12 + r] * X[3];
+      P.push([Y[0], Y[1], Y[3]]);
+    }
+    const u = [P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]], v = [P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    if (!(Math.abs(n[2]) > 1e-12)) return NaN;
+    return P[0][2] + (n[0] * P[0][0] + n[1] * P[0][1]) / n[2];
+  }
+  function mul4(a, b) { // column-major a · b
+    const o = new Float64Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+    return o;
+  }
+  function inv4(m) {
+    const a = Array.from(m), o = new Float64Array(16);
+    const b00 = a[0] * a[5] - a[1] * a[4], b01 = a[0] * a[6] - a[2] * a[4], b02 = a[0] * a[7] - a[3] * a[4], b03 = a[1] * a[6] - a[2] * a[5];
+    const b04 = a[1] * a[7] - a[3] * a[5], b05 = a[2] * a[7] - a[3] * a[6], b06 = a[8] * a[13] - a[9] * a[12], b07 = a[8] * a[14] - a[10] * a[12];
+    const b08 = a[8] * a[15] - a[11] * a[12], b09 = a[9] * a[14] - a[10] * a[13], b10 = a[9] * a[15] - a[11] * a[13], b11 = a[10] * a[15] - a[11] * a[14];
+    const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!det || !isFinite(det)) return null;
+    const d = 1 / det;
+    o[0] = (a[5] * b11 - a[6] * b10 + a[7] * b09) * d; o[1] = (a[2] * b10 - a[1] * b11 - a[3] * b09) * d; o[2] = (a[13] * b05 - a[14] * b04 + a[15] * b03) * d; o[3] = (a[10] * b04 - a[9] * b05 - a[11] * b03) * d;
+    o[4] = (a[6] * b08 - a[4] * b11 - a[7] * b07) * d; o[5] = (a[0] * b11 - a[2] * b08 + a[3] * b07) * d; o[6] = (a[14] * b02 - a[12] * b05 - a[15] * b01) * d; o[7] = (a[8] * b05 - a[10] * b02 + a[11] * b01) * d;
+    o[8] = (a[4] * b10 - a[5] * b08 + a[7] * b06) * d; o[9] = (a[1] * b08 - a[0] * b10 - a[3] * b06) * d; o[10] = (a[12] * b04 - a[13] * b02 + a[15] * b00) * d; o[11] = (a[9] * b02 - a[8] * b04 - a[11] * b00) * d;
+    o[12] = (a[5] * b07 - a[4] * b09 - a[6] * b06) * d; o[13] = (a[0] * b09 - a[1] * b07 + a[2] * b06) * d; o[14] = (a[13] * b01 - a[12] * b03 - a[14] * b00) * d; o[15] = (a[8] * b03 - a[9] * b01 + a[10] * b00) * d;
+    return o;
+  }
+
   function recognise(G, F, fit) {
     const st = core.newState('WebGL globe', G.canvas, ad);
     st.isGlobe = true; st.G = G; G.st = st;
     const sf = surfaceOf(F);
-    G.surf = sf || { c: fit.c, near: fit.near, n: fit.n, via: 'tile origins' };
+    G.surf = sf || { c: fit.c, a: fit.a, b: fit.b, near: fit.near, n: fit.n, via: 'tile origins' };
     G.C = focusOf(G.surf);
     st.L = { w: G.gl.drawingBufferWidth, h: G.gl.drawingBufferHeight, pr: 1 };
     core.registerEngine('WebGL globe');
@@ -242,8 +311,12 @@ function dxrGlobe(core, glTap) {
       const k = eyeK(st), o = G.tap.drawnK || [0, 0];
       G.tap.stereo.k = k;
       // A changed eye pair (the depth fade, the user's depth, a head move) or a due out-cover needs a frame
-      // the page may not draw: replay its last one with the current eyes.
-      if (Math.abs(k[0] - o[0]) + Math.abs(k[1] - o[1]) > 2e-4 || st.outCoverDue || !G.tap.drawnK) { if (redrawNow(G, false)) G.tap.drawnK = k.slice(); }
+      // the page may not draw: replay its last one with the current eyes. Not for the eyes while the page is
+      // drawing frames of its own (a zoom, a pan): its next frame takes the new eyes, and a replay here, in
+      // a session frame that may run before the page's, would draw a stale frame the page then draws over
+      // (twice the GPU work in every frame of the gesture).
+      const moved = Math.abs(k[0] - o[0]) + Math.abs(k[1] - o[1]) > 2e-4;
+      if ((moved && (T.globeFocusFollow === false || core.now() - G.lastDrawAt > PAGE_BUSY_MS)) || st.outCoverDue || !G.tap.drawnK) { if (redrawNow(G, false)) G.tap.drawnK = k.slice(); }
       if (!G.offAt && core.canvasPlacement(st.canvas)) G.offAt = core.now();
       else if (G.offAt && !core.canvasPlacement(st.canvas)) G.offAt = 0;
       if (G.offAt && core.now() - G.offAt > 1000) { G.offAt = 0; core.stand(st, 'the globe canvas left the screen (the page switched view)'); }
@@ -288,7 +361,7 @@ function dxrGlobe(core, glTap) {
     for (const r of grabs.splice(0)) r(out);
   }
   if (core.cfg.dev) {
-    try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; } }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
+    try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
   }
 
   return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit })) };

@@ -18,7 +18,7 @@
 <script>
 (() => {
   const q = new URLSearchParams(location.search);
-  const MODE = q.get('mode') || 'tilt', SPLIT = q.get('mvp') === 'split';
+  const MODE = q.get('mode') || 'tilt', SPLIT = q.get('mvp') === 'split', CLEAR = q.get('clear') === '1'; // ?clear=1: no block within 200 units of the origin (the centre of the view stays open ground)
   const cv = document.getElementById('gl'), ov = document.getElementById('ov');
   const dpr = 1;
   cv.width = innerWidth * dpr; cv.height = innerHeight * dpr; ov.width = cv.width; ov.height = cv.height;
@@ -56,7 +56,7 @@
     for (let j = 0; j < GRID; j++) for (let i = 0; i < GRID; i++) { const a = j * (GRID + 1) + i, b = a + 1, c = a + GRID + 1, d = c + 1; idx.push(a, c, b, b, c, d); }
     // the second pass: a block on some tiles
     const bv = [], bi = [];
-    if ((tx * 7 + tz * 3) % 4 === 0 && MODE === 'tilt') {
+    if ((tx * 7 + tz * 3) % 4 === 0 && MODE === 'tilt' && !(CLEAR && Math.hypot(ox + TILE / 2, oz + TILE / 2) < 200)) {
       const cx = TILE / 2, cz = TILE / 2, hb = height(ox + cx, oz + cz), s = 18, ht = 40 + ((tx * 13 + tz * 5) % 5) * 15;
       const P = [[-s, 0, -s], [s, 0, -s], [s, 0, s], [-s, 0, s], [-s, ht, -s], [s, ht, -s], [s, ht, s], [-s, ht, s]];
       const faces = [[0, 1, 5, 4, 0.9], [1, 2, 6, 5, 0.7], [2, 3, 7, 6, 0.8], [3, 0, 4, 7, 0.6], [4, 5, 6, 7, 1.0]];
@@ -90,6 +90,7 @@
 
   // ---- glyph-like label quads: a magenta block per anchor (screen space), a cyan pin under it
   function drawFrame() {
+    if (window.__beforeDraw) window.__beforeDraw(gl);
     const W = cv.width, H = cv.height, asp = W / H;
     gl.viewport(0, 0, W, H);
     gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -134,12 +135,14 @@
     gl.drawArrays(gl.TRIANGLES, 0, q.length / 5);
     gl.disableVertexAttribArray(qa); gl.disableVertexAttribArray(qc);
     window.__frames = (window.__frames || 0) + 1;
+    if (window.__afterDraw) window.__afterDraw(gl, { dist: cam.dist, frame: window.__frames });
   }
   // on demand, as a map: a frame when the camera changes, plus a short burst after load (tiles "streaming in")
   let want = 360; // ~6 s of frames after load (tiles streaming in), then on demand
   // ~5 s in, every ground tile's vertex buffer is uploaded again (a streamed refinement, as a map does)
-  let n = 0;
+  let n = 0, ease = () => {};
   const tick = () => {
+    ease();
     if (want > 0) {
       if (++n === 300) for (const t of tiles) { gl.bindBuffer(gl.ARRAY_BUFFER, t.vb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(t.v), gl.STATIC_DRAW); }
       want--; drawFrame(); if (want === 0) window.__frozen = true;
@@ -153,7 +156,16 @@
   cv.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch }; });
   addEventListener('pointerup', () => { drag = null; });
   addEventListener('pointermove', (e) => { if (!drag) return; cam.yaw = drag.yaw + (e.clientX - drag.x) * 0.005; if (MODE === 'tilt') cam.pitch = Math.min(1.5, Math.max(0.2, drag.pitch + (e.clientY - drag.y) * 0.005)); want = Math.max(want, 1); });
-  cv.addEventListener('wheel', (e) => { cam.dist = Math.min(20000, Math.max(60, cam.dist * Math.exp(e.deltaY * 0.001))); want = Math.max(want, 1); e.preventDefault(); }, { passive: false });
+  // the wheel zooms as a map does: each step moves a TARGET distance, and the camera eases to it over
+  // the next frames, one frame drawn per step of the ease (render on demand)
+  let zoomTo = 0;
+  cv.addEventListener('wheel', (e) => { zoomTo = Math.min(20000, Math.max(60, (zoomTo || cam.dist) * Math.exp(e.deltaY * 0.002))); e.preventDefault(); }, { passive: false });
+  ease = () => {
+    if (!zoomTo) return;
+    const r = zoomTo / cam.dist;
+    if (Math.abs(r - 1) < 1e-3) { cam.dist = zoomTo; zoomTo = 0; } else cam.dist *= Math.pow(r, 0.3);
+    want = Math.max(want, 1);
+  };
 })();
 </script>
 </body></html>

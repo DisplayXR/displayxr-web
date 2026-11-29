@@ -53,6 +53,10 @@
 //                     toward the canvas axis by parallaxFactor, eyes ± eyeX × ipdFactor, minus the nominal z,
 //                     × metersToVirtual; each projection sheared by eye × convergenceDiopters
 //                     (dxr_offaxis_projection). skew is ignored.
+//   headSway: A       with nominal: the head sways ±A metres in x (a 4.4 s sine), as a tracked viewer's
+//                     head does: the eye pair changes every frame.
+//   sessionFirst: true  the session's frame callbacks run BEFORE the page's rAF callbacks in every
+//                     animation frame (the order a browser may dispatch an inline session's frame in).
 //   reportNominal: false  with nominal: the runtime model at that nominal, but getDisplayInfo() does NOT report it
 //                     (the real panel: DisplayXR Browser 1.10.6 reports the panel size only).
 //   (default)         getDisplayInfo() = the real panel's shape (size + view scale, no nominal), and the legacy
@@ -65,6 +69,10 @@
 (() => {
   const SKEW = 0.1;
   const OPTS = window.__fakeXROpts || {};
+  // OPTS.sessionFirst: the session's frame callbacks run from a window rAF registered HERE (document start,
+  // before any page script), so in every animation frame they run BEFORE the page's own rAF callbacks.
+  const firstQ = [];
+  if (OPTS.sessionFirst) { const pump = (t) => { window.requestAnimationFrame(pump); const q = firstQ.splice(0); for (const f of q) f(t); }; window.requestAnimationFrame(pump); }
   const CANVAS_W = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
   const CANVAS_H = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height');
   const H = (window.__fakeXR = { skew: SKEW, sessions: [], sessionObjs: [], layers: [], rigPushes: 0, lastRig: null, frames: 0, renderStates: [], closes: [], committed: null, history: [], watch: null, committedBy: new Map() });
@@ -138,7 +146,8 @@
   }
   function runtimeViews(L, vfov, aspect, n, f) {
     const nom = OPTS.nominal, rig = (L && L.rig) || {}, C = L ? canvasCentreM(L.canvas) : [0, 0];
-    const h = Array.isArray(OPTS.headM) ? OPTS.headM : nom, ex = +OPTS.eyeX || 0;
+    let h = Array.isArray(OPTS.headM) ? OPTS.headM : nom; const ex = +OPTS.eyeX || 0;
+    if (OPTS.headSway && Array.isArray(h)) h = [h[0] + OPTS.headSway * Math.sin(performance.now() / 700), h[1], h[2]];
     const m2v = rig.metersToVirtual > 0 ? rig.metersToVirtual : 1, pf = rig.parallaxFactor !== undefined ? +rig.parallaxFactor : 1;
     const ipdF = rig.ipdFactor !== undefined ? +rig.ipdFactor : 1, invd = +rig.convergenceDiopters || 0;
     const raw = [h[0] - C[0], h[1] - C[1], h[2]];
@@ -215,13 +224,15 @@
     requestReferenceSpace(type) { return Promise.resolve({ type }); }
     updateRenderState(s) { Object.assign(this.renderState, s); H.renderStates.push({ ...s }); }
     requestAnimationFrame(cb) {
-      return window.requestAnimationFrame((t) => {
+      const run = (t) => {
         if (this.ended) return;
         if (OPTS.frameCostMs && this._layer && !this._layer.closed) { const t0 = performance.now(); while (performance.now() - t0 < OPTS.frameCostMs) { /* burn */ } }
         cb(t, this._frame());
-      });
+      };
+      if (OPTS.sessionFirst) { firstQ.push(run); return firstQ.length; }
+      return window.requestAnimationFrame(run);
     }
-    cancelAnimationFrame(id) { window.cancelAnimationFrame(id); }
+    cancelAnimationFrame(id) { if (!OPTS.sessionFirst) window.cancelAnimationFrame(id); }
     end() {
       if (!this.ended) { this.ended = true; this.dispatchEvent(new Event('end')); }
       return Promise.resolve();
