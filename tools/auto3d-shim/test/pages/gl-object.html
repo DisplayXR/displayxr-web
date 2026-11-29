@@ -26,6 +26,10 @@
 //                  screen-sized framebuffer, then blended into a HISTORY (two textures, ping-pong per frame:
 //                  out = mix(previous, current, 0.15)), and the history is drawn to the screen. A replay that fed
 //                  one eye's history into the other (or a stale one) shows as a ghost in that eye
+//   ?intro=dolly   the turntable is an INTRO that also dollies in (distance 7.5 -> 4.5 while it turns, as a viewer's
+//                  intro does), so an orbit pivot read from the camera's motion comes out wrong; then the camera rests
+//   ?origin=Z      the object's mesh has its own origin Z units off its centre (the estimator, which reads the draws'
+//                  origins, is then off the subject: the object test measures at the surface's depth instead)
 //   ?split=N       the object drawn as N draws (index ranges of one mesh: one object in N parts), so its
 //                  surface cannot be read in the few frames an on-demand page draws
 const Q = new URLSearchParams(location.search);
@@ -100,10 +104,12 @@ const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]], dot = (a, b) => a[0]*b[
 // the scene: [mesh, model matrix, colour]
 const objs = [];
 const Q1 = !!QUANT;
+const INTRO = Q.get('intro') || '';
 const ONDEMAND = Q.get('ondemand') === '1', SPLIT = Math.max(1, Math.min(200, +Q.get('split') || 1));
 let stopAt = -1;
 window.__frozen = false;
-if (SCENE === 'one') objs.push([mesh(torus(1.0, 0.38, 64, 36), Q1), m4.tr(0, 0, 0), [0.85, 0.35, 0.25]]);
+const OFF = +(Q.get('origin') || 0); // ?origin=Z: the mesh's own origin Z units off the object (a model whose pivot is not its centre)
+if (SCENE === 'one') { const d = torus(1.0, 0.38, 64, 36); for (let i = 2; i < d.p.length; i += 3) d.p[i] += OFF; objs.push([mesh(d, Q1), m4.tr(0, 0, -OFF), [0.85, 0.35, 0.25]]); }
 else if (SCENE === 'many') {
   const T = mesh(torus(0.45, 0.17, 40, 20), Q1);
   for (const [x, y, z, c] of [[0, 0, 0, [0.85, 0.35, 0.25]], [-2.6, 0.3, -1.4, [0.3, 0.7, 0.35]], [2.5, -0.2, 1.0, [0.3, 0.45, 0.9]], [1.2, 0.9, -2.6, [0.9, 0.8, 0.3]], [-1.4, -0.6, 2.0, [0.7, 0.4, 0.8]]]) objs.push([T, m4.tr(x, y, z), c]);
@@ -142,7 +148,7 @@ function frame() {
   requestAnimationFrame(frame);
   resize(); window.__pageFrames++;
   const w = canvas.width, h = canvas.height, c = window.__cam;
-  if (!window.__ready) { c.yaw += 0.004; if (window.__pageFrames > 150) window.__ready = true; }
+  if (!window.__ready) { c.yaw += 0.004; if (INTRO === 'dolly') c.dist = 4.5 + 3 * Math.max(0, 1 - window.__pageFrames / 150); if (window.__pageFrames > 150) window.__ready = true; }
   const eye = [c.target[0] + c.dist * Math.cos(c.pitch) * Math.sin(c.yaw), c.target[1] + c.dist * Math.sin(c.pitch), c.target[2] + c.dist * Math.cos(c.pitch) * Math.cos(c.yaw)];
   const V = m4.look(eye, c.target, [0, 1, 0]), P = m4.persp(0.8, w / h, SCENE === 'inside' ? 0.05 : 0.1, 200);
   window.__expectedConvergence = c.dist;

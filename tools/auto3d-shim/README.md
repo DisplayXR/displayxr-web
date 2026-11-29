@@ -1165,7 +1165,15 @@ cached reload of a Sketchfab embed) had most of its draws unread and got `no sub
 The verdict is also taken **at rest** (v0.9.2): while the camera target moves (a viewer's intro orbit or dolly, or the
 estimator's convergence still easing) the test waits, the rig flat, up to `T.settleMoveMs` (12 s), and only a target
 still moving then is `the camera target moves`. A capture made during a replay takes each uniform's value AT that
-draw (the uniform shadow follows the replayed calls too), so per-draw model matrices are right. Measured on a Sketchfab car model (188 camera draws, 121
+draw (the uniform shadow follows the replayed calls too), so per-draw model matrices are right. The camera must be at
+rest too (`ad.cameraStillMs`: no motion of the page's rigid model-view matrices for the settle time). And since the
+GL level's target is **inferred** (`ad.inferredTarget`: an orbit pivot or the estimator, either of which an intro or a
+model whose mesh origin is not its centre can read short or long), the test measures **at the subject**: the target
+is moved along the view axis to the depth of the read surface (its area-weighted mean) and the set is classified again
+in that frame, before the fit, standoff and alone tests. The surface set's cache is keyed by the frame it was
+classified in (a set built for the glass mid-intro is never the verdict's). Camera uniforms are keyed by NAME: a page
+that asks for a uniform location again every frame (a new object each time) left the first frame's value in place, so
+the camera's motion, the orbit pivot and the estimator's origins all stayed on the intro's first frame. Measured on a Sketchfab car model (188 camera draws, 121
 parts after merging): all read in ~7 s of its load, ~0.8 s of capture and ~0.5 s of read-back spread over ~120 page
 frames; its frame rate converted afterwards unchanged (59.5 vs 59.5 fps in 2D, headless). Between reads the parts follow the
 camera through the motion of the page's rigid model-view matrices since their capture (the change most of them agree

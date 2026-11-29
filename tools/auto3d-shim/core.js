@@ -319,6 +319,10 @@ function dxrCore(cfg, cap, S) {
   //   coreSet(s, ref)?         -> OPTIONAL: the subject's surface points (objectVerdict, coreGlass), or null
   //   surfacePending()?        -> OPTIONAL (v0.9.2): true while that surface read is still under way; the
   //                               strict object test then holds its verdict past T.settleMaxMs (T.settleHoldMs)
+  //   cameraStillMs()?         -> OPTIONAL (v0.9.2): how long the page camera has been still; the object test waits
+  //                               for T.settleMs of it (as for a moving target)
+  //   inferredTarget()?        -> OPTIONAL (v0.9.2): true when target() is inferred, not the page's own: the object
+  //                               test then measures at the depth of the read surface (objectVerdict)
   //   describe()             -> { page, real } for state()
   //   surface()                -> the canvas's graphics-API SURFACE (surface.js): core.surfaces.gl(gl) or
   //                               core.surfaces.gpu({ device, context, flush, alphaMode }), or null while
@@ -1256,6 +1260,8 @@ function dxrCore(cfg, cap, S) {
     if (!V.tgt || Math.hypot(F.tx - V.tgt[0], F.ty - V.tgt[1], F.tz - V.tgt[2]) > 0.001 * d) V.tgtAt = now();
     V.tgt = [F.tx, F.ty, F.tz];
     V.moved = now() - V.tgtAt < T.settleMs;
+    // ... and the camera itself at rest, where the adapter can tell (an intro that dollies: the inferred target may lag it)
+    try { if (!V.moved && typeof st.ad.cameraStillMs === 'function' && st.ad.cameraStillMs(st) < T.settleMs) V.moved = true; } catch (e) { /* ignore */ }
     // the motion clock: from the last time the target was at rest for the settle time (it starts at the first look)
     if (!V.moved || !V.moveT0) V.moveT0 = t;
     if (held && !capped) return null; // v0.9.2: never a verdict from a partial set while the read progresses
@@ -1274,6 +1280,24 @@ function dxrCore(cfg, cap, S) {
     if (!late && !st.overlayTracked && !(st.ovl && st.ovl.looks >= 3) && t - V.t0 < 2500) return null;
     if (!set) return finish(false, false, `no subject found in the scene${held ? '' : capped ? ' (the surface read did not finish in time)' : ''}`);
     if (V.moved) return finish(false, false, 'the camera target moves (a follow camera, a pan or a scripted path)');
+    // AT THE SUBJECT (v0.9.2): an adapter whose target is INFERRED, not given by the page (the GL level: an orbit
+    // pivot read from the camera's motion, or the estimator over the draws' origins), may have read it short or long
+    // (an intro that dollies while it turns; the estimator's weighted median). The read surface itself is stable:
+    // the target is moved along the view axis to the depth of the subject's surface (its area-weighted mean), and
+    // the set is classified again in that frame (stage, other parts), at most twice. A page's own target is used as is.
+    let dv = d, Fv = F;
+    if (typeof st.ad.inferredTarget === 'function' && st.ad.inferredTarget(st)) {
+      for (let it = 0; it < 2; it++) {
+        const dc = subjectDepth(s, set);
+        if (!(dc > 0) || Math.abs(dc - dv) <= 0.002 * dv) break;
+        const F2 = stageFrame(s, dc);
+        let set2 = null;
+        try { set2 = st.ad.coreSet(st, s, { d: dc, F: F2 }); } catch (e) { set2 = null; }
+        if (!set2 || set2.none) break;
+        set = set2; dv = dc; Fv = F2;
+      }
+      V.d0 = d;
+    }
     // The subject's radius about the target: the 95th percentile of its points' distance.
     let n = 0;
     for (const p of set.parts) n += p.k;
@@ -1282,23 +1306,23 @@ function dxrCore(cfg, cap, S) {
     for (const p of set.parts) {
       const m = p.m, q = p.pts, st4 = p.stride || 3;
       for (let i = 0, end = p.k * st4; i < end; i += st4) {
-        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - F.tx;
-        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - F.ty;
-        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - F.tz;
+        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - Fv.tx;
+        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - Fv.ty;
+        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - Fv.tz;
         r[j++] = Math.hypot(x, y, z);
       }
     }
     const R = selectKth(r, n, Math.min(n - 1, Math.floor(0.95 * (n - 1))));
-    V.R = R; V.Rf = F.Rf;
-    V.d = d; V.src = st.conv.src;
-    V.F = F; // the frame the subject was recognised in: the stage test keeps using it (a zoom must not change which parts count)
-    const fit = R / F.Rf;
+    V.R = R; V.Rf = Fv.Rf;
+    V.d = dv; V.src = st.conv.src;
+    V.F = Fv; // the frame the subject was recognised in: the stage test keeps using it (a zoom must not change which parts count)
+    const fit = R / Fv.Rf;
     if (!(fit <= T.objFitMax)) return finish(false, false, `the scene is larger than the frame (${fit.toFixed(2)} x)`);
     if (!(fit >= T.objFitMin)) return finish(false, false, `the subject is a speck in the frame (${fit.toFixed(3)} x)`);
-    if (!(d >= T.objStandoff * R)) return finish(false, false, `the camera is too close to, or inside, the subject (${(d / R).toFixed(2)} radii)`);
+    if (!(dv >= T.objStandoff * R)) return finish(false, false, `the camera is too close to, or inside, the subject (${(dv / R).toFixed(2)} radii)`);
     if (set.other > 0) return finish(false, true, `${set.other} other part(s) in the scene besides the subject`);
     if (st.overlayTracked) return finish(false, true, 'page elements over the canvas follow the 3D scene (hotspots, labels)');
-    return finish(true, true, `one compact subject, ${fit.toFixed(2)} x the frame, camera ${(d / R).toFixed(1)} radii away, nothing else in the scene`);
+    return finish(true, true, `one compact subject, ${fit.toFixed(2)} x the frame, camera ${(dv / R).toFixed(1)} radii away, nothing else in the scene`);
   }
   // ------------------------------------------------------------ the 3D cursor (v0.8.1)
   // Where the browser and the runtime draw the web cursor at depth (XRDisplayLayer.getCursorDepthSupport()
@@ -1780,6 +1804,21 @@ function dxrCore(cfg, cap, S) {
     if (thin < 0.03 * big && wr > 1.5 * F.Rf) return 3;
     if (wr > 4 * F.Rf) return 2;
     return Math.hypot(wx - F.tx, wy - F.ty, wz - F.tz) - wr > 1.5 * F.Rf ? 4 : 0;
+  }
+  // The depth along the camera's view axis of a surface set's points (area-weighted: the points are spread by area).
+  function subjectDepth(s, set) {
+    const cw = s.cameraPose, fl = Math.hypot(cw[8], cw[9], cw[10]) || 1, ax = -cw[8] / fl, ay = -cw[9] / fl, az = -cw[10] / fl;
+    let sum = 0, n = 0;
+    for (const p of set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4) {
+        const x = m[0] * q[i] + m[4] * q[i + 1] + m[8] * q[i + 2] + m[12] - cw[12];
+        const y = m[1] * q[i] + m[5] * q[i + 1] + m[9] * q[i + 2] + m[13] - cw[13];
+        const z = m[2] * q[i] + m[6] * q[i + 1] + m[10] * q[i + 2] + m[14] - cw[14];
+        sum += x * ax + y * ay + z * az; n++;
+      }
+    }
+    return n ? sum / n : 0;
   }
   // The frame for isStage, from a sampler and the convergence distance.
   function stageFrame(s, d) {

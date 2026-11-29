@@ -128,7 +128,7 @@ function dxrGl(core) {
         let r;
         if (e.kind === 'P') r = Math.abs(m[5] / (m[0] || 1e-9));
         else { const n0 = Math.hypot(m[0], m[4], m[8]), n1 = Math.hypot(m[1], m[5], m[9]); r = n1 / (n0 || 1e-9); }
-        if (Math.abs(r / aspect - 1) <= (e.kind === 'P' ? 0.02 : 0.05)) out.push(loc, e);
+        if (Math.abs(r / aspect - 1) <= (e.kind === 'P' ? 0.02 : 0.05)) out.push(e.loc || loc, e);
       }
       return out;
     },
@@ -240,6 +240,7 @@ function dxrGl(core) {
     return pi;
   }
   let progIds = 0;
+  const uniKey = (st, loc) => { const n = st.rec.loc.get(loc); return n === undefined ? loc : n; };
   const inVS = (st, pi, loc) => {
     if (!pi.vsNames) return true;
     const name = st.rec.loc.get(loc);
@@ -459,14 +460,18 @@ function dxrGl(core) {
         const off = a[3] | 0, len = a[4] ? a[4] : d.length - off;
         const pi = progInfo(st, g.prog);
         if (len === 16) {
-          let e = pi.clip.get(loc) || pi.aff.get(loc);
+          // keyed by the uniform's NAME when known: a page that asks for a location again every frame gets a new
+          // location object each time (keyed by object, the stale first value stayed and the camera's motion was
+          // never seen: no orbit pivot, the estimator stuck on the intro's first frames); e.loc is the latest object
+          const key = uniKey(st, loc);
+          let e = pi.clip.get(key) || pi.aff.get(key);
           const m = e ? e.m : new Float32Array(16);
           for (let i = 0; i < 16; i++) m[i] = d[off + i];
           if (a[1]) { for (let r = 0; r < 4; r++) for (let c = r + 1; c < 4; c++) { const x = m[c * 4 + r]; m[c * 4 + r] = m[r * 4 + c]; m[r * 4 + c] = x; } }
           const kind = classify(m);
-          if (kind === 'P' || kind === 'clip') { pi.aff.delete(loc); if (!e || e.kind !== kind || !pi.clip.has(loc)) pi.clip.set(loc, e = { m, kind, vs: inVS(st, pi, loc) }); }
-          else { pi.clip.delete(loc); if (kind === 'rigid' && inVS(st, pi, loc)) pi.aff.set(loc, e = { m, kind }); else pi.aff.delete(loc); }
-        } else { pi.clip.delete(loc); pi.aff.delete(loc); }
+          if (kind === 'P' || kind === 'clip') { pi.aff.delete(key); if (!e || e.kind !== kind || !pi.clip.has(key)) pi.clip.set(key, e = { m, kind, vs: inVS(st, pi, loc) }); e.loc = loc; }
+          else { pi.clip.delete(key); if (kind === 'rigid' && inVS(st, pi, loc)) { pi.aff.set(key, e = { m, kind }); e.loc = loc; } else pi.aff.delete(key); }
+        } else { const key = uniKey(st, loc); pi.clip.delete(key); pi.aff.delete(key); }
       }
       return apply(o, gl, a);
     },
@@ -1139,6 +1144,7 @@ function dxrGl(core) {
     // this frame's motion (carries the target), and the motion since the reference frame (reads a turn:
     // a slow turntable turns too little per frame for float32 matrices to place its pivot)
     const D = prev ? motion(cur, prev) : null;
+    if (D) g.camMovedAt = now(); // the camera moved this frame (the object test waits for it to rest: cameraStillMs)
     if (D && g.tgt) { const p = g.tgt; g.tgt = [D[0] * p[0] + D[4] * p[1] + D[8] * p[2] + D[12], D[1] * p[0] + D[5] * p[1] + D[9] * p[2] + D[13], D[2] * p[0] + D[6] * p[1] + D[10] * p[2] + D[14]]; }
     if (!g.affRef || g.frames - g.affRefAt > 90) { g.affRef = cur; g.affRefAt = g.frames; return; }
     const A = motion(cur, g.affRef);
@@ -1191,7 +1197,7 @@ function dxrGl(core) {
   function noteAff(st, pi) {
     const g = st.g;
     if (g.aff.size >= 24) return;
-    for (const [loc, e] of pi.aff) { const k = pi.id + ':' + (st.rec.loc.get(loc) || '?'); if (!g.aff.has(k)) g.aff.set(k, Float32Array.from(e.m)); }
+    for (const [key, e] of pi.aff) { const k = pi.id + ':' + (typeof key === 'string' ? key : st.rec.loc.get(key) || '?'); if (!g.aff.has(k)) g.aff.set(k, Float32Array.from(e.m)); }
   }
 
   // ------------------------------------------------------------ the surface: the drawn vertices, read back (v0.9.1)
@@ -1651,9 +1657,11 @@ function dxrGl(core) {
       const why = [...S.parts.values()].map((p) => p.why).filter(Boolean)[0] || 'unread';
       return { none: `none of the scene's draws could be read back (${why})` };
     }
-    const setKey = use.map((p) => p.key).join('|') + '#' + unread;
-    if (S.set && S.setKey === setKey) { livePose(st, S.set); return S.set; }
     const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    // the cache is per frame too: which parts are stage or other depends on the frame they are judged in (a set built
+    // for another caller's frame, e.g. the glass's mid-intro, must not be the verdict's)
+    const setKey = use.map((p) => p.key).join('|') + '#' + unread + '@' + [F.tx, F.ty, F.tz, F.Rf].map((x) => (isFinite(x) ? x.toPrecision(4) : 'inf')).join(',');
+    if (S.set && S.setKey === setKey) { livePose(st, S.set); return S.set; }
     const subj = [];
     let skipped = 0, other = 0, total = 0;
     for (const p of use) {
@@ -1747,6 +1755,11 @@ function dxrGl(core) {
     },
     target: (st) => GLX.target(st),
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    // The target here is inferred (an orbit pivot read from the camera's motion, or the estimator), never the page's:
+    // the object test measures at the depth of the read surface (core objectVerdict, AT THE SUBJECT).
+    inferredTarget: () => true,
+    // How long the page's camera has been still (its rigid model-view matrices unchanged), ms; Infinity if never seen moving.
+    cameraStillMs: (st) => (st.g.camMovedAt ? now() - st.g.camMovedAt : Infinity),
     // The surface read is still under way (draws not read yet, and a recorded frame to replay them from):
     // the strict object test holds its verdict past T.settleMaxMs (core objectVerdict, up to T.settleHoldMs).
     // Held while the read makes progress (a draw captured, read or given up on within SURF.STALL_MS): a read that

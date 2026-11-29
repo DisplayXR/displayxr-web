@@ -8,7 +8,7 @@
 //      then after the viewer's head moves (window.__fakeXROpts.headM) while the page is idle: the two halves
 //      must differ (stereo) and the pair must change when the head moves.
 //
-// Usage: node probe-rest.mjs <url> [--secs 25] [--reloads 1] [--out dir]
+// Usage: node probe-rest.mjs <url> [--secs 25] [--reloads 1] [--throttle N] [--out dir]
 // env: CHROME=<binary>
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -21,7 +21,7 @@ const argv = process.argv.slice(2);
 const url = argv.find((a) => /:\/\//.test(a));
 const opt = (k, d) => { const i = argv.indexOf('--' + k); return i < 0 ? d : (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : true); };
 if (!url) { console.error('usage: node probe-rest.mjs <url>'); process.exit(2); }
-const secs = +opt('secs', 25), reloads = +opt('reloads', 1), out = opt('out', join(here, 'out'));
+const secs = +opt('secs', 25), reloads = +opt('reloads', 1), out = opt('out', join(here, 'out')), throttle = +opt('throttle', 1);
 mkdirSync(out, { recursive: true });
 const WIN = process.platform === 'win32';
 const CHROME = process.env.CHROME || (WIN ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome');
@@ -36,6 +36,8 @@ const UA = (await browser.userAgent()).replace('HeadlessChrome', 'Chrome');
 const page = await (await browser.createBrowserContext()).newPage();
 await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
 await page.setUserAgent(UA);
+// --throttle N: the CPU slowed N x (CDP), which stretches the viewer's intro and load
+if (throttle > 1) { const cdp = await page.target().createCDPSession(); await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle }); }
 const log = [];
 page.on('console', (m) => { const t = m.text(); if (/dxr-auto3d/.test(t)) log.push(t.slice(0, 300)); });
 // the eyes off-centre from the start: the head 4 cm right of the nominal viewer
@@ -98,6 +100,7 @@ for (let pass = 0; pass <= reloads; pass++) {
   runs.push(run);
   console.log(JSON.stringify(run, (k, v) => (k === 'sig' || k === 'png' ? undefined : v), 1));
 }
+for (const r of runs) { const v = r.state && r.state.verdict; console.log(`load ${r.pass}${throttle > 1 ? ` (CPU /${throttle})` : ''}: ${v ? `object ${v.object}, R ${v.R && v.R.toFixed(3)}, d ${v.d && v.d.toFixed(2)} (from ${v.d0 && v.d0.toFixed(2)}), src ${v.src}, why: ${v.why}` : 'no verdict'}; rig ${r.state && r.state.rig}; glass ${r.state && r.state.glass ? r.state.glass.d.toFixed(3) : null}`); }
 writeFileSync(join(out, 'rest-report.json'), JSON.stringify({ url, runs, log }, (k, v) => (k === 'sig' || k === 'png' ? undefined : v), 1));
 console.log(log.filter((l) => /object test|style:|scale set|GL-level|replay/.test(l)).join('\n'));
 await browser.close();

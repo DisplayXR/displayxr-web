@@ -40,6 +40,19 @@ export default function cases({ P, NEW }) {
       { verdict: { object: true, like: true }, glass: 'display', front: true, surf: { reads: 1, unread: 0 } }),
     one('gl-obj-many', 'raw WebGL2, five separate objects in the frame: not one object -> camera rig', '?scene=many', 'camera', 'separate objects|other part',
       { verdict: { object: false, like: true }, glass: 'camera', surf: { reads: 1 } }),
+    // v0.9.2 AT THE SUBJECT: an intro that dollies in while it turns misreads the orbit pivot; the object test measures at
+    // the depth of the read surface instead (the torus's centre, 4.5 from the camera), not at the misread pivot
+    (() => {
+      const c = one('gl-obj-intro', 'raw WebGL2, one object whose mesh origin is 2 units off its centre, an intro that dollies in while it turns: the inferred target is off the subject, the test measures at the depth of the surface -> display rig', '?scene=one&intro=dolly&origin=2', 'display', 'a simple object',
+        { verdict: { object: true, like: true }, glass: 'display', surf: { reads: 1, unread: 0 } });
+      const chk = c.check;
+      c.check = (r, t, H, R) => {
+        chk(r, t, H, R);
+        const v = r.probe && r.probe.verdict;
+        t('the verdict measured at the depth of the subject (4.5 +- 3 %), not at the inferred target', v && Math.abs(v.d - 4.5) < 0.135 && Math.abs(v.d0 - 4.5) > 0.5, JSON.stringify(v && { d: v.d, d0: v.d0, src: v.src, R: v.R, why: v.why }));
+      };
+      return c;
+    })(),
     one('gl-obj-inside', 'raw WebGL2, the camera inside a room with pillars around it: camera rig', '?scene=inside', 'camera', 'object test: not an object|open scene|surrounded',
       { until: 'R.rigScale && S.rigMode === "camera" && (R.verdict || R.openLatched)', surf: { reads: 1 } }),
   ];
