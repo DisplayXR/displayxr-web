@@ -101,13 +101,20 @@ guarantees the result.
 ### 5. Keep the canvas covered until `handle.firstWoven` resolves
 
 Never let stereo pixels reach the screen before the first woven frame. Stack a cover over the
-canvas: the poster, or an opaque block of the page background.
+canvas: the poster, or a block of the page background, just short of opaque (below).
 
 - **On top of the canvas, never behind it.** A canvas with opaque pixels hides whatever sits
   underneath, whatever that layer's own opacity.
 - **A hard cut, never a fade.** A congruent sibling fading over the tile is its own version of
-  the flash: a partial-opacity plate the size of the tile is exactly what rule 7 forbids.
+  the flash: a partial-opacity plate the size of the tile is exactly what rule 7 forbids. (A cover
+  held still at an opacity just under 1 is not that: see the last point.)
 - **Released on `handle.firstWoven`, not on first paint, and not on your own timer.**
+- **Just short of opaque, not fully opaque.** A fully opaque element over the whole canvas makes the
+  browser's compositor drop the canvas's quad as hidden, so the join cannot start until the cover
+  goes: a browser that reports the join reports the layer `withheld` (`no-quad`, §3) the whole time.
+  An opacity just under 1 (`0.996` was used on real panels) still hides the pair from the eye and
+  lets the join run underneath, and `firstWoven` then settles on the browser's `woven` report. A
+  loading overlay that lies over the whole canvas does the same as an opaque cover.
 
 ```js
 const handle = wall.addScene(canvas, onFrame);        // or addImage / addVideo / addSplat / addModel / addPlayer
@@ -342,7 +349,13 @@ the tile woven through a corner drag; see the measurement above.)
   before the first good one: the mono camera into both halves, the subject if it is loaded, or a
   cleared frame if it is not. The only undrawn frames left are the ones before the engine has
   created its context. The SDK cannot enforce this for an `addScene` window your page draws: draw
-  something on every `onFrame`, even with no content yet. When you keep the last good frame,
+  something on every `onFrame`, even with no content yet. **Draw with this frame's eyes.** A
+  render-on-demand page (a viewer or a map that draws only when its controls move) is redrawn when
+  its scene changes, and in 3D the viewer's head is part of that: a page that repaints its last
+  frame, or nothing, while idle shows the pair frozen at the eye position it was drawn for, or flat
+  if that frame was drawn before the eyes were located, and seems to "get 3D" only while dragged.
+  Draw again whenever the eye pair moves (past a small threshold, if a frame is expensive) and on the
+  first stereo frame; replay a stored pair only on a frame whose views cannot be used. When you keep the last good frame,
   copy the viewport's and view's fields **by name**: `XRViewport` and `XRView` fields are
   prototype getters, so `Object.assign` and spread copy nothing and the replay draws into a 0×0
   viewport, which weaves black ([details](authoring-inline-3d.md#3-live-scene-threejs--webgl--addscenecanvas-onframe-opts)).

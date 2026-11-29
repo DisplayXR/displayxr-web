@@ -3,18 +3,21 @@
 > Glasses-free 3D for web pages on a DisplayXR spatial display: you render one image per eye into a
 > canvas, the DisplayXR Browser weaves them for the panel; an ordinary browser shows the page in 2D.
 
-Read first: docs/making-3d-look-right.md — nine depth and comfort rules from real panels
+Read first: docs/making-3d-look-right.md — twelve depth and comfort rules from real panels
 (the subject straddles the glass, about a quarter in front: addModel puts the screen plane at the
 surface's 75th-percentile depth, pivot at the surface median, fit from trimmed extents, framing:'box'
 for the old box framing; frame the first view; tilt flat
 arrangements about an axis through the glass, don't push them back; keep moving things' forward swing small, fixed convergence and no near geometry in worlds,
 low contrast behind the subject, text as HTML near the glass, no coplanar surfaces, no sub-pixel
-detail, a cover that always comes off). The SDK's defaults do the rest.
+detail, a cover that always comes off, a backdrop behind the subject, one rig for the whole
+experience and no drop to 2D when slow, flat = the page's own picture). The SDK's defaults do the rest.
 
 Pick the view rig before writing code — decide by what the user moves, not by whether the page
 owns a camera. The user turns a SUBJECT (model, product, diorama, simulation, chart), even with an
 orbit control: DISPLAY rig (keep the orbit camera and pose the portal from it with
-displayRig({ position: target, orientation: camera.quaternion, virtualDisplayHeight: 2·d·tan(fov/2) })).
+displayRig({ position: camera.position + d·forward, orientation: camera.quaternion, virtualDisplayHeight: 2·d·tan(fov/2) }),
+d = a third of the way into the subject's distance range from the camera, re-read as the camera
+moves; d = the target distance is the simple version, wrong for a long subject end-on).
 The user moves through a WORLD (first person, game, map, editor, ported VR): CAMERA rig, with
 this depth rule (too little depth is a failure too): convergence = the distance to the subject;
 never rescale the world, set metersToVirtual (the true scale, or convergence/2 when the world has
