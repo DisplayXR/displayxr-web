@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.8.3 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.8.4 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -39,7 +39,7 @@ function dxrDevHost(loadCore) {
     rig: cur.rig,
     convScale: cur.convScale,
     dev,
-    engines: Object.freeze({ three: true, playcanvas: true, babylon: true }),
+    engines: Object.freeze({ three: true, playcanvas: true, babylon: true, globe: true }),
     test,
     hud: cur.hud !== false,
   });
@@ -112,9 +112,10 @@ function dxrSentinel(cfg, cap) {
   } catch (e) { console.warn(TAG, 'could not watch navigator.xr.requestSession — SDK pages may conflict', e); }
 
   const en = cfg.engines || {};
-  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false;
+  const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGL = en.globe !== false;
   const blocked = cfg.decision === 'block' && !cfg.dev;
   let core = null;     // what dxrCore returned, once loaded
+  let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
   let opted = false;
@@ -142,7 +143,7 @@ function dxrSentinel(cfg, cap) {
   const reportOff = (engine) => reportOnce({ status: 'off', engine });
 
   function signal(engine) {
-    if (core) return core;
+    if (core) { if (engine && engine !== 'WebGL') engineCore = true; return core; }
     if (done) return null;
     if (optedOut()) {
       done = true;
@@ -156,6 +157,7 @@ function dxrSentinel(cfg, cap) {
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
+    engineCore = engine !== 'WebGL'; // 'WebGL' = the globe route's bare-context hand-off, not an engine found
     return core;
   }
   function onForeignEarly() {
@@ -302,7 +304,7 @@ function dxrSentinel(cfg, cap) {
     lookGlobals();
     if (done || pcFound || bjsFound) return;
     if (++polls < 40) { pollT = sTimeout(poll, 500); return; }
-    if (core) return; // three.js (or another path) loaded the core: this canvas is accounted for
+    if (core && engineCore) return; // three.js (or another engine) loaded the core: this canvas is accounted for (the globe route's load is not)
     let tag = null;
     try { tag = glCanvas ? apply(getAttr, glCanvas, ['data-engine']) : null; } catch (e) { tag = null; }
     info(`a WebGL canvas (${descCanvas(glCanvas)}${tag ? `, data-engine="${tag}"` : ''}) but no supported engine found — left 2D.`,
@@ -332,7 +334,7 @@ function dxrSentinel(cfg, cap) {
   function settle(canvas) {
     settledOn = canvas;
     for (const c of glCanvases) if (c !== canvas) return;
-    disarmCanvases(); stopPoll(); unobserve();
+    disarmCanvases(); stopPoll(); unobserve(); stopRawLook();
     polling = false; looking = false; // a WebGL context on another canvas later starts the search again
   }
   const glCanvases = [];
@@ -344,7 +346,7 @@ function dxrSentinel(cfg, cap) {
   };
 
   const disarm = () => {
-    retired = true; disarmCanvases(); stopPoll(); unobserve(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
+    retired = true; disarmCanvases(); stopPoll(); unobserve(); stopRawLook(); for (const k of [...keyTraps]) removeKeyTrap(k); for (const k of [...bjsKeys]) removeBjsKey(k);
     document.removeEventListener('DOMContentLoaded', lookGlobals);
     window.removeEventListener('load', lookGlobals);
   };
@@ -417,15 +419,41 @@ function dxrSentinel(cfg, cap) {
     }
   }
 
-  if (wantPC || wantBJS) {
+  const RAW_LOOK_MS = 3000, RAW_MAX = 8;
+  const rawGL = [];
+  let rawT = 0;
+  function stopRawLook() { if (rawT) { cTimeout(rawT); rawT = 0; } rawGL.length = 0; }
+  const rawSeen = new WeakSet();
+  function noteRaw(c, ctx) {
+    if (!wantGL || retired || done || !ctx || rawSeen.has(ctx) || rawGL.length >= RAW_MAX || typeof WeakRef !== 'function') return;
+    rawSeen.add(ctx);
+    rawGL.push({ c: new WeakRef(c), g: new WeakRef(ctx) });
+    if (!rawT) rawT = sTimeout(rawLook, RAW_LOOK_MS);
+  }
+  function rawLook() {
+    rawT = 0;
+    if (retired || done || (blocked && !core)) return;
+    const list = rawGL.splice(0);
+    let c = core;
+    for (const e of list) {
+      const cv = e.c.deref(), g = e.g.deref();
+      if (!cv || !g) continue;
+      if (!c) c = signal('WebGL');
+      if (!c) return;
+      if (c.globe) { try { c.globe.consider(cv, g); } catch (x) { console.warn(TAG, 'could not watch a WebGL context', x); } }
+    }
+  }
+
+  if (wantPC || wantBJS || wantGL) {
     const GC = HTMLCanvasElement.prototype.getContext;
     const WEBGL = { webgl: 1, webgl2: 1, 'experimental-webgl': 1, webgpu: 2 };
     const seenGL = new WeakSet();
-    const onContext = (c, type, attrs) => {
+    const onContext = (c, type, attrs, ctx) => {
       if (done) return;
       const kind = WEBGL[type];
       if (kind && wantBJS && !retired && bjsLikely(kind, attrs)) trapBjs(kind, c); // first: a Babylon engine assigns the context right after this call
       if (pcFound) return;
+      if (kind === 1) noteRaw(c, ctx);
       sweepLazy();
       if (type === '2d') { unarm(c); return; }
       if (!kind || seenGL.has(c)) return;
@@ -442,7 +470,7 @@ function dxrSentinel(cfg, cap) {
     try {
       HTMLCanvasElement.prototype.getContext = function getContext(type) {
         const ctx = apply(GC, this, arguments);
-        try { onContext(this, type, arguments[1]); } catch (e) { /* never break the page's getContext */ }
+        try { onContext(this, type, arguments[1], ctx); } catch (e) { /* never break the page's getContext */ }
         return ctx;
       };
     } catch (e) { console.warn(TAG, 'could not watch getContext — PlayCanvas apps / Babylon.js engines may not be found', e); }
@@ -489,7 +517,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.8.3'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.8.4'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -538,6 +566,8 @@ function dxrCore(cfg, cap, S) {
     cursorDepth: true,   // the 3D cursor (cursorTick): report the depth under the pointer where the browser draws its cursor at depth
     zoomLocal: true,     // display rig: the portal distance is applied to the located eyes in the frame the page camera moves (eyeScale); false: through the rig, three frames late
     flatMorph: true,     // display rig: the depth fade (rampK) is also the MORPH to the page's own camera, so flat IS the page's 2D picture (rigFlatten); false: flat = the portal seen from the nominal viewer (0.8.2)
+    globeFocusFollow: true, // globe: the focus is moved with the page camera before the frame's first sheared draw (globe-adapter.js onCamera); false: the previous frame's focus, one frame late (the route's first cut; A/B)
+    globeLabels: true,   // globe: screen-space labels / icons drawn after the world are raised to the nearest surface in their screen band (gl-tap.js labels); false: at the glass (the route's first cut; A/B)
     glassMetric: 'radial', morphMs: 700,        // a rig change after go-live is a MORPH of this length (rigMorph); 0: a cut
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
     glassFront: 1 / 3,   // the share of the core's DEPTH RANGE in front of the glass ...
@@ -1920,6 +1950,7 @@ function dxrCore(cfg, cap, S) {
   function estimateConvergence(st, snap, targetOnly) {
     const s = st.ad.sampler(st);
     if (!s) return false;
+    if (!st.openLatched && typeof st.ad.world === 'function') { const w = st.ad.world(st); if (w) latchOpen(st, w); }
     let d = T.convTarget ? targetDepth(st, s) : 0, src = 'target', raw = d;
     if (!(d > 0)) {
       if (targetOnly) return false;
@@ -2308,12 +2339,13 @@ function dxrCore(cfg, cap, S) {
   const three = en.three === false ? null : dxrThree(core);
   const playcanvas = en.playcanvas === false ? null : dxrPlayCanvas(core);
   const babylon = en.babylon === false ? null : dxrBabylon(core);
+  const globe = en.globe === false ? null : dxrGlobe(core, dxrGlTap(core));
 
   S.onForeign(yieldTo);
   if (S.foreign()) yieldTo(S.foreign());
   info(`core armed (v${VERSION})`, on() ? '' : '(OFF for this site)');
   notify();
-  return { ctl, three, playcanvas, babylon };
+  return { ctl, three, playcanvas, babylon, globe };
 }
 function dxrSurface(core) {
   const { warnOnce } = core;
@@ -6440,6 +6472,1023 @@ function dxrBabylon(core) {
 
   info(`Babylon.js adapter armed (core v${core.VERSION})`);
   return { consider };
+}
+function dxrGlTap(core) {
+  const near1 = (a, b, e) => Math.abs(a - b) <= e * Math.max(1, Math.abs(a), Math.abs(b));
+  function isClip(m, o) {
+    const r30 = m[o + 3], r31 = m[o + 7], r32 = m[o + 11], r33 = m[o + 15];
+    if (Math.abs(r30) < 1e-9 && Math.abs(r31) < 1e-9 && Math.abs(r32) < 1e-9 && near1(r33, 1, 1e-6)) return false; // affine
+    const n3 = Math.hypot(r30, r31, r32);
+    if (n3 < 1e-12) return false;
+    const a = m[o + 2], b = m[o + 6], c = m[o + 10], n2 = Math.hypot(a, b, c);
+    const cross = Math.hypot(b * r32 - c * r31, c * r30 - a * r32, a * r31 - b * r30);
+    return n2 < 1e-9 * n3 || cross < 1e-3 * n2 * n3;
+  }
+  const DRAWS = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'];
+
+  return function tap(gl, hooks) {
+    const G = gl;
+    const O = {}; // originals, bound to the prototype functions
+    const own = []; // own props we defined (uninstall deletes them)
+    const FB = G.FRAMEBUFFER, DRAW_FB = 0x8CA9, COLOR0 = G.COLOR_ATTACHMENT0, SCISSOR = G.SCISSOR_TEST, TEX2D = G.TEXTURE_2D;
+    const s = { prog: null, fbo: null, vp: [0, 0, G.drawingBufferWidth, G.drawingBufferHeight], sc: [0, 0, G.drawingBufferWidth, G.drawingBufferHeight], scOn: false, unit: 0, units: [], rb: null };
+    try {
+      s.prog = G.getParameter(G.CURRENT_PROGRAM);
+      s.fbo = G.getParameter(G.FRAMEBUFFER_BINDING);
+      const v = G.getParameter(G.VIEWPORT); if (v) s.vp = [v[0], v[1], v[2], v[3]];
+      const b = G.getParameter(G.SCISSOR_BOX); if (b) s.sc = [b[0], b[1], b[2], b[3]];
+      s.scOn = G.isEnabled(SCISSOR);
+      s.unit = G.getParameter(G.ACTIVE_TEXTURE) - G.TEXTURE0;
+      s.units[s.unit] = G.getParameter(G.TEXTURE_BINDING_2D);
+    } catch (e) { /* a lost context: defaults */ }
+    const texSize = new WeakMap(), rbSize = new WeakMap(), fboSize = new WeakMap(), fboColor = new WeakMap();
+    const progU = new WeakMap();
+    const locName = new WeakMap();
+    let taint = new WeakSet(); // textures this tap filled side by side (cleared when stereo ends: clearTaint)
+    const T = {
+      stereo: null, frames: 0, F: null, sampleVerts: true, labels: false, ground: null,
+      uninstall() { try { flushEye(); } catch (e) { /* lost */ } for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
+    };
+    const def = (name, fn) => {
+      const orig = G[name];
+      if (typeof orig !== 'function') return;
+      O[name] = orig;
+      const rec = !NO_REPLAY.test(name);
+      const f = fn || orig; // no fn: a pass-through (recorded, nothing else)
+      const w = function () { if (recOn && rec && !replaying) record(G, name, arguments); return f.apply(G, arguments); };
+      try { Object.defineProperty(G, name, { configurable: true, writable: true, enumerable: false, value: w }); own.push(name); } catch (e) { /* frozen */ }
+    };
+
+    const NO_REPLAY = /^(create|delete|get|is[A-Z]|check|read|validate|compile|link|attach|detach|shaderSource|bindAttribLocation|finish|makeXRCompatible|tex(Image|SubImage|Storage)|compressedTex|copyTex|generateMipmap|pixelStorei|transformFeedbackVaryings|uniformBlockBinding|fenceSync|clientWaitSync|waitSync|beginQuery|endQuery|drawingBuffer|getExtension)/;
+    const REPLAY_MAX_UPLOAD = 512 * 1024;
+    let recOn = false, replaying = false, cur = [], last = null, curBig = false;
+    const copyArg = (a) => {
+      if (a && typeof a === 'object') {
+        if (ArrayBuffer.isView(a)) return a instanceof DataView ? new DataView(a.buffer.slice(a.byteOffset, a.byteOffset + a.byteLength)) : a.slice();
+        if (a instanceof ArrayBuffer) return a.slice(0);
+        if (Array.isArray(a)) return a.slice();
+      }
+      return a;
+    };
+    function record(target, name, args) {
+      if (cur.length > 60000) return;
+      if ((name === 'bufferData' || name === 'bufferSubData') && args[1] && typeof args[1] === 'object' && (args[1].byteLength || 0) > REPLAY_MAX_UPLOAD) return;
+      const a = new Array(args.length);
+      for (let i = 0; i < args.length; i++) a[i] = copyArg(args[i]);
+      cur.push(target, name, a);
+    }
+    const SAVE_ENABLES = ['BLEND', 'DEPTH_TEST', 'CULL_FACE', 'SCISSOR_TEST', 'STENCIL_TEST', 'POLYGON_OFFSET_FILL', 'SAMPLE_ALPHA_TO_COVERAGE', 'DITHER', 'RASTERIZER_DISCARD'].filter((k) => G[k] !== undefined);
+    const ENABLE_IX = new Map(SAVE_ENABLES.map((k, i) => [G[k], i]));
+    const TEX_T = [G.TEXTURE_2D, G.TEXTURE_CUBE_MAP, G.TEXTURE_3D, G.TEXTURE_2D_ARRAY];
+    const TEX_IX = new Map(TEX_T.map((t, i) => [t, i]).filter(([t]) => t !== undefined));
+    const SEED_UNITS = 16;
+    const SH = (() => {
+      const P = (k) => { try { return G[k] === undefined ? undefined : G.getParameter(G[k]); } catch (e) { return undefined; } };
+      const A = (v) => (v && typeof v.length === 'number' ? Array.from(v) : v);
+      const o = {
+        en: SAVE_ENABLES.map((k) => { try { return G.isEnabled(G[k]); } catch (e) { return false; } }),
+        prog: P('CURRENT_PROGRAM'), arrayBuf: P('ARRAY_BUFFER_BINDING'), ubo: P('UNIFORM_BUFFER_BINDING'),
+        fbo: P('FRAMEBUFFER_BINDING'), readFbo: P('READ_FRAMEBUFFER_BINDING'), rb: P('RENDERBUFFER_BINDING'),
+        vao: P('VERTEX_ARRAY_BINDING'), vaoOES: undefined, unit: P('ACTIVE_TEXTURE'), tex: [],
+        vp: A(P('VIEWPORT')), sc: A(P('SCISSOR_BOX')),
+        blendF: [P('BLEND_SRC_RGB'), P('BLEND_DST_RGB'), P('BLEND_SRC_ALPHA'), P('BLEND_DST_ALPHA')], blendE: [P('BLEND_EQUATION_RGB'), P('BLEND_EQUATION_ALPHA')], blendC: A(P('BLEND_COLOR')),
+        depthF: P('DEPTH_FUNC'), depthM: P('DEPTH_WRITEMASK'), colorM: A(P('COLOR_WRITEMASK')), cull: P('CULL_FACE_MODE'), front: P('FRONT_FACE'),
+        st: [[P('STENCIL_FUNC'), P('STENCIL_REF'), P('STENCIL_VALUE_MASK'), P('STENCIL_FAIL'), P('STENCIL_PASS_DEPTH_FAIL'), P('STENCIL_PASS_DEPTH_PASS'), P('STENCIL_WRITEMASK')],
+          [P('STENCIL_BACK_FUNC'), P('STENCIL_BACK_REF'), P('STENCIL_BACK_VALUE_MASK'), P('STENCIL_BACK_FAIL'), P('STENCIL_BACK_PASS_DEPTH_FAIL'), P('STENCIL_BACK_PASS_DEPTH_PASS'), P('STENCIL_BACK_WRITEMASK')]],
+        clrC: A(P('COLOR_CLEAR_VALUE')), clrD: P('DEPTH_CLEAR_VALUE'), clrS: P('STENCIL_CLEAR_VALUE'), poly: [P('POLYGON_OFFSET_FACTOR'), P('POLYGON_OFFSET_UNITS')], lineW: P('LINE_WIDTH'), dRange: A(P('DEPTH_RANGE')),
+      };
+      try {
+        for (let u = 0; u < SEED_UNITS; u++) { G.activeTexture(G.TEXTURE0 + u); o.tex.push(TEX_T.map((t, i) => (t === undefined ? null : P(['TEXTURE_BINDING_2D', 'TEXTURE_BINDING_CUBE_MAP', 'TEXTURE_BINDING_3D', 'TEXTURE_BINDING_2D_ARRAY'][i]) || null))); }
+        G.activeTexture(o.unit);
+      } catch (e) { /* lost */ }
+      return o;
+    })();
+    const faces = (f) => (f === G.FRONT ? [0] : f === G.BACK ? [1] : [0, 1]);
+    function saveState() {
+      const o = Object.assign({}, SH);
+      for (const k of ['en', 'vp', 'sc', 'blendF', 'blendE', 'blendC', 'colorM', 'clrC', 'poly', 'dRange']) if (o[k]) o[k] = o[k].slice();
+      o.st = [SH.st[0].slice(), SH.st[1].slice()];
+      o.tex = SH.tex.map((t) => t.slice());
+      return o;
+    }
+    function restoreState(o) {
+      const g = G, C = (n, ...a) => { try { (O[n] || g[n]).apply(g, a); } catch (e) { /* ignore */ } };
+      SAVE_ENABLES.forEach((k, i) => { if (o.en[i] !== SH.en[i]) C(o.en[i] ? 'enable' : 'disable', g[k]); });
+      for (let u = 0; u < o.tex.length; u++) {
+        const t = o.tex[u], now = SH.tex[u] || [];
+        if (t.every((x, i) => x === now[i])) continue;
+        C('activeTexture', g.TEXTURE0 + u);
+        for (let i = 0; i < TEX_T.length; i++) if (TEX_T[i] !== undefined && t[i] !== now[i]) C('bindTexture', TEX_T[i], t[i]);
+      }
+      C('activeTexture', o.unit);
+      if (o.vao !== undefined) C('bindVertexArray', o.vao);
+      if (vaoExt && o.vaoOES !== undefined) { try { vaoExt.__dxrOrig.bindVertexArrayOES.call(vaoExt, o.vaoOES); } catch (e) { /* ignore */ } }
+      C('useProgram', o.prog);
+      C('bindBuffer', g.ARRAY_BUFFER, o.arrayBuf);
+      if (o.ubo !== undefined) C('bindBuffer', g.UNIFORM_BUFFER, o.ubo);
+      if (o.readFbo !== undefined) { C('bindFramebuffer', 0x8CA8, o.readFbo); C('bindFramebuffer', 0x8CA9, o.fbo); }
+      else C('bindFramebuffer', g.FRAMEBUFFER, o.fbo);
+      C('bindRenderbuffer', g.RENDERBUFFER, o.rb);
+      const v = o.vp, b = o.sc;
+      if (v) C('viewport', v[0], v[1], v[2], v[3]);
+      if (b) C('scissor', b[0], b[1], b[2], b[3]);
+      C('blendFuncSeparate', o.blendF[0], o.blendF[1], o.blendF[2], o.blendF[3]);
+      C('blendEquationSeparate', o.blendE[0], o.blendE[1]);
+      if (o.blendC) C('blendColor', o.blendC[0], o.blendC[1], o.blendC[2], o.blendC[3]);
+      C('depthFunc', o.depthF); C('depthMask', o.depthM);
+      if (o.colorM) C('colorMask', o.colorM[0], o.colorM[1], o.colorM[2], o.colorM[3]);
+      C('cullFace', o.cull); C('frontFace', o.front);
+      const F0 = o.st[0], B0 = o.st[1];
+      C('stencilFuncSeparate', g.FRONT, F0[0], F0[1], F0[2]); C('stencilFuncSeparate', g.BACK, B0[0], B0[1], B0[2]);
+      C('stencilOpSeparate', g.FRONT, F0[3], F0[4], F0[5]); C('stencilOpSeparate', g.BACK, B0[3], B0[4], B0[5]);
+      C('stencilMaskSeparate', g.FRONT, F0[6]); C('stencilMaskSeparate', g.BACK, B0[6]);
+      if (o.clrC) C('clearColor', o.clrC[0], o.clrC[1], o.clrC[2], o.clrC[3]);
+      C('clearDepth', o.clrD); C('clearStencil', o.clrS);
+      C('polygonOffset', o.poly[0], o.poly[1]); C('lineWidth', o.lineW);
+      if (o.dRange) C('depthRange', o.dRange[0], o.dRange[1]);
+      Object.assign(SH, o);
+      s.prog = o.prog; s.fbo = o.fbo; s.unit = o.unit - g.TEXTURE0; arrayBuf = o.arrayBuf; s.rb = o.rb;
+      if (v) s.vp = [v[0], v[1], v[2], v[3]];
+      if (b) s.sc = [b[0], b[1], b[2], b[3]];
+      s.scOn = o.en[SAVE_ENABLES.indexOf('SCISSOR_TEST')];
+      for (let u = 0; u < o.tex.length; u++) s.units[u] = o.tex[u][0];
+    }
+    T.replay = function () {
+      if (!last || replaying || queued || (G.isContextLost && G.isContextLost())) return false;
+      flushEye();
+      const saved = saveState();
+      replaying = true;
+      F = newF(true);
+      const L = last;
+      try {
+        for (let i = 0; i < L.length; i += 3) { const tg = L[i], fn = tg[L[i + 1]]; try { fn.apply(tg, L[i + 2]); } catch (e) { /* a deleted object: GL drops the call */ } }
+      } finally {
+        replaying = false;
+        flushEye();
+        restoreState(saved);
+        try { for (let i = 0; i < 16 && O.getError.call(G) !== G.NO_ERROR; i++); } catch (e) { /* lost */ }
+      }
+      const f = F; F = null;
+      T.frames++; T.F = f;
+      try { hooks.frame(f); } catch (e) { core.warnOnce('gltap-frame', "the WebGL tap's frame hook failed", e); }
+      return true;
+    };
+    Object.defineProperty(T, 'record', { get: () => recOn, set: (v) => { recOn = !!v; if (!recOn) { cur = []; last = null; } } });
+    Object.defineProperty(T, 'canReplay', { get: () => !!last });
+
+    let F = null, queued = false, pageSerial = 0;
+    const newF = (rep) => ({ replay: !!rep, ps: rep ? pageSerial : ++pageSerial, labels: 0, cells: null, lverts: [], draws: 0, screen: 0, clip: 0, flat: 0, through: 0, skipped: 0, offscreen: 0, tiles: [], verts: [], wq: [], p11: [], stereo: !!T.stereo });
+    function touch() {
+      if (!F) F = newF();
+      if (!queued && !replaying) { queued = true; queueMicrotask(endFrame); }
+    }
+    function endFrame() {
+      queued = false;
+      flushEye();
+      const f = F; F = null;
+      if (recOn) { if (f && f.screen > 0 && !curBig) last = cur; cur = []; curBig = false; }
+      if (!f) return;
+      T.frames++;
+      T.F = f;
+      try { hooks.frame(f); } catch (e) { core.warnOnce('gltap-frame', 'the WebGL tap\'s frame hook failed', e); }
+    }
+
+    const dbw = () => G.drawingBufferWidth, dbh = () => G.drawingBufferHeight;
+    function sizeOfFbo(f) {
+      let z = fboSize.get(f);
+      if (z === undefined) {
+        z = null;
+        try { // a framebuffer made before the tap: ask what is attached
+          const prev = s.fbo;
+          if (prev !== f) O.bindFramebuffer.call(G, FB, f);
+          const t = G.getFramebufferAttachmentParameter(FB, COLOR0, G.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+          const o = G.getFramebufferAttachmentParameter(FB, COLOR0, G.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+          if (t === G.RENDERBUFFER && o) { const p = G.getParameter(G.RENDERBUFFER_BINDING); O.bindRenderbuffer.call(G, G.RENDERBUFFER, o); z = [G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_WIDTH), G.getRenderbufferParameter(G.RENDERBUFFER, G.RENDERBUFFER_HEIGHT)]; O.bindRenderbuffer.call(G, G.RENDERBUFFER, p); }
+          else if (t === G.TEXTURE && o) { z = texSize.get(o) || null; fboColor.set(f, o); }
+          if (prev !== f) O.bindFramebuffer.call(G, FB, prev);
+        } catch (e) { z = null; }
+        fboSize.set(f, z);
+      }
+      return z;
+    }
+    const isScreen = () => {
+      if (!s.fbo) return true;
+      const z = sizeOfFbo(s.fbo);
+      return !!z && z[0] === dbw() && z[1] === dbh();
+    };
+    const targetW = () => (s.fbo ? (sizeOfFbo(s.fbo) || [dbw()])[0] : dbw());
+    const targetH = () => (s.fbo ? (sizeOfFbo(s.fbo) || [0, dbh()])[1] : dbh());
+
+    def('useProgram', function (p) { if (eye && p !== s.prog) flushMatrices(); s.prog = p; SH.prog = p; return O.useProgram.call(G, p); });
+    def('bindFramebuffer', function (t, f) { if (t === FB || t === DRAW_FB) { s.fbo = f; SH.fbo = f; } if ((t === FB || t === 0x8CA8) && SH.readFbo !== undefined) SH.readFbo = f; return O.bindFramebuffer.call(G, t, f); });
+    def('viewport', function (x, y, w, h) { s.vp = [x, y, w, h]; SH.vp = s.vp; return O.viewport.call(G, x, y, w, h); });
+    def('scissor', function (x, y, w, h) { s.sc = [x, y, w, h]; SH.sc = s.sc; return O.scissor.call(G, x, y, w, h); });
+    def('enable', function (c) { if (c === SCISSOR) s.scOn = true; const i = ENABLE_IX.get(c); if (i !== undefined) SH.en[i] = true; return O.enable.call(G, c); });
+    def('disable', function (c) { if (c === SCISSOR) s.scOn = false; const i = ENABLE_IX.get(c); if (i !== undefined) SH.en[i] = false; return O.disable.call(G, c); });
+    def('activeTexture', function (u) { s.unit = u - G.TEXTURE0; SH.unit = u; return O.activeTexture.call(G, u); });
+    def('bindTexture', function (t, x) {
+      if (t === TEX2D) s.units[s.unit] = x;
+      const i = TEX_IX.get(t);
+      if (i !== undefined && s.unit >= 0 && s.unit < 64) { while (SH.tex.length <= s.unit) SH.tex.push(TEX_T.map(() => null)); SH.tex[s.unit][i] = x; }
+      return O.bindTexture.call(G, t, x);
+    });
+    def('texImage2D', function () {
+      const a = arguments, x = s.units[s.unit];
+      if (x && a[0] === TEX2D && a[1] === 0) { if (a.length >= 8) texSize.set(x, [a[3], a[4]]); else if (a[5] && a[5].width) texSize.set(x, [a[5].width, a[5].height]); }
+      return O.texImage2D.apply(G, a);
+    });
+    def('texStorage2D', function (t, l, f, w, h) { const x = s.units[s.unit]; if (x && t === TEX2D) texSize.set(x, [w, h]); return O.texStorage2D.call(G, t, l, f, w, h); });
+    def('bindRenderbuffer', function (t, r) { s.rb = r; SH.rb = r; return O.bindRenderbuffer.call(G, t, r); });
+    def('renderbufferStorage', function (t, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return O.renderbufferStorage.call(G, t, f, w, h); });
+    def('renderbufferStorageMultisample', function (t, n, f, w, h) { if (s.rb) rbSize.set(s.rb, [w, h]); return O.renderbufferStorageMultisample.call(G, t, n, f, w, h); });
+    def('framebufferTexture2D', function (t, att, tt, tex, l) {
+      if (att === COLOR0 && s.fbo && (t === FB || t === DRAW_FB)) { fboColor.set(s.fbo, tex); fboSize.set(s.fbo, (tex && texSize.get(tex)) || null); }
+      return O.framebufferTexture2D.call(G, t, att, tt, tex, l);
+    });
+    def('framebufferRenderbuffer', function (t, att, rt, rb) {
+      if (att === COLOR0 && s.fbo && (t === FB || t === DRAW_FB)) { fboColor.delete(s.fbo); fboSize.set(s.fbo, (rb && rbSize.get(rb)) || null); }
+      return O.framebufferRenderbuffer.call(G, t, att, rt, rb);
+    });
+    def('getUniformLocation', function (p, name) {
+      const l = O.getUniformLocation.call(G, p, name);
+      if (l) { try { locName.set(l, String(name)); } catch (e) { /* ignore */ } }
+      return l;
+    });
+    def('uniformMatrix4fv', function (loc, tr, d, off, len) {
+      try {
+        const p = s.prog, o = off | 0;
+        if (p && loc && d && d.length - o >= 16) {
+          let M = progU.get(p);
+          const key = locName.get(loc) || loc;
+          if (d.length - o > 16 || tr) { if (M) M.delete(key); } // arrays / transposed: not ours
+          else if (isClip(d, o)) {
+            if (!M) progU.set(p, (M = new Map()));
+            let e = M.get(key); if (!e) M.set(key, (e = { loc, m: new Float32Array(16) }));
+            e.loc = loc;
+            const m = e.m; for (let i = 0; i < 16; i++) m[i] = d[o + i];
+          } else if (M) M.delete(key);
+        }
+      } catch (e) { /* never break the upload */ }
+      markUniform();
+      return O.uniformMatrix4fv.apply(G, arguments);
+    });
+    def('clear', function (mask) {
+      flushEye();
+      if (T.stereo && s.scOn && isScreen()) {
+        const sc = s.sc, W = targetW();
+        try { for (let i = 0; i < 2; i++) { O.scissor.call(G, i * W / 2 + sc[0] / 2, sc[1], sc[2] / 2, sc[3]); O.clear.call(G, mask); } }
+        finally { O.scissor.call(G, sc[0], sc[1], sc[2], sc[3]); }
+        return;
+      }
+      return O.clear.call(G, mask);
+    });
+
+    const tmp = new Float32Array(16);
+    function eyeMatrix(m, k, C) {
+      tmp.set(m);
+      tmp[0] += k * m[3]; tmp[4] += k * m[7]; tmp[8] += k * m[11]; tmp[12] += k * m[15] - k * C;
+      return tmp;
+    }
+    function samplesTainted() {
+      for (let i = 0; i < s.units.length; i++) { const x = s.units[i]; if (x && taint.has(x)) return true; }
+      return false;
+    }
+    let eye = null; // null, or { scOn: we enabled the scissor test, prog, M: the program whose matrices hold an eye's }
+    function flushEye() {
+      const e = eye;
+      if (!e) return;
+      eye = null;
+      if (e.M && e.prog === s.prog) for (const x of e.M.values()) O.uniformMatrix4fv.call(G, x.loc, false, x.m);
+      const vp = s.vp, sc = s.sc;
+      O.viewport.call(G, vp[0], vp[1], vp[2], vp[3]);
+      O.scissor.call(G, sc[0], sc[1], sc[2], sc[3]);
+      if (e.scOn && !s.scOn) O.disable.call(G, SCISSOR);
+    }
+    function flushMatrices() {
+      if (eye && eye.M && eye.prog === s.prog) { for (const x of eye.M.values()) O.uniformMatrix4fv.call(G, x.loc, false, x.m); eye.M = null; }
+    }
+    function inHalves(fn, args, M) {
+      const vp = s.vp, sc = s.sc, scOn = s.scOn, W = targetW(), H = targetH(), st = T.stereo;
+      const C = st.C > 0 ? st.C : 1;
+      if (M && F) { if (F.usedC === undefined) F.usedC = C; else if (F.usedC !== C) F.mixedC = true; } // the focus this frame's sheared draws used
+      if (!eye) eye = { scOn: false, prog: null, M: null };
+      if (!scOn && !eye.scOn) { O.enable.call(G, SCISSOR); eye.scOn = true; }
+      if (M) { if (eye.M && eye.M !== M) flushMatrices(); eye.prog = s.prog; eye.M = M; }
+      const k0 = +st.k[0] || 0, k1 = +st.k[1] || 0;
+      for (let i = 0; i < 2; i++) {
+        if (M) { const k = i ? k1 : k0; for (const e of M.values()) O.uniformMatrix4fv.call(G, e.loc, false, eyeMatrix(e.m, k, C)); }
+        const x0 = i * W / 2;
+        O.viewport.call(G, x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
+        let a = x0, b = x0 + W / 2, y0 = 0, y1 = H;
+        if (scOn) { a = Math.max(a, x0 + sc[0] / 2); b = Math.min(b, x0 + (sc[0] + sc[2]) / 2); y0 = sc[1]; y1 = sc[1] + sc[3]; }
+        O.scissor.call(G, a, y0, Math.max(0, b - a), Math.max(0, y1 - y0));
+        fn.apply(G, args);
+      }
+      if (s.fbo) { const c = fboColor.get(s.fbo); if (c) taint.add(c); }
+    }
+    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 48; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (as first written);
+    const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
+    const SPREAD_N = 96, SPREAD_B = 64, bufSpread = new WeakMap();
+    let arrayBuf = null;
+    try { arrayBuf = G.getParameter(G.ARRAY_BUFFER_BINDING); } catch (e) { /* ignore */ }
+    def('bindBuffer', function (t, b) { if (t === G.ARRAY_BUFFER) { arrayBuf = b; SH.arrayBuf = b; } else if (t === G.UNIFORM_BUFFER) SH.ubo = b; return O.bindBuffer.call(G, t, b); });
+    for (const n of Object.getOwnPropertyNames(Object.getPrototypeOf(G)).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(Object.getPrototypeOf(G)) || {}))) {
+      if (!/^uniform(?!BlockBinding)/.test(n) || n === 'uniformMatrix4fv' || O[n] || typeof G[n] !== 'function') continue;
+      def(n, function () { markUniform(); return O[n].apply(G, arguments); });
+    }
+    for (const n of ['getParameter', 'isEnabled', 'getUniform', 'readPixels', 'blitFramebuffer', 'copyTexImage2D', 'copyTexSubImage2D', 'copyTexSubImage3D']) {
+      def(n, function () { flushEye(); return O[n].apply(G, arguments); });
+    }
+    const setter = (name, f) => def(name, function () { try { f.apply(null, arguments); } catch (e) { /* never break the call */ } return O[name].apply(G, arguments); });
+    setter('bindVertexArray', (v) => { SH.vao = v; });
+    setter('blendFunc', (a, b) => { SH.blendF = [a, b, a, b]; });
+    setter('blendFuncSeparate', (a, b, c, d) => { SH.blendF = [a, b, c, d]; });
+    setter('blendEquation', (m) => { SH.blendE = [m, m]; });
+    setter('blendEquationSeparate', (a, b) => { SH.blendE = [a, b]; });
+    setter('blendColor', (r, g, b, a) => { SH.blendC = [r, g, b, a]; });
+    setter('depthFunc', (f) => { SH.depthF = f; });
+    setter('depthMask', (m) => { SH.depthM = !!m; });
+    setter('colorMask', (r, g, b, a) => { SH.colorM = [!!r, !!g, !!b, !!a]; });
+    setter('cullFace', (m) => { SH.cull = m; });
+    setter('frontFace', (m) => { SH.front = m; });
+    setter('stencilFunc', (f, r, m) => { for (const i of [0, 1]) { SH.st[i][0] = f; SH.st[i][1] = r; SH.st[i][2] = m; } });
+    setter('stencilFuncSeparate', (face, f, r, m) => { for (const i of faces(face)) { SH.st[i][0] = f; SH.st[i][1] = r; SH.st[i][2] = m; } });
+    setter('stencilOp', (a, b, c) => { for (const i of [0, 1]) { SH.st[i][3] = a; SH.st[i][4] = b; SH.st[i][5] = c; } });
+    setter('stencilOpSeparate', (face, a, b, c) => { for (const i of faces(face)) { SH.st[i][3] = a; SH.st[i][4] = b; SH.st[i][5] = c; } });
+    setter('stencilMask', (m) => { SH.st[0][6] = m; SH.st[1][6] = m; });
+    setter('stencilMaskSeparate', (face, m) => { for (const i of faces(face)) SH.st[i][6] = m; });
+    setter('clearColor', (r, g, b, a) => { SH.clrC = [r, g, b, a]; });
+    setter('clearDepth', (d) => { SH.clrD = d; });
+    setter('clearStencil', (v) => { SH.clrS = v; });
+    setter('polygonOffset', (f, u) => { SH.poly = [f, u]; });
+    setter('lineWidth', (w) => { SH.lineW = w; });
+    setter('depthRange', (n, f) => { SH.dRange = [n, f]; });
+    def('bufferData', function (t, d) {
+      if (t === G.ARRAY_BUFFER && arrayBuf) {
+        try {
+          if (d && typeof d === 'object' && arguments.length <= 3) {
+            const u8 = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, Math.min(d.byteLength, HEAD_BYTES)) : new Uint8Array(d, 0, Math.min(d.byteLength, HEAD_BYTES));
+            bufHead.set(arrayBuf, u8.slice());
+            const all = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
+            if (all.length > HEAD_BYTES + SPREAD_B) {
+              const offs = new Int32Array(SPREAD_N), data = new Uint8Array(SPREAD_N * SPREAD_B), span = all.length - HEAD_BYTES - SPREAD_B;
+              for (let i = 0; i < SPREAD_N; i++) { const o = HEAD_BYTES + Math.floor(span * (i + 0.5) / SPREAD_N); offs[i] = o; data.set(all.subarray(o, o + SPREAD_B), i * SPREAD_B); }
+              bufSpread.set(arrayBuf, { offs, data });
+            } else bufSpread.delete(arrayBuf);
+          } else { bufHead.delete(arrayBuf); bufSpread.delete(arrayBuf); }
+          layouts.delete(arrayBuf);
+        } catch (e) { /* ignore */ }
+      }
+      return O.bufferData.apply(G, arguments);
+    });
+    def('bufferSubData', function (t, off, d) {
+      if (t === G.ARRAY_BUFFER && arrayBuf) bufSpread.delete(arrayBuf); // its slices may be stale: the head alone from now
+      if (t === G.ARRAY_BUFFER && arrayBuf && off < HEAD_BYTES) {
+        try {
+          const h = bufHead.get(arrayBuf);
+          if (h && d && typeof d === 'object' && arguments.length <= 3) {
+            const u8 = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
+            h.set(u8.subarray(0, Math.max(0, Math.min(u8.length, h.length - off))), off);
+            layouts.delete(arrayBuf);
+          }
+        } catch (e) { /* ignore */ }
+      }
+      return O.bufferSubData.apply(G, arguments);
+    });
+    function positionAttrib(prog) {
+      let a = posAttr.get(prog);
+      if (a !== undefined) return a;
+      a = -1;
+      try {
+        const sh = G.getAttachedShaders(prog) || [];
+        let src = '';
+        for (const x of sh) if (G.getShaderParameter(x, G.SHADER_TYPE) === G.VERTEX_SHADER) src = G.getShaderSource(x) || '';
+        const attrs = [...src.matchAll(/\b(?:attribute|in)\s+(?:highp\s+|mediump\s+|lowp\s+)?(vec[234])\s+(\w+)/g)].map((m) => ({ type: m[1], name: m[2] }));
+        const gp = (src.match(/gl_Position\s*=([^;]*)/) || ['', ''])[1];
+        let pick = attrs.find((x) => new RegExp('\\b' + x.name + '\\b').test(gp)) || attrs.find((x) => x.type !== 'vec2') || null;
+        if (pick) a = O.getAttribLocation.call(G, prog, pick.name);
+      } catch (e) { a = -1; }
+      posAttr.set(prog, a);
+      return a;
+    }
+    const TYPES = { 0x1406: [4, 'getFloat32', 0], 0x1402: [2, 'getInt16', 32767], 0x1403: [2, 'getUint16', 65535], 0x1400: [1, 'getInt8', 127], 0x1401: [1, 'getUint8', 255] };
+    function samplePositions(loc) {
+      let buf, size, type, norm, stride, off;
+      try {
+        buf = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING);
+        if (!buf || !G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_ENABLED)) return null;
+        const head = bufHead.get(buf);
+        if (!head) return null;
+        size = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_SIZE); type = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_TYPE);
+        norm = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_NORMALIZED); stride = G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_STRIDE);
+        off = G.getVertexAttribOffset(loc, G.VERTEX_ATTRIB_ARRAY_POINTER);
+        const key = off + '/' + stride + '/' + type + '/' + size + '/' + (norm ? 1 : 0);
+        let L = layouts.get(buf);
+        if (!L) layouts.set(buf, (L = new Map()));
+        let P = L.get(key);
+        if (P !== undefined) return P;
+        P = null;
+        const T0 = TYPES[type];
+        if (T0 && size >= 2) {
+          const st = stride || T0[0] * size, dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+          const all = Math.floor((head.length - off - T0[0] * size) / st) + 1, n = Math.min(VERTS_PER_DRAW * 4, all);
+          if (n >= 1) {
+            const nf = Math.min(n, VERTS_PER_DRAW), nl = Math.min(all, LABEL_VERTS);
+            P = new Float32Array((nf + nl) * 4);
+            P.nFocus = nf;
+            const put = (j, i) => { for (let c = 0; c < 4; c++) { if (c >= size) { P[j * 4 + c] = c === 3 ? 1 : 0; continue; } let v = dv[T0[1]](off + i * st + c * T0[0], true); if (norm && T0[2]) v = Math.max(-1, v / T0[2]); P[j * 4 + c] = v; } };
+            const step = Math.max(1, Math.floor(n / VERTS_PER_DRAW));
+            for (let i = 0, j = 0; j < nf && i < n; i += step, j++) put(j, i);
+            const stepL = Math.max(1, Math.floor(all / LABEL_VERTS));
+            for (let i = 0, j = 0; j < nl && i < all; i += stepL, j++) put(nf + j, i);
+            const sp = bufSpread.get(buf), elem = T0[0] * size;
+            if (sp && elem <= SPREAD_B) {
+              const extra = [];
+              for (let c = 0; c < SPREAD_N; c++) {
+                const o0 = sp.offs[c], i = Math.ceil((o0 - off) / st), at = off + i * st;
+                if (at + elem > o0 + SPREAD_B) continue;
+                const v = [0, 0, 0, 1], dvs = new DataView(sp.data.buffer, c * SPREAD_B, SPREAD_B);
+                for (let k = 0; k < Math.min(4, size); k++) { let x = dvs[T0[1]](at - o0 + k * T0[0], true); if (norm && T0[2]) x = Math.max(-1, x / T0[2]); v[k] = x; }
+                extra.push(v);
+              }
+              if (extra.length) { const Q = new Float32Array(P.length + extra.length * 4); Q.set(P); extra.forEach((v, j) => Q.set(v, P.length + j * 4)); Q.nFocus = nf; P = Q; }
+            }
+          }
+        }
+        L.set(key, P);
+        return P;
+      } catch (e) { return null; }
+    }
+    const eyeSets = new WeakMap();
+    function eyeSet(M0) {
+      if (M0.size === 1) return M0;
+      let mvp = 0;
+      for (const e of M0.values()) if (e.m[15] > 1e-6 * (Math.abs(e.m[3]) + Math.abs(e.m[7]) + Math.abs(e.m[11]) + 1e-30)) mvp++;
+      if (!mvp || mvp === M0.size) return M0;
+      let sub = eyeSets.get(M0);
+      if (!sub) eyeSets.set(M0, (sub = new Map()));
+      sub.clear();
+      for (const [k, e] of M0) if (e.m[15] > 1e-6 * (Math.abs(e.m[3]) + Math.abs(e.m[7]) + Math.abs(e.m[11]) + 1e-30)) sub.set(k, e);
+      return sub;
+    }
+    const lastM = new WeakMap();
+    function cameraStep(f, M) {
+      let e0 = null;
+      for (const e of M.values()) if (e.m[15] > 1e-9) { e0 = e; break; }
+      if (!e0) return;
+      const loc = positionAttrib(s.prog);
+      let buf = null;
+      try { buf = loc >= 0 ? G.getVertexAttrib(loc, G.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) : null; } catch (e) { buf = null; }
+      if (!buf) return;
+      let r = lastM.get(buf);
+      if (!f.cam && T.stereo && r && r.ps === f.ps - 1) {
+        f.cam = true;
+        try { hooks.camera(r.m, e0.m); } catch (e) { core.warnOnce('gltap-camera', "the WebGL tap's camera hook failed", e); }
+      }
+      if (!r) lastM.set(buf, (r = { m: new Float32Array(16), ps: 0 }));
+      r.m.set(e0.m); r.ps = f.ps;
+    }
+
+    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 0.14, LABEL_ABOVE = 0.03, LABEL_SOFT_X = 12, LABEL_SOFT_Y = 8, LABEL_LIFT = 0.004; // NDC (resolution- and store-independent); n per NDC unit outside the footprint
+    const BLEND_IX = SAVE_ENABLES.indexOf('BLEND');
+    const labelProgs = new WeakMap(); // page program -> { sp, ent: [[locPage, locShadow, type, size]], l, d, dirty } | { failed }
+    function labelSource(src) {
+      const re = /\bvoid\s+main\s*\(\s*(?:void)?\s*\)/;
+      if (!re.test(src)) return null;
+      const NC = LABEL_COLS, NB = LABEL_BANDS, NV = NC * NB / 4;
+      return src.replace(re, 'void dxr_main()') + '\nuniform vec4 dxr_l;\nuniform vec4 dxr_d[' + NV + '];\n' +
+        'float dxr_cell(int b, int c) { vec4 v = dxr_d[b * ' + (NC / 4) + ' + c / 4]; int k = c - (c / 4) * 4; return k == 0 ? v.x : k == 1 ? v.y : k == 2 ? v.z : v.w; }\n' +
+        'void main() {\n  dxr_main();\n  if (dxr_l.x > 0.5 && gl_Position.w > 0.0) {\n    vec2 dxr_n = gl_Position.xy / gl_Position.w;\n' +
+        '    if (abs(dxr_n.x) < 0.999 || abs(dxr_n.y) < 0.999) {\n' +
+        '      float dxr_ty = clamp((dxr_n.y * 0.5 + 0.5) * ' + NB + '.0 - 0.5, 0.0, ' + (NB - 1) + '.0), dxr_tx = clamp((dxr_n.x * 0.5 + 0.5) * ' + NC + '.0 - 0.5, 0.0, ' + (NC - 1) + '.0);\n' +
+        '      float dxr_fy = floor(dxr_ty), dxr_fx = floor(dxr_tx);\n' +
+        '      int dxr_b = int(dxr_fy), dxr_c = int(dxr_fx), dxr_b1 = dxr_b < ' + (NB - 1) + ' ? dxr_b + 1 : ' + (NB - 1) + ', dxr_c1 = dxr_c < ' + (NC - 1) + ' ? dxr_c + 1 : ' + (NC - 1) + ';\n' +
+        '      float dxr_s = mix(mix(dxr_cell(dxr_b, dxr_c), dxr_cell(dxr_b, dxr_c1), dxr_tx - dxr_fx), mix(dxr_cell(dxr_b1, dxr_c), dxr_cell(dxr_b1, dxr_c1), dxr_tx - dxr_fx), dxr_ty - dxr_fy);\n' +
+        '      gl_Position.x += dxr_s * gl_Position.w;\n' +
+        '    }\n  }\n}\n';
+    }
+    function shadowProgram(p) {
+      let L = labelProgs.get(p);
+      if (L) return L.failed ? null : L;
+      L = { failed: true };
+      labelProgs.set(p, L);
+      try {
+        let vs = null, fs = null;
+        for (const x of O.getAttachedShaders.call(G, p) || []) { if (O.getShaderParameter.call(G, x, G.SHADER_TYPE) === G.VERTEX_SHADER) vs = x; else fs = x; }
+        const src = vs && fs ? labelSource(O.getShaderSource.call(G, vs) || '') : null;
+        if (!src) return null;
+        const v2 = O.createShader.call(G, G.VERTEX_SHADER);
+        O.shaderSource.call(G, v2, src); O.compileShader.call(G, v2);
+        if (!O.getShaderParameter.call(G, v2, G.COMPILE_STATUS)) { core.warnOnce('gltap-label-vs', 'globe labels: the label shader could not be wrapped (labels stay at the glass): ' + String(O.getShaderInfoLog.call(G, v2) || '').slice(0, 200)); O.deleteShader.call(G, v2); return null; }
+        const sp = O.createProgram.call(G);
+        O.attachShader.call(G, sp, v2); O.attachShader.call(G, sp, fs);
+        const na = O.getProgramParameter.call(G, p, G.ACTIVE_ATTRIBUTES) || 0;
+        for (let i = 0; i < na; i++) { const a = O.getActiveAttrib.call(G, p, i); if (!a) continue; const loc = O.getAttribLocation.call(G, p, a.name); if (loc >= 0) O.bindAttribLocation.call(G, sp, loc, a.name); }
+        O.linkProgram.call(G, sp);
+        if (!O.getProgramParameter.call(G, sp, G.LINK_STATUS)) { core.warnOnce('gltap-label-link', 'globe labels: the label program could not be linked (labels stay at the glass): ' + String(O.getProgramInfoLog.call(G, sp) || '').slice(0, 200)); O.deleteProgram.call(G, sp); O.deleteShader.call(G, v2); return null; }
+        const ent = [];
+        const nu = O.getProgramParameter.call(G, p, G.ACTIVE_UNIFORMS) || 0;
+        for (let i = 0; i < nu; i++) {
+          const u = O.getActiveUniform.call(G, p, i);
+          if (!u || /^gl_/.test(u.name)) continue;
+          const base = u.name.replace(/\[0\]$/, ''), n = u.size > 1 ? u.size : 1;
+          for (let j = 0; j < n; j++) {
+            const nm = u.size > 1 ? base + '[' + j + ']' : u.name;
+            const lp = O.getUniformLocation.call(G, p, nm), ls = O.getUniformLocation.call(G, sp, nm);
+            if (lp && ls) ent.push([lp, ls, u.type]);
+          }
+        }
+        if (G.getUniformBlockIndex && G.UNIFORM_BLOCK_BINDING !== undefined) {
+          const nb = O.getProgramParameter.call(G, p, G.ACTIVE_UNIFORM_BLOCKS) || 0;
+          for (let i = 0; i < nb; i++) {
+            const nm = O.getActiveUniformBlockName.call(G, p, i), j = O.getUniformBlockIndex.call(G, sp, nm);
+            if (j !== G.INVALID_INDEX) O.uniformBlockBinding.call(G, sp, j, O.getActiveUniformBlockParameter.call(G, p, i, G.UNIFORM_BLOCK_BINDING));
+          }
+        }
+        L = { sp, ent, l: O.getUniformLocation.call(G, sp, 'dxr_l'), d: O.getUniformLocation.call(G, sp, 'dxr_d[0]') || O.getUniformLocation.call(G, sp, 'dxr_d'), dirty: true };
+        if (!L.l || !L.d) { O.deleteProgram.call(G, sp); L = { failed: true }; labelProgs.set(p, L); return null; }
+        labelProgs.set(p, L);
+        return L;
+      } catch (e) { core.warnOnce('gltap-label', 'globe labels: the label program failed (labels stay at the glass)', e); return null; }
+    }
+    function syncUniforms(p, L) {
+      const g = G;
+      for (const [lp, ls, ty] of L.ent) {
+        let v;
+        try { v = O.getUniform.call(g, p, lp); } catch (e) { continue; }
+        if (v === null || v === undefined) continue;
+        switch (ty) {
+          case g.FLOAT: O.uniform1f.call(g, ls, v); break;
+          case g.FLOAT_VEC2: O.uniform2fv.call(g, ls, v); break;
+          case g.FLOAT_VEC3: O.uniform3fv.call(g, ls, v); break;
+          case g.FLOAT_VEC4: O.uniform4fv.call(g, ls, v); break;
+          case g.INT_VEC2: case g.BOOL_VEC2: O.uniform2iv.call(g, ls, Array.from(v, Number)); break;
+          case g.INT_VEC3: case g.BOOL_VEC3: O.uniform3iv.call(g, ls, Array.from(v, Number)); break;
+          case g.INT_VEC4: case g.BOOL_VEC4: O.uniform4iv.call(g, ls, Array.from(v, Number)); break;
+          case g.FLOAT_MAT2: O.uniformMatrix2fv.call(g, ls, false, v); break;
+          case g.FLOAT_MAT3: O.uniformMatrix3fv.call(g, ls, false, v); break;
+          case g.FLOAT_MAT4: O.uniformMatrix4fv.call(g, ls, false, v); break;
+          default:
+            if (typeof v === 'number' || typeof v === 'boolean') { if (g.UNSIGNED_INT !== undefined && ty === g.UNSIGNED_INT) O.uniform1ui.call(g, ls, +v); else O.uniform1i.call(g, ls, +v); }
+            else if (v && v.length && g.uniformMatrix2x3fv && ty >= 0x8B65 && ty <= 0x8B6A) { const nm = { 0x8B65: 'uniformMatrix2x3fv', 0x8B66: 'uniformMatrix2x4fv', 0x8B67: 'uniformMatrix3x2fv', 0x8B68: 'uniformMatrix3x4fv', 0x8B69: 'uniformMatrix4x2fv', 0x8B6A: 'uniformMatrix4x3fv' }[ty]; O[nm].call(g, ls, false, v); }
+            else if (v && v.length && v instanceof Uint32Array) O['uniform' + v.length + 'uiv'].call(g, ls, v);
+        }
+      }
+      L.dirty = false;
+    }
+    function cellsOf(f, C) {
+      if (f.cells && f.cellsC === C) return f.cells;
+      const NB = LABEL_BANDS, NC = LABEL_COLS;
+      const P = [];
+      for (const q of f.lverts) {
+        const z = q[2];
+        if (!(z > 0)) continue;
+        const x = q[0] / z, y = q[1] / z;
+        if (x < -1.05 || x > 1.05 || y < -1.05 || y > 1.05) continue;
+        P.push(x, y, 1 - C / (z * (1 - LABEL_MARGIN)));
+      }
+      if (P.length < 9) { f.cells = null; return null; }
+      { const BX = 32, BY = 24, best = new Map();
+        for (let i = 0; i < P.length; i += 3) { const k = Math.min(BY - 1, Math.max(0, Math.floor((P[i + 1] * 0.5 + 0.5) * BY))) * BX + Math.min(BX - 1, Math.max(0, Math.floor((P[i] * 0.5 + 0.5) * BX))); const o = best.get(k); if (o === undefined || P[i + 2] < P[o + 2]) best.set(k, i); }
+        const Q = []; for (const i of best.values()) Q.push(P[i], P[i + 1], P[i + 2]); P.length = 0; P.push(...Q); }
+      const RX = 1 / NC, out = new Float64Array(NB * NC);
+      for (let b = 0; b < NB; b++) {
+        const cy = (b + 0.5) / NB * 2 - 1;
+        for (let c = 0; c < NC; c++) {
+          const cx = (c + 0.5) / NC * 2 - 1;
+          let v = Infinity;
+          for (let i = 0; i < P.length; i += 3) {
+            const dx = Math.abs(P[i] - cx) - RX, dy = cy - P[i + 1];
+            const pen = LABEL_SOFT_X * (dx > 0 ? dx : 0) + LABEL_SOFT_Y * (dy >= 0 ? (dy > LABEL_BELOW ? dy - LABEL_BELOW : 0) : (-dy > LABEL_ABOVE ? -dy - LABEL_ABOVE : 0));
+            const n = P[i + 2] + pen;
+            if (n < v) v = n;
+          }
+          const gp = T.ground;
+          if (gp) { const gx = cx, gy = cy - LABEL_BELOW, den = 1 - gp.a * gx - gp.b * gy; if (den > 1e-3) { const wg = gp.c / den; if (wg > 0) v = Math.min(v, 1 - C / (wg * (1 - LABEL_MARGIN))); } }
+          out[b * NC + c] = v;
+        }
+      }
+      const sm = new Float64Array(NB * NC);
+      for (let b = 0; b < NB; b++) {
+        const r = b * NC, d = (c) => out[r + c];
+        const dl = []; for (let c = 0; c < NC; c++) dl.push(d(c));
+        for (let c = 0; c < NC; c++) sm[r + c] = (dl[Math.max(0, c - 1)] + 2 * dl[c] + dl[Math.min(NC - 1, c + 1)]) / 4;
+      }
+      const sv = new Float64Array(NB * NC);
+      for (let c = 0; c < NC; c++) {
+        const v = (b) => sm[Math.min(NB - 1, Math.max(0, b)) * NC + c], d = (b) => Math.min(v(b - 1), v(b), v(b + 1));
+        for (let b = 0; b < NB; b++) sv[b * NC + c] = (d(b - 1) + 2 * d(b) + d(b + 1)) / 4;
+      }
+      f.cells = sv; f.cellsC = C;
+      return sv;
+    }
+    const cellShift = new Float32Array(LABEL_BANDS * LABEL_COLS);
+    function labelDraw(f, fn, args) {
+      const p = s.prog;
+      if (!p) return false;
+      const L = shadowProgram(p);
+      if (!L) return false;
+      const st = T.stereo, C = st.C > 0 ? st.C : 1, near = cellsOf(f, C);
+      if (!near) return false; // no surface sampled this frame: at the glass
+      const vp = s.vp, sc = s.sc, scOn = s.scOn, W = targetW(), H = targetH();
+      if (!eye) eye = { scOn: false, prog: null, M: null };
+      if (!scOn && !eye.scOn) { O.enable.call(G, SCISSOR); eye.scOn = true; }
+      O.useProgram.call(G, L.sp);
+      try {
+        if (L.dirty) syncUniforms(p, L);
+        O.uniform4f.call(G, L.l, 1, 0, 0, 0);
+        for (let i = 0; i < 2; i++) {
+          const k = +st.k[i] || 0;
+          const lift = k > 0 ? -LABEL_LIFT / 2 : k < 0 ? LABEL_LIFT / 2 : 0;
+          for (let j = 0; j < near.length; j++) cellShift[j] = k * near[j] + lift;
+          O.uniform4fv.call(G, L.d, cellShift);
+          const x0 = i * W / 2;
+          O.viewport.call(G, x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
+          let a = x0, b = x0 + W / 2, y0 = 0, y1 = H;
+          if (scOn) { a = Math.max(a, x0 + sc[0] / 2); b = Math.min(b, x0 + (sc[0] + sc[2]) / 2); y0 = sc[1]; y1 = sc[1] + sc[3]; }
+          O.scissor.call(G, a, y0, Math.max(0, b - a), Math.max(0, y1 - y0));
+          fn.apply(G, args);
+        }
+      } finally {
+        O.useProgram.call(G, p);
+      }
+      if (s.fbo) { const c = fboColor.get(s.fbo); if (c) taint.add(c); }
+      return true;
+    }
+    const markUniform = () => { const L = s.prog && labelProgs.get(s.prog); if (L && !L.failed) L.dirty = true; };
+    def('linkProgram', function (p) { labelProgs.delete(p); return O.linkProgram.call(G, p); });
+    function onDraw(fn, args) {
+      touch();
+      const f = F;
+      f.draws++;
+      if (!isScreen()) { f.offscreen++; flushEye(); return fn.apply(G, args); }
+      f.screen++;
+      const M0 = s.prog ? progU.get(s.prog) : null;
+      const M = M0 && M0.size ? eyeSet(M0) : null;
+      if (M) {
+        f.clip++;
+        if (hooks.camera && !f.replay) cameraStep(f, M);
+        if (f.tiles.length < 4096) {
+          for (const e of M.values()) {
+            const m = e.m;
+            if (m[15] > 1e-9) {
+              f.tiles.push([m[12], m[13], m[15]]);
+              const n3 = Math.hypot(m[3], m[7], m[11]);
+              if (n3 > 0 && f.p11.length < 256) f.p11.push(Math.hypot(m[1], m[5], m[9]) / n3);
+              if (T.sampleVerts && f.verts.length < 4096) {
+                const loc = positionAttrib(s.prog), Pp = loc >= 0 ? samplePositions(loc) : null;
+                if (Pp) for (let i = 0; i < Pp.length; i += 4) {
+                  const x = Pp[i], y = Pp[i + 1], z = Pp[i + 2], q = Pp[i + 3];
+                  if (!(q > 0)) continue;
+                  const pt = [(m[0] * x + m[4] * y + m[8] * z + m[12] * q) / q, (m[1] * x + m[5] * y + m[9] * z + m[13] * q) / q, (m[3] * x + m[7] * y + m[11] * z + m[15] * q) / q];
+                  if (i / 4 < Pp.nFocus) { f.verts.push(pt); if (f.wq.length < 64) f.wq.push(q); }
+                  if (T.labels && f.lverts.length < 16384) f.lverts.push(pt);
+                }
+              }
+              break;
+            }
+          }
+        }
+      } else f.flat++;
+      if (!T.stereo) { flushEye(); return fn.apply(G, args); }
+      if (!M && samplesTainted()) { f.through++; flushEye(); return fn.apply(G, args); }
+      if (!M && f.clip > 0 && T.labels && SH.en[BLEND_IX] && labelDraw(f, fn, args)) { f.labels++; return; }
+      return inHalves(fn, args, M);
+    }
+    for (const dn of DRAWS) { if (typeof G[dn] === 'function') { const o = G[dn]; def(dn, function () { return onDraw(o, arguments); }); } }
+    let vaoExt = null;
+    const wrapExt = (x, drawNames) => {
+      if (x.__dxrOrig) return;
+      const orig = {};
+      Object.defineProperty(x, '__dxrOrig', { value: orig });
+      const names = new Set();
+      for (let p = x; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) for (const k of Object.getOwnPropertyNames(p)) names.add(k);
+      for (const k of names) {
+        let fx; try { fx = x[k]; } catch (e) { continue; }
+        if (typeof fx !== 'function' || k === 'constructor' || k.startsWith('__')) continue;
+        orig[k] = fx;
+        const isDraw = drawNames.includes(k), rec = !/^(create|delete|is[A-Z])/.test(k);
+        Object.defineProperty(x, k, { configurable: true, writable: true, enumerable: false, value: function () {
+          if (recOn && rec && !replaying) record(x, k, arguments);
+          if (k === 'bindVertexArrayOES') SH.vaoOES = arguments[0];
+          return isDraw ? onDraw(fx.bind(x), arguments) : fx.apply(x, arguments);
+        } });
+      }
+    };
+    def('getExtension', function (name) {
+      const x = O.getExtension.call(G, name);
+      try {
+        if (x && /^OES_vertex_array_object$/i.test(String(name))) { if (!vaoExt) { try { SH.vaoOES = G.getParameter(x.VERTEX_ARRAY_BINDING_OES); } catch (e) { /* ignore */ } } wrapExt(x, []); vaoExt = x; }
+        if (x && /^(ANGLE_instanced_arrays)$/i.test(String(name))) wrapExt(x, ['drawArraysInstancedANGLE', 'drawElementsInstancedANGLE']);
+        if (x && /^WEBGL_multi_draw/i.test(String(name)) && !x.__dxrTap) {
+          Object.defineProperty(x, '__dxrTap', { value: true });
+          for (const k of Object.keys(Object.getPrototypeOf(x))) {
+            const fx = x[k];
+            if (/^multiDraw/.test(k) && typeof fx === 'function') Object.defineProperty(x, k, { configurable: true, writable: true, enumerable: false, value: function () { touch(); F.draws++; F.skipped++; return fx.apply(x, arguments); } });
+          }
+        }
+      } catch (e) { /* the extension still works */ }
+      return x;
+    });
+    for (let p = Object.getPrototypeOf(G); p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+      for (const k of Object.getOwnPropertyNames(p)) {
+        if (k === 'constructor' || O[k]) continue;
+        let v; try { v = G[k]; } catch (e) { continue; }
+        if (typeof v !== 'function') continue;
+        def(k, null);
+      }
+    }
+    T.clearTaint = () => { taint = new WeakSet(); };
+    return T;
+  };
+}
+function dxrGlobe(core, glTap) {
+  const T = core.T;
+  const MIN_TILES = 12, MIN_POINTS = 8, MAX_RELRES = 0.12, RELIEF = 1.15, QUALIFY_FRAMES = 6, NEAR_FACTOR = 2, CENTRE_R = 0.2, MIN_VERTS = 24;
+  const seen = new WeakSet();
+  const states = [];
+  let warnedTaken = false;
+
+  function fitGround(tiles) {
+    const P = [];
+    for (const t of tiles) { const w = t[2]; if (!(w > 0)) continue; const x = t[0] / w, y = t[1] / w; if (Math.abs(x) <= 1.2 && Math.abs(y) <= 1.2) P.push(t); }
+    if (P.length < MIN_POINTS) return null;
+    const solve = (pts) => {
+      let suu = 0, suv = 0, su = 0, svv = 0, sv = 0, n = 0, suw = 0, svw = 0, sw = 0;
+      for (const [u, v, w] of pts) { suu += u * u; suv += u * v; su += u; svv += v * v; sv += v; n++; suw += u * w; svw += v * w; sw += w; }
+      const A = [[suu, suv, su, suw], [suv, svv, sv, svw], [su, sv, n, sw]];
+      for (let i = 0; i < 3; i++) {
+        let p = i; for (let r = i + 1; r < 3; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
+        if (Math.abs(A[p][i]) < 1e-12) return null;
+        [A[i], A[p]] = [A[p], A[i]];
+        for (let r = 0; r < 3; r++) if (r !== i) { const f = A[r][i] / A[i][i]; for (let c = i; c < 4; c++) A[r][c] -= f * A[i][c]; }
+      }
+      return [A[0][3] / A[0][0], A[1][3] / A[1][1], A[2][3] / A[2][2]];
+    };
+    let q = solve(P);
+    if (!q) return null;
+    const res = (pts, q) => pts.map(([u, v, w]) => Math.abs(w - (q[0] * u + q[1] * v + q[2])));
+    let r = res(P, q);
+    const med = (a) => { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+    const m0 = med(r);
+    const keep = P.filter((p, i) => r[i] <= 3 * m0 + 1e-9 * Math.abs(q[2]));
+    if (keep.length >= MIN_POINTS && keep.length < P.length) { const q2 = solve(keep); if (q2) { q = q2; r = res(keep, q); } }
+    const ws = P.map((p) => p[2]).sort((x, y) => x - y);
+    const pct = (f) => ws[Math.min(ws.length - 1, Math.max(0, Math.floor(f * (ws.length - 1))))];
+    const c = q[2];
+    return { n: P.length, c, a: q[0], b: q[1], relres: c > 0 ? med(r) / c : Infinity, near: pct(0.1), far: pct(0.9), relief: pct(0.9) / pct(0.1) };
+  }
+
+  function surfaceOf(F) {
+    const V = [];
+    for (const p of F.verts) { const w = p[2]; if (!(w > 0)) continue; const x = p[0] / w, y = p[1] / w; if (Math.abs(x) <= 1.05 && Math.abs(y) <= 1.05) V.push([x, y, w]); }
+    if (V.length < MIN_VERTS) return null;
+    const ws = V.map((p) => p[2]).sort((a, b) => a - b);
+    const near = ws[Math.floor(0.1 * (ws.length - 1))];
+    const local = F.verts.filter((p) => p[2] > 0 && Math.abs(p[0] / p[2]) <= 0.5 && Math.abs(p[1] / p[2]) <= 0.5);
+    const fl = local.length >= MIN_VERTS ? fitGround(local) : null;
+    if (fl && fl.c > 0 && fl.relres <= 0.25) return { c: fl.c, a: fl.a, b: fl.b, near, n: V.length, via: 'plane through the vertices at the centre' };
+    const mid = V.filter((p) => Math.abs(p[0]) <= CENTRE_R && Math.abs(p[1]) <= CENTRE_R).map((p) => p[2]).sort((a, b) => a - b);
+    if (mid.length >= 6) return { c: mid[mid.length >> 1], a: 0, b: 0, near, n: V.length, via: 'vertices at the centre' };
+    const f = fitGround(F.verts);
+    return f && f.c > 0 ? { c: f.c, a: f.a, b: f.b, near, n: V.length, via: 'plane through the vertices' } : null;
+  }
+
+  function consider(canvas, gl) {
+    if (!canvas || !gl || seen.has(gl) || core.retired) return;
+    seen.add(gl);
+    if (takenByOther(canvas)) return;
+    const G = { canvas, gl, tap: null, q: 0, recent: [], st: null, fit: null, C: 0, lastDrawAt: 0, fps: [], gone: false, seenFrames: 0 };
+    G.tap = glTap(gl, { frame: (F) => onFrame(G, F), camera: (mPrev, mNow) => onCamera(G, mPrev, mNow) });
+    states.push(G);
+  }
+  function takenByOther(canvas) {
+    for (const w of core.tracked) { const st = w.deref(); if (st && st.canvas === canvas && !st.isGlobe) return true; }
+    return false;
+  }
+  function give(G, why) {
+    if (G.gone) return;
+    G.gone = true;
+    try { G.tap.uninstall(); } catch (e) { /* ignore */ }
+    if (!warnedTaken) { warnedTaken = true; core.info('globe: leaving', core.desc(G.canvas), 'alone:', why); }
+  }
+
+  function onFrame(G, F) {
+    if (G.gone) return;
+    const t = core.now();
+    if (!F.replay) { G.lastDrawAt = t; G.pageFrames = (G.pageFrames || 0) + 1; G.fps.push(t); if (G.fps.length > 60) G.fps.shift(); }
+    const fit = !F.replay && F.clip >= MIN_TILES ? fitGround(F.tiles) : null;
+    if (fit) G.fit = fit;
+    if (grabs.length && (G.st || !grabs.recognisedOnly)) serveGrabs(G);
+    const st = G.st;
+    if (!st) {
+      if (F.replay) return;
+      if (++G.seenFrames % 30 === 1 && takenByOther(G.canvas)) { give(G, 'another adapter converts it'); return; }
+      const ok = !!fit && fit.relres <= MAX_RELRES && fit.relief >= RELIEF && fit.c > 0;
+      G.recent.push(ok); if (G.recent.length > 20) G.recent.shift();
+      if (ok) G.q++;
+      if (G.q >= QUALIFY_FRAMES && G.recent.filter(Boolean).length >= QUALIFY_FRAMES) recognise(G, F, fit);
+      return;
+    }
+    st.stats.calls++;
+    if (!F.replay) {
+      const sf = surfaceOf(F);
+      if (sf) { G.surf = sf; G.C = focusOf(sf); }
+      else if (fit) { G.surf = { c: fit.c, a: fit.a, b: fit.b, near: fit.near, n: fit.n, via: 'tile origins' }; G.C = focusOf(fit); }
+    }
+    if (core.cfg.dev && G.zlog) { G.zlog.push({ t: +t.toFixed(1), replay: !!F.replay, fix: !!G.inFix, used: F.usedC, C: G.C, ps: F.ps, clip: F.clip, screen: F.screen, labels: F.labels, cam: !!F.cam }); if (G.zlog.length > 600) G.zlog.shift(); }
+    if (G.tap.stereo) {
+      if (F.stereo) G.tap.drawnK = G.tap.stereo.k.slice();
+      G.tap.stereo.C = G.C * (core.site.convScale || 1);
+      if (!F.replay && G.surf && G.surf.c > 0) G.tap.ground = { a: G.surf.a || 0, b: G.surf.b || 0, c: G.surf.c };
+      if (T.globeFocusFollow !== false && !F.replay && F.stereo && F.usedC > 0 && (F.mixedC || Math.abs(F.usedC / G.tap.stereo.C - 1) > FOCUS_TOL)) {
+        G.focusFixes = (G.focusFixes || 0) + 1;
+        const z = G.zlog && G.zlog[G.zlog.length - 1];
+        G.inFix = true;
+        try { if (G.tap.replay() && z) z.fixed = true; } finally { G.inFix = false; }
+      }
+      if (st.active) {
+        if (G.drawnW !== G.gl.drawingBufferWidth || G.drawnH !== G.gl.drawingBufferHeight) setR(st, G);
+        if (st.haveViews) st.stats.stereo++; else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
+        core.drew(st);
+        if (st.outCoverDue) core.takeOutCover(st);
+      }
+    } else if (st.wantMono) {
+      st.wantMono = false;
+      core.monoDrawn(st);
+    }
+    if (st.armed) { core.flip(st); return; }
+    if (!st.active && !st.pending && !st.releasing) core.considerActivation(st);
+  }
+  const focusOf = (fit) => Math.max(1e-6, Math.min(fit.c, NEAR_FACTOR * fit.near));
+
+  const FOCUS_TOL = 0.01, PAGE_BUSY_MS = 50;
+  function onCamera(G, mPrev, mNow) {
+    const S = G.surf, sto = G.tap.stereo;
+    if (!S || !(S.c > 0) || !sto || !(G.C > 0) || T.globeFocusFollow === false) return;
+    const c2 = movedDepth(S, mPrev, mNow);
+    if (!(c2 > 0) || c2 / S.c < 0.2 || c2 / S.c > 5) return;
+    sto.C = G.C * (c2 / S.c) * (core.site.convScale || 1);
+    G.tap.ground = movedDepth.plane; // the surface plane in THIS frame's camera: the floor of the labels' depth
+  }
+  function movedDepth(S, A, B) {
+    const inv = inv4(A);
+    if (!inv) return NaN;
+    const D = mul4(B, inv);
+    const r3 = A[3] * A[3] + A[7] * A[7] + A[11] * A[11];
+    if (!(r3 > 0)) return NaN;
+    const al = (A[2] * A[3] + A[6] * A[7] + A[10] * A[11]) / r3, be = A[14] - al * A[15];
+    const a = S.a || 0, b = S.b || 0, P = [];
+    for (const [x, y] of [[0, 0], [0.1, 0], [0, 0.1]]) {
+      const den = 1 - a * x - b * y;
+      if (!(den > 1e-6)) return NaN;
+      const w = S.c / den, X = [x * w, y * w, al * w + be, w], Y = [0, 0, 0, 0];
+      for (let r = 0; r < 4; r++) Y[r] = D[r] * X[0] + D[4 + r] * X[1] + D[8 + r] * X[2] + D[12 + r] * X[3];
+      P.push([Y[0], Y[1], Y[3]]);
+    }
+    const u = [P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]], v = [P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    if (!(Math.abs(n[2]) > 1e-12)) return NaN;
+    movedDepth.plane = { a: -n[0] / n[2], b: -n[1] / n[2], c: P[0][2] + (n[0] * P[0][0] + n[1] * P[0][1]) / n[2] };
+    return movedDepth.plane.c;
+  }
+  function mul4(a, b) { // column-major a · b
+    const o = new Float64Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+    return o;
+  }
+  function inv4(m) {
+    const a = Array.from(m), o = new Float64Array(16);
+    const b00 = a[0] * a[5] - a[1] * a[4], b01 = a[0] * a[6] - a[2] * a[4], b02 = a[0] * a[7] - a[3] * a[4], b03 = a[1] * a[6] - a[2] * a[5];
+    const b04 = a[1] * a[7] - a[3] * a[5], b05 = a[2] * a[7] - a[3] * a[6], b06 = a[8] * a[13] - a[9] * a[12], b07 = a[8] * a[14] - a[10] * a[12];
+    const b08 = a[8] * a[15] - a[11] * a[12], b09 = a[9] * a[14] - a[10] * a[13], b10 = a[9] * a[15] - a[11] * a[13], b11 = a[10] * a[15] - a[11] * a[14];
+    const det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+    if (!det || !isFinite(det)) return null;
+    const d = 1 / det;
+    o[0] = (a[5] * b11 - a[6] * b10 + a[7] * b09) * d; o[1] = (a[2] * b10 - a[1] * b11 - a[3] * b09) * d; o[2] = (a[13] * b05 - a[14] * b04 + a[15] * b03) * d; o[3] = (a[10] * b04 - a[9] * b05 - a[11] * b03) * d;
+    o[4] = (a[6] * b08 - a[4] * b11 - a[7] * b07) * d; o[5] = (a[0] * b11 - a[2] * b08 + a[3] * b07) * d; o[6] = (a[14] * b02 - a[12] * b05 - a[15] * b01) * d; o[7] = (a[8] * b05 - a[10] * b02 + a[11] * b01) * d;
+    o[8] = (a[4] * b10 - a[5] * b08 + a[7] * b06) * d; o[9] = (a[1] * b08 - a[0] * b10 - a[3] * b06) * d; o[10] = (a[12] * b04 - a[13] * b02 + a[15] * b00) * d; o[11] = (a[9] * b02 - a[8] * b04 - a[11] * b00) * d;
+    o[12] = (a[5] * b07 - a[4] * b09 - a[6] * b06) * d; o[13] = (a[0] * b09 - a[1] * b07 + a[2] * b06) * d; o[14] = (a[13] * b01 - a[12] * b03 - a[14] * b00) * d; o[15] = (a[8] * b03 - a[9] * b01 + a[10] * b00) * d;
+    return o;
+  }
+
+  function recognise(G, F, fit) {
+    const st = core.newState('WebGL globe', G.canvas, ad);
+    st.isGlobe = true; st.G = G; G.st = st;
+    const sf = surfaceOf(F);
+    G.surf = sf || { c: fit.c, a: fit.a, b: fit.b, near: fit.near, n: fit.n, via: 'tile origins' };
+    G.C = focusOf(G.surf);
+    st.L = { w: G.gl.drawingBufferWidth, h: G.gl.drawingBufferHeight, pr: 1 };
+    core.registerEngine('WebGL globe');
+    G.tap.record = true;
+    core.info(`globe: ${core.desc(G.canvas)} draws a tiled world (${F.clip} tiles on one camera, ground fit ${(fit.relres * 100).toFixed(1)} % residual, relief ${fit.relief.toFixed(2)}) — a world: camera rig, focus on the ground at the centre of the view`);
+    core.notify();
+    core.considerActivation(st);
+  }
+  function setR(st, G) {
+    const W = G.gl.drawingBufferWidth, H = G.gl.drawingBufferHeight;
+    G.drawnW = W; G.drawnH = H;
+    st.R = { W, H, eyeW: Math.floor(W / 2), eyeH: H };
+  }
+  function redrawNow(G, force) {
+    if (!force && core.now() - G.lastDrawAt < 12) return false;
+    return G.tap.replay();
+  }
+  function eyeK(st) {
+    if (!st.haveViews) return [0, 0];
+    return [-st.V[0].proj[8], -st.V[1].proj[8]];
+  }
+  const fovOf = (G) => {
+    const p = G.tap.F && G.tap.F.p11 && G.tap.F.p11.length ? G.tap.F.p11.slice().sort((a, b) => a - b)[G.tap.F.p11.length >> 1] : 0;
+    if (p > 0.2 && p < 20) G.p11 = p;
+    return 2 * Math.atan(1 / (G.p11 || 3.17)); // 35° until a tile told us
+  };
+
+  const ad = {
+    label: (st) => 'WebGL globe (tiled world)',
+    unqualified(st) {
+      const G = st.G;
+      if (G.gone) return 'the WebGL tap was removed';
+      if (takenByOther(st.canvas)) return 'another adapter converts this canvas';
+      const why = core.canvasPlacement(st.canvas) || core.cssEffect(st.canvas);
+      if (why) return why;
+      if (core.now() - G.lastDrawAt > 2000) return 'the globe is not drawing';
+      return null;
+    },
+    hasCamera: (st) => !st.G.gone,
+    depthRange: () => ({ near: 0.05, far: 10000 }), // rig units (the open scene's real scale): the runtime's frusta only
+    rigFov: (st) => fovOf(st.G),
+    sampler(st) {
+      const G = st.G, c = G.canvas;
+      const aspect = (c.clientWidth || G.gl.drawingBufferWidth) / Math.max(1, c.clientHeight || G.gl.drawingBufferHeight);
+      return { cameraPose: IDENT, verticalFov: fovOf(G), aspect, near: 0.05, far: 10000, forEachBounds() {} };
+    },
+    world: (st) => 'a tiled globe / map (one camera over many ground tiles)',
+    target: () => null,
+    fakeViewParams(st) {
+      const G = st.G, f = fovOf(G);
+      return { near: 0.05, far: 10000, t: Math.tan(f / 2), aspect: G.gl.drawingBufferWidth / 2 / Math.max(1, G.gl.drawingBufferHeight) * 2 };
+    },
+    beforeActive() {},
+    afterActive(st) {
+      const G = st.G;
+      setR(st, G);
+      G.tap.stereo = { k: eyeK(st), C: G.C * (core.site.convScale || 1) };
+      G.tap.labels = T.globeLabels !== false; // labels / icons raised to the nearest surface in their band (gl-tap.js)
+    },
+    firstDraw(st) { redrawNow(st.G, true); },
+    redraw(st) {
+      const G = st.G;
+      if (!G.tap.stereo) return;
+      const k = eyeK(st), o = G.tap.drawnK || [0, 0];
+      G.tap.stereo.k = k;
+      const moved = Math.abs(k[0] - o[0]) + Math.abs(k[1] - o[1]) > 2e-4;
+      if ((moved && (T.globeFocusFollow === false || core.now() - G.lastDrawAt > PAGE_BUSY_MS)) || st.outCoverDue || !G.tap.drawnK) { if (redrawNow(G, false)) G.tap.drawnK = k.slice(); }
+      if (!G.offAt && core.canvasPlacement(st.canvas)) G.offAt = core.now();
+      else if (G.offAt && !core.canvasPlacement(st.canvas)) G.offAt = 0;
+      if (G.offAt && core.now() - G.offAt > 1000) { G.offAt = 0; core.stand(st, 'the globe canvas left the screen (the page switched view)'); }
+    },
+    restore(st) {
+      const G = st.G;
+      G.tap.stereo = null;
+      G.tap.drawnK = null;
+      G.tap.clearTaint();
+      st.wantMono = true;
+      return redrawNow(G, true) && !st.wantMono;
+    },
+    flipIdle(st) { redrawNow(st.G, true); },
+    wake(st) { redrawNow(st.G, true); },
+    describe(st) {
+      const G = st.G, f = G.fit;
+      const ts = G.fps; const fps = ts.length > 5 ? (ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000) : 0;
+      return {
+        page: { surface: G.surf ? { depth: +G.surf.c.toPrecision(4), near: +G.surf.near.toPrecision(4), points: G.surf.n, via: G.surf.via } : null, tiles: G.tap.F ? G.tap.F.clip : 0, flat: G.tap.F ? G.tap.F.flat : 0, through: G.tap.F ? G.tap.F.through : 0, ground: f ? +f.c.toPrecision(4) : null, near: f ? +f.near.toPrecision(4) : null, relief: f ? +f.relief.toFixed(2) : null, residual: f ? +f.relres.toFixed(3) : null, focus: +G.C.toPrecision(4), fps: +fps.toFixed(1) },
+        real: st.R ? { w: st.R.W, h: st.R.H } : null,
+        stereo: G.tap.stereo ? { k: G.tap.stereo.k.map((x) => +x.toFixed(4)), C: +G.tap.stereo.C.toPrecision(4) } : null,
+      };
+    },
+    surface: (st) => core.surfaces.gl(st.G.gl),
+    coverAfterDraw: true,
+  };
+  const IDENT = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+
+  const grabs = [];
+  function serveGrabs(G) {
+    const gl = G.gl, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    const px = new Uint8Array(w * h * 4);
+    try { gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); } catch (e) { /* lost */ }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'), im = g.createImageData(w, h);
+    for (let y = 0; y < h; y++) im.data.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    g.putImageData(im, 0, 0);
+    const out = { w, h, png: c.toDataURL('image/png'), live: !!(G.st && G.st.active), stereo: G.tap.stereo ? { k: G.tap.stereo.k.slice(), C: G.tap.stereo.C } : null, fit: G.fit, surf: G.surf };
+    for (const r of grabs.splice(0)) r(out);
+  }
+  if (core.cfg.dev) {
+    try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; if ('labels' in o) G.tap.labels = !!o.labels; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, l: G.tap.F.labels, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
+  }
+
+  return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit })) };
 }
 return dxrCore(cfg, cap, S);
 };
