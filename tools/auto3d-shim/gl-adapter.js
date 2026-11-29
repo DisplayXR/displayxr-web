@@ -676,7 +676,11 @@ function dxrGl(core) {
       g.drawnKey = null;
       if (!st.pending && !st.armed) st.L = { w: realW(st.canvas), h: realH(st.canvas), pr: 1 };
       core.considerActivation(st);
-      if (st.pending || st.armed) copyBuffer(st, 'mono');
+      // g.mono is the picture a later go-live starts from (wake, flipIdle, firstDraw). A canvas that has been live keeps it
+      // current through every 2D frame the page draws: an on-demand viewer that then stops drawing would otherwise start
+      // its next go-live from the frame of the FIRST one (the panel 2026-11-28: the car blown up, flat, coming back to 3D
+      // after a zoom). Canvases never live pay nothing (no g.mono yet).
+      if (st.pending || st.armed || g.mono) copyBuffer(st, 'mono');
       if (st.armed) core.flip(st);
       return;
     }
@@ -1246,9 +1250,13 @@ function dxrGl(core) {
     // the frame's rigid matrices, by program + location (only the ones the camera draws used)
     for (const [k, m] of g.aff) cur.set(k, m);
     g.aff = new Map();
+    // A frame with no camera draw (the adapter's own paint on wake / at the stand, a 2D-only frame) says nothing about
+    // the camera: it keeps the last camera frame as the reference. Replacing it with an empty set made every surface
+    // part's pose since its capture read as identity, so a re-activation of an idle viewer put the glass where the
+    // camera stood at the FIRST capture (the dolly since lost: the subject far behind the glass, a 7 % disparity).
+    if (!cur.size) { g.ow = 'no rigid matrices'; return; }
     const prev = g.affPrev;
     g.affPrev = cur;
-    if (!cur.size) { g.ow = 'no rigid matrices'; return; }
     // this frame's motion (carries the target), and the motion since the reference frame (reads a turn:
     // a slow turntable turns too little per frame for float32 matrices to place its pivot)
     const D = prev ? motion(cur, prev) : null;
@@ -1934,7 +1942,10 @@ function dxrGl(core) {
           if (realW(st.canvas) !== w) CANVAS_W.set.call(st.canvas, w);
           if (realH(st.canvas) !== h) CANVAS_H.set.call(st.canvas, h);
           // the left eye of the last pair (flat by now: the depth faded out first), as the mono frame
-          if (c && R) paint(st, c, 0, 0, Math.min(R.eyeW, c.w), Math.min(R.eyeH, c.h), 0, 0, w, h);
+          if (c && R) {
+            paint(st, c, 0, 0, Math.min(R.eyeW, c.w), Math.min(R.eyeH, c.h), 0, 0, w, h);
+            copyBuffer(st, 'mono'); // the picture on screen now is where the next go-live starts (wake), not the last go-live's
+          }
         } catch (e) { /* the page's next frame repaints */ } finally { st.depth--; }
       }
       disposeTwins(st);

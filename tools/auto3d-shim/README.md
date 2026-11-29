@@ -1247,6 +1247,27 @@ ghost); `gl-od-rest` (the page idle from before the eyes: a correct pair at rest
 eyes with no page frame), `gl-od-object` (the surface read finished from replays: object, display rig);
 `test/gl-level/probe-rest.mjs` runs the same checks on a live page, first load and reloads; `probe-taa.mjs` saves both eyes' crops of a region and a trace of one replay.
 
+**Back to 3D on an idle viewer** (panel 2026-11-28, Sketchfab's Porsche on the display rig: "ctrl+alt+3 to switch to 2d
+works well but coming back the scene shows a bad transient with the car blown up in 2d"). Two faults, both only on a
+viewer that stops drawing, both only after the camera moved in 3D:
+- **The picture a go-live starts from** (`g.mono`: what `wake`, `flipIdle` and `firstDraw` paint, and so the go-live
+  cover and the flat pair under it) was copied only while a canvas was pending a go-live. Coming back, an idle viewer
+  draws nothing, so the switch back started from the frame of the **first** go-live: before the user's zoom, flat, for
+  about 1.5 s (the wake paint, then the cover read from it). Now it is the picture on screen: `restore` copies the mono
+  frame it paints at the stand, and every 2D frame the page draws on a canvas that has been live refreshes it.
+- **The surface's pose since its capture** is read from the camera's motion between the last camera frame and the
+  capture (`sinceCapture`). A frame with no camera draw (the adapter's own paint on wake or at the stand) replaced the
+  last camera frame with an empty set, so every part's motion since capture read as identity: the re-activation put the
+  glass where the camera stood at the first capture (after a dolly from 18 to 26 units the glass stayed at 17.6, the
+  subject 8 units behind it, a disparity of 0.078 of the eye width against 0.003). A frame with no camera draw now keeps
+  the last one (`orbitTick`).
+
+Harness: `test/cases/rigtoggle.mjs` records every presented frame of 3D -> 2D -> 3D on the display rig (the subject's
+size per eye, the disparity, the rig each frame's views were located with; the fake's views lag the pushes by three
+frames, `rigLagFrames`): `tog-gl-od-moved` (on demand, a dolly in 3D) failed by 35.8 % before, 0.0 % after; the same
+check passes on the three.js and PlayCanvas display-rig pages (`tog-three` 0.4 %, `tog-pc` 1.6 %, before and after:
+they redraw the page on wake, they never had it). `test/gl-level/probe-toggle.mjs <url>` runs it on a live page.
+
 **Extension points** (`GLX` in `gl-adapter.js`, for another renderer folded in later): `cameraOf` (which uniform
 values are the camera), `isSeedTarget` (which framebuffers hold the picture), `isInfinite`, `single` (a draw that
 must stay single on a chain target), `target` (the convergence target).

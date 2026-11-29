@@ -119,6 +119,8 @@ const Q1 = !!QUANT;
 const INTRO = Q.get('intro') || '';
 const ONDEMAND = Q.get('ondemand') === '1', SPLIT = Math.max(1, Math.min(200, +Q.get('split') || 1));
 let stopAt = -1;
+// An on-demand viewer redraws on input (a drag, a wheel step): window.__kick(n, f) runs f (a camera change) and draws n frames.
+window.__kick = (n, f) => { if (f) f(window.__cam); const was = window.__frozen; stopAt = window.__pageFrames + n; window.__frozen = false; if (was) requestAnimationFrame(frame); };
 window.__frozen = false;
 const OFF = +(Q.get('origin') || 0); // ?origin=Z: the mesh's own origin Z units off the object (a model whose pivot is not its centre)
 if (SCENE === 'one') { const d = torus(1.0, 0.38, 64, 36); for (let i = 2; i < d.p.length; i += 3) d.p[i] += OFF; objs.push([mesh(d, Q1), m4.tr(0, 0, -OFF), [0.85, 0.35, 0.25]]); }

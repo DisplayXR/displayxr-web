@@ -66,6 +66,8 @@
 //                     Dell (the display-rig sweep: a 345 x 194 mm laptop panel the canvas fills).
 //   canvasCentre: [x, y]  the canvas centre on the panel, metres (default: estimated from the window, as the shim does).
 //   (display rig)     with nominal, a pushed DISPLAY rig is placed as the runtime places it (displayViews).
+//   rigLagFrames: N  (runtime model) the views of a frame come from the rig pushed N frames earlier, as on the panel
+//                     (a rig drives a later locate); window.__fakeXR.viewRig says which rig the last views came from.
 //   pixelAspect: K    the eye's projection aspect is K × (eye width / eye height): a store pixel is K
 //                     times as wide as it is tall, as on the panel (K = 2: the eye is stored at half
 //                     width and the weave un-squeezes it). A round object is then K times as tall as
@@ -288,7 +290,17 @@
           H.noViewFrames = (H.noViewFrames || 0) + 1; return { session: this, getViewerPose: () => ({ views: [] }) };
         }
       }
-      if (Array.isArray(OPTS.nominal)) { const views = runtimeViews(L, vfov, aspect, n, f); return { session: this, getViewerPose: () => ({ views }) }; }
+      if (Array.isArray(OPTS.nominal)) {
+        // rigLagFrames N: the views come from the rig pushed N frames ago (the panel: a rig drives a LATER locate).
+        let LR = L;
+        if (L && L.rig && +OPTS.rigLagFrames > 0) {
+          const q = (L._rigQ = L._rigQ || []); q.push(L.rig); if (q.length > +OPTS.rigLagFrames + 1) q.shift();
+          LR = { canvas: L.canvas, rig: q[0] };
+        }
+        const views = runtimeViews(LR, vfov, aspect, n, f);
+        const vr = LR && LR.rig; H.viewRig = vr ? { type: vr.type, ipd: vr.ipdFactor, vdh: vr.virtualDisplayHeight, z: vr.position && vr.position.z, m2v: vr.metersToVirtual } : null;
+        return { session: this, getViewerPose: () => ({ views }) };
+      }
       const sk = OPTS.skew !== undefined ? +OPTS.skew : SKEW; // read live: a harness may change it mid-run
       const views = [+sk, -sk].map((s, i) => ({
         eye: i ? 'right' : 'left',
