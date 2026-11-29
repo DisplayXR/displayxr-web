@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.0 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.1 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -598,7 +598,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.0'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.1'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -7729,24 +7729,37 @@ function dxrGl(core) {
   }
 
   const GLX = {
-    cameraOf(st, pi, aspect) {
+    cameraOf(st, pi, aspect, fi) {
       const out = st.camBuf; out.length = 0;
+      const ref = fi && !isPictureSize(st, fi) ? st.g.P : null;
       for (const [loc, e] of pi.clip) {
         if (!e.vs) continue;
         const m = e.m;
         let r;
         if (e.kind === 'P') r = Math.abs(m[5] / (m[0] || 1e-9));
         else { const n0 = Math.hypot(m[0], m[4], m[8]), n1 = Math.hypot(m[1], m[5], m[9]); r = n1 / (n0 || 1e-9); }
-        if (Math.abs(r / aspect - 1) <= (e.kind === 'P' ? 0.02 : 0.05)) out.push(e.loc || loc, e);
+        if (Math.abs(r / aspect - 1) > (e.kind === 'P' ? 0.02 : 0.05)) continue;
+        if (fi && !isPictureSize(st, fi) && !sameFocal(e, ref)) continue;
+        out.push(e.loc || loc, e);
       }
       return out;
     },
-    isSeedTarget: (st, fi) => fi.w > 0 && fi.h > 0 && Math.abs((fi.w / fi.h) / (st.L.w / st.L.h) - 1) < 0.03 && fi.w >= 0.45 * st.L.w,
+    isSeedTarget: (st, fi) => fi.w > 0 && fi.h > 0 && Math.abs((fi.w / fi.h) / (st.L.w / st.L.h) - 1) < 0.03 && fi.w >= 0.45 * st.L.w && fi.w <= 1.02 * st.L.w + 2 && fi.h <= 1.02 * st.L.h + 2,
     isInfinite: (pi) => pi.infinite,
     single: () => false,
     target: (st) => orbitTarget(st),
   };
 
+  const isPictureSize = (st, fi) => Math.abs(fi.w - st.L.w) <= 1 && Math.abs(fi.h - st.L.h) <= 1;
+  function sameFocal(e, ref) {
+    if (!ref) return false;
+    const m = e.m, fx = Math.abs(ref[0]), fy = Math.abs(ref[5]);
+    let ax, ay;
+    if (e.kind === 'P') { ax = Math.abs(m[0]); ay = Math.abs(m[5]); }
+    else { const n3 = Math.hypot(m[3], m[7], m[11]) || 1; ax = Math.hypot(m[0], m[4], m[8]) / n3; ay = Math.hypot(m[1], m[5], m[9]) / n3; }
+    const tol = e.kind === 'P' ? 0.02 : 0.05;
+    return Math.abs(ax / fx - 1) <= tol && Math.abs(ay / fy - 1) <= tol;
+  }
   const NEAR_LOOSEN = 0.25;
   const DEV = !!core.cfg.dev;
   const states = new Map(); // gl -> st
@@ -8243,7 +8256,7 @@ function dxrGl(core) {
       if (!chain) {
         fi = fboInfo(st, tgt);
         const aspect = fi.w > 0 ? fi.w / fi.h : 1;
-        const cam = pi.clip.size ? GLX.cameraOf(st, pi, aspect) : st.camBuf;
+        const cam = pi.clip.size ? GLX.cameraOf(st, pi, aspect, fi) : st.camBuf;
         if ((cam.length && GLX.isSeedTarget(st, fi)) || samplesChain(st, pi) || (st.rechain && st.rechain.has(tgt))) { markChain(st, tgt); chain = true; if (st.rechain) st.rechain.delete(tgt); }
       }
     } else noteScreen(st);
@@ -8252,7 +8265,7 @@ function dxrGl(core) {
     if (tgt) { f.drawn.add(tgt); f.at.set(tgt, f.draws); }
     let aspect = st.L.w / (st.L.h || 1);
     if (tgt) { const i2 = fi || fboInfo(st, tgt); if (i2.w > 0 && i2.h > 0) aspect = i2.w / i2.h; } else if (g.vp[2] > 0 && g.vp[3] > 0) aspect = g.vp[2] / g.vp[3];
-    const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect) : (st.camBuf.length = 0, st.camBuf);
+    const cam = pi.clip.size && (chain || !tgt) ? GLX.cameraOf(st, pi, aspect, tgt ? fi || fboInfo(st, tgt) : null) : (st.camBuf.length = 0, st.camBuf);
     if (cam.length && st.sf && st.sf.on) g.sdraw = pi; // a camera draw: its vertices may be read back once (surfAfter)
     if (DEV && pi.clip.size && f.draws < 4000) { // diagnostics (dev builds only) (state().renderers[].gl.last.clip): what projecting matrices the draws carry, per target size
       const key = (tgt ? `${(fi || fboInfo(st, tgt)).w}x${(fi || fboInfo(st, tgt)).h}` : 'screen') + (chain ? '*' : '');
