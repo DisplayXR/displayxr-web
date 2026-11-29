@@ -148,10 +148,11 @@ function dxrGlobe(core, glTap) {
       if (sf) { G.surf = sf; G.C = focusOf(sf); }
       else if (fit) { G.surf = { c: fit.c, a: fit.a, b: fit.b, near: fit.near, n: fit.n, via: 'tile origins' }; G.C = focusOf(fit); }
     }
-    if (core.cfg.dev && G.zlog) { G.zlog.push({ t: +t.toFixed(1), replay: !!F.replay, fix: !!G.inFix, used: F.usedC, C: G.C }); if (G.zlog.length > 600) G.zlog.shift(); }
+    if (core.cfg.dev && G.zlog) { G.zlog.push({ t: +t.toFixed(1), replay: !!F.replay, fix: !!G.inFix, used: F.usedC, C: G.C, ps: F.ps, clip: F.clip, screen: F.screen, labels: F.labels, cam: !!F.cam }); if (G.zlog.length > 600) G.zlog.shift(); }
     if (G.tap.stereo) {
       if (F.stereo) G.tap.drawnK = G.tap.stereo.k.slice();
       G.tap.stereo.C = G.C * (core.site.convScale || 1);
+      if (!F.replay && G.surf && G.surf.c > 0) G.tap.ground = { a: G.surf.a || 0, b: G.surf.b || 0, c: G.surf.c };
       // A page frame drawn with a focus other than its own camera's (the move could not be read from a tile
       // drawn in both frames: only new tiles, a jump), or with two focuses: drawn again now, in the same
       // task, with its own focus, so the frame that is presented is never the stale one.
@@ -193,6 +194,7 @@ function dxrGlobe(core, glTap) {
     const c2 = movedDepth(S, mPrev, mNow);
     if (!(c2 > 0) || c2 / S.c < 0.2 || c2 / S.c > 5) return;
     sto.C = G.C * (c2 / S.c) * (core.site.convScale || 1);
+    G.tap.ground = movedDepth.plane; // the surface plane in THIS frame's camera: the floor of the labels' depth
   }
   // The depth on the view axis of plane S (previous frame's clip space) after the move from A to B.
   function movedDepth(S, A, B) {
@@ -214,7 +216,8 @@ function dxrGlobe(core, glTap) {
     const u = [P[1][0] - P[0][0], P[1][1] - P[0][1], P[1][2] - P[0][2]], v = [P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]];
     const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     if (!(Math.abs(n[2]) > 1e-12)) return NaN;
-    return P[0][2] + (n[0] * P[0][0] + n[1] * P[0][1]) / n[2];
+    movedDepth.plane = { a: -n[0] / n[2], b: -n[1] / n[2], c: P[0][2] + (n[0] * P[0][0] + n[1] * P[0][1]) / n[2] };
+    return movedDepth.plane.c;
   }
   function mul4(a, b) { // column-major a · b
     const o = new Float64Array(16);
@@ -303,6 +306,7 @@ function dxrGlobe(core, glTap) {
       const G = st.G;
       setR(st, G);
       G.tap.stereo = { k: eyeK(st), C: G.C * (core.site.convScale || 1) };
+      G.tap.labels = T.globeLabels !== false; // labels / icons raised to the nearest surface in their band (gl-tap.js)
     },
     firstDraw(st) { redrawNow(st.G, true); },
     redraw(st) {
@@ -361,7 +365,7 @@ function dxrGlobe(core, glTap) {
     for (const r of grabs.splice(0)) r(out);
   }
   if (core.cfg.dev) {
-    try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
+    try { Object.defineProperty(window, '__dxrGlobe', { configurable: true, value: { set: (o) => { for (const G of states) { if ('sampleVerts' in o) G.tap.sampleVerts = !!o.sampleVerts; if ('record' in o && G.st) G.tap.record = !!o.record; if ('labels' in o) G.tap.labels = !!o.labels; } }, zlog: (on) => { const G = states.find((x) => x.st); if (!G) return null; if (on === true) G.zlog = []; const r = G.zlog || null; if (on === false) G.zlog = null; return r; }, grab: () => new Promise((r) => { grabs.push(r); grabs.recognisedOnly = true; for (const G of states) if (G.st) redrawNow(G, true); }), states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit, surf: G.surf, C: G.C, stereo: G.tap.stereo, frames: G.tap.frames, pageCount: G.pageFrames || 0, lastF: G.tap.F && { d: G.tap.F.draws, s: G.tap.F.screen, l: G.tap.F.labels, c: G.tap.F.clip, f: G.tap.F.flat, o: G.tap.F.offscreen, t: G.tap.F.tiles.length, v: G.tap.F.verts.length, wq: G.tap.F.wq.slice(0, 8) }, pageFrames: G.fps.length, lastDrawAgo: Math.round(core.now() - G.lastDrawAt) })) } }); } catch (e) { /* ignore */ }
   }
 
   return { consider, states: () => states.map((G) => ({ canvas: core.desc(G.canvas), recognised: !!G.st, qualifying: G.q, gone: G.gone, fit: G.fit })) };

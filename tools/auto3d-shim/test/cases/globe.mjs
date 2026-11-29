@@ -179,6 +179,72 @@ export default function cases({ P, NEW }) {
       },
     },
     {
+      // LABELS_AB=off: the v0.8.3 behaviour (labels at the glass: globeLabels false) for the before / after numbers (TABLE=1)
+      id: 'g-globe-labels', name: 'globe page, labels and icons drawn in screen space after the world (glyph atlas, blended, one draw): each label lands at or just in front of the labelled roof under it, as one coherent object with its icon, still while the map is still and steady while it pans',
+      url: P + 'globe-tiles.html?labels=top', shim: NEW, cfg: process.env.LABELS_AB === 'off' ? { ...cfg, globeLabels: false } : cfg, fake,
+      async run(page, h) {
+        const ok = await live(page);
+        await page.waitForFunction(() => window.__frozen, { timeout: 40000 }).catch(() => {});
+        await page.evaluate(() => window.__setCam({ dist: 520, pitch: 0.6 })); await h.sleep(700);
+        // in the page: per labelled roof in view, the L/R centroids of its yellow roof, its magenta label (whole,
+        // left / right edge, top / bottom half) and its cyan icon; disparity = right − left in eye px (− = nearer)
+        await page.evaluate(() => {
+          window.__measure = (px, W, H, labels) => { // px: RGBA rows top-down
+            const E = W / 2, out = [];
+            const is = (i, k) => k === 'roof' ? px[i] > 200 && px[i + 1] > 200 && px[i + 2] < 70 : k === 'label' ? px[i] > 120 && px[i + 1] < 90 && px[i + 2] > 120 && Math.abs(px[i] - px[i + 2]) < 40 : px[i] < 60 && px[i + 1] > 200 && px[i + 2] > 200;
+            const cen = (k, ex, x0, x1, y0, y1) => { x0 = Math.round(x0); x1 = Math.round(x1); y0 = Math.round(y0); y1 = Math.round(y1); let n = 0, sx = 0, mn = 1e9, mx = -1e9; for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) for (let x = Math.max(0, x0); x < Math.min(E, x1); x++) { const i = (y * W + ex + x) * 4; if (is(i, k)) { n++; sx += x; if (x < mn) mn = x; if (x > mx) mx = x; } } return { n, x: n ? sx / n : NaN, mn, mx }; };
+            const pos = labels.map((l) => ({ l, X: (l.x * 0.5 + 0.5) * E, Y: (0.5 - l.y * 0.5) * H }));
+            for (const p of pos) {
+              if (pos.some((q) => q !== p && Math.abs(q.X - p.X) < 34 && Math.abs(q.Y - p.Y) < 60)) continue; // another label too close to tell apart
+              const R = [0, E].map((ex) => cen('roof', ex, p.X - 30, p.X + 30, p.Y - 22, p.Y + 22));
+              const Lw = [0, E].map((ex) => cen('label', ex, p.X - 32, p.X + 32, p.Y - 54, p.Y - 20));
+              const Lt = [0, E].map((ex) => cen('label', ex, p.X - 32, p.X + 32, p.Y - 54, p.Y - 38)), Lb = [0, E].map((ex) => cen('label', ex, p.X - 32, p.X + 32, p.Y - 37, p.Y - 20));
+              const I = [0, E].map((ex) => cen('icon', ex, p.X - 20, p.X + 20, p.Y - 26, p.Y - 2));
+              if (R[0].n < 20 || R[1].n < 20 || Lw[0].n < 15 || Lw[1].n < 15) { window.__skipped = (window.__skipped || []).concat([[p.l.id, R[0].n, R[1].n, Lw[0].n, Lw[1].n]]); continue; }
+              out.push({ id: p.l.id, roof: R[1].x - R[0].x, label: Lw[1].x - Lw[0].x, labelLeftEdge: Lw[1].mn - Lw[0].mn, labelRightEdge: Lw[1].mx - Lw[0].mx, shear: (Lt[1].x - Lt[0].x) - (Lb[1].x - Lb[0].x), icon: I[0].n > 10 && I[1].n > 10 ? I[1].x - I[0].x : NaN, dy: 0, nL: Lw[0].n, nR: Lw[1].n });
+            }
+            return out;
+          };
+          window.__grabMeasure = () => window.__dxrGlobe.grab().then((g) => new Promise((res) => { const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = g.w; c.height = g.h; const x = c.getContext('2d'); x.drawImage(im, 0, 0); res({ m: window.__measure(x.getImageData(0, 0, g.w, g.h).data, g.w, g.h, window.__labels), png: g.png, stereo: g.stereo }); }; im.src = g.png; }));
+        });
+        const s1 = await page.evaluate(() => window.__grabMeasure());
+        await h.sleep(400);
+        const s2 = await page.evaluate(() => window.__grabMeasure());
+        if (process.env.KEEP) { mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `g-globe-labels${process.env.LABELS_AB === 'off' ? '-off' : ''}.png`), Buffer.from(s1.png.split(',')[1], 'base64')); }
+        // a pan, one page frame per step: measured in each page frame's drawing task
+        await page.evaluate(() => {
+          window.__panRows = [];
+          window.__afterDraw = (gl) => { const W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, raw = new Uint8Array(W * H * 4), px = new Uint8Array(W * H * 4); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, raw); for (let y = 0; y < H; y++) px.set(raw.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4); window.__panRows.push(window.__measure(px, W, H, window.__labels)); };
+          let i = 0; const step = () => { if (++i > 24) { window.__afterDraw = null; window.__panDone = true; return; } window.__setCam({ tx: window.__cam.tx + 3, tz: window.__cam.tz - 1.5 }); requestAnimationFrame(step); }; requestAnimationFrame(step);
+        });
+        await page.waitForFunction(() => window.__panDone, { timeout: 20000 }).catch(() => {});
+        const pan = await page.evaluate(() => window.__panRows);
+        return { skipped: await page.evaluate(() => (window.__skipped || []).slice(0, 8)), live: ok, s1: s1.m, s2: s2.m, stereo: s1.stereo, pan };
+      },
+      check(r, t) {
+        t('converted', r.live, '');
+        const m = r.s1 || [], off = process.env.LABELS_AB === 'off';
+        if (process.env.TABLE) console.table(m.map((x) => ({ id: x.id, roofPx: +x.roof.toFixed(2), labelPx: +x.label.toFixed(2), labelMinusRoof: +(x.label - x.roof).toFixed(2), iconPx: +x.icon.toFixed(2), leftEdge: x.labelLeftEdge, rightEdge: x.labelRightEdge, shear: +x.shear.toFixed(2) })));
+        t(`labelled roofs measured (${m.length})`, m.length >= 3, JSON.stringify(m.map((x) => x.id)) + ' skipped ' + JSON.stringify(r.skipped));
+        const gap = m.map((x) => x.label - x.roof);
+        if (off) { t('(v0.8.3: labels at the glass) recorded only', true, JSON.stringify(gap.map((g) => +g.toFixed(2)))); return; }
+        t('every label at or in front of its roof (label − roof disparity ≤ +0.75 px; − = nearer)', m.length > 0 && gap.every((g) => g <= 0.75), JSON.stringify(gap.map((g) => +g.toFixed(2))));
+        t('... and within the scene own range in front of it (≥ −12 px; a label whose screen footprint takes in a nearer building floats at that building depth: reported)', gap.every((g) => g >= -12), JSON.stringify(gap.map((g) => +g.toFixed(2))));
+        t('one coherent object: the label\'s left and right edges move alike (≤ 2 px: whole-pixel edges of half-width glyphs), no shear between its top and bottom halves (≤ 1.25 px)', m.every((x) => Math.abs(x.labelLeftEdge - x.labelRightEdge) <= 2 && Math.abs(x.shear) <= 1.25), JSON.stringify(m.map((x) => [x.labelLeftEdge, x.labelRightEdge, +x.shear.toFixed(2)])));
+        const wi = m.filter((x) => isFinite(x.icon));
+        t('the icon (a separate draw, ~25 px under the text) moves with its label (within 3 px)', wi.length > 0 && wi.every((x) => Math.abs(x.icon - x.label) <= 3), JSON.stringify(wi.map((x) => [+x.icon.toFixed(2), +x.label.toFixed(2)])));
+        const s2 = new Map((r.s2 || []).map((x) => [x.id, x.label])), still = m.filter((x) => s2.has(x.id)).map((x) => Math.abs(s2.get(x.id) - x.label));
+        t('still while the map is still (two frames 400 ms apart: ≤ 0.25 px)', still.length > 0 && still.every((d) => d <= 0.25), JSON.stringify(still.map((d) => +d.toFixed(2))));
+        // pan: per label, gap per frame and frame-to-frame change of the label's disparity relative to its roof's
+        const per = new Map();
+        for (const fr of r.pan || []) for (const x of fr) { if (!per.has(x.id)) per.set(x.id, []); per.get(x.id).push(x.label - x.roof); }
+        let worstGap = -Infinity, worstJump = 0, n = 0;
+        for (const g of per.values()) { n += g.length; for (let i = 0; i < g.length; i++) { worstGap = Math.max(worstGap, g[i]); if (i) worstJump = Math.max(worstJump, Math.abs(g[i] - g[i - 1])); } }
+        if (process.env.TABLE) console.log('pan: frames', (r.pan || []).length, 'label samples', n, 'worst label−roof', worstGap.toFixed(2), 'worst frame-to-frame jump of label−roof', worstJump.toFixed(2));
+        t(`while panning: never behind its roof (worst label − roof ${worstGap.toFixed(2)} px ≤ +0.75) and steady (frame-to-frame change of label − roof ${worstJump.toFixed(2)} px ≤ 2)`, n > 20 && worstGap <= 0.75 && worstJump <= 2, `${(r.pan || []).length} frames, ${n} samples`);
+      },
+    },
+    {
       // COST_AB=off: the shim's globe route off (the page as it is, 2D); COST_AB=v083: the v0.8.3 focus (one frame late);
       // default: as shipped. Reports the page frame's cost (its draw call + the tap's work in that task, the GPU
       // waited for with finish()) and the replays issued between page frames, during three wheel steps in and out.

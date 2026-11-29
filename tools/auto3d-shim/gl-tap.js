@@ -75,7 +75,7 @@ function dxrGlTap(core) {
     const locName = new WeakMap();
     let taint = new WeakSet(); // textures this tap filled side by side (cleared when stereo ends: clearTaint)
     const T = {
-      stereo: null, frames: 0, F: null, sampleVerts: true,
+      stereo: null, frames: 0, F: null, sampleVerts: true, labels: false, ground: null,
       uninstall() { try { flushEye(); } catch (e) { /* lost */ } for (const k of own) { try { delete G[k]; } catch (e) { /* ignore */ } } own.length = 0; T.stereo = null; },
     };
     // Every wrapper records its call while recording is on (T.record), for replay() (below).
@@ -232,7 +232,7 @@ function dxrGlTap(core) {
     // ---- the page frame
     let F = null, queued = false, pageSerial = 0;
     // ps: the page frame's serial (a replay carries the serial of the frame it replays)
-    const newF = (rep) => ({ replay: !!rep, ps: rep ? pageSerial : ++pageSerial, draws: 0, screen: 0, clip: 0, flat: 0, through: 0, skipped: 0, offscreen: 0, tiles: [], verts: [], wq: [], p11: [], stereo: !!T.stereo });
+    const newF = (rep) => ({ replay: !!rep, ps: rep ? pageSerial : ++pageSerial, labels: 0, cells: null, lverts: [], draws: 0, screen: 0, clip: 0, flat: 0, through: 0, skipped: 0, offscreen: 0, tiles: [], verts: [], wq: [], p11: [], stereo: !!T.stereo });
     function touch() {
       if (!F) F = newF();
       if (!queued && !replaying) { queued = true; queueMicrotask(endFrame); }
@@ -326,6 +326,7 @@ function dxrGlTap(core) {
           } else if (M) M.delete(key);
         }
       } catch (e) { /* never break the upload */ }
+      markUniform();
       return O.uniformMatrix4fv.apply(G, arguments);
     });
     def('clear', function (mask) {
@@ -397,11 +398,16 @@ function dxrGlTap(core) {
     // read from that copy with the draw's own vertex layout: up to VERTS_PER_DRAW of its first vertices,
     // transformed by the clip matrix, go to F.verts as [u, v, w] (clip x, y, w). Queries only on the
     // client-side vertex state; nothing waits on the GPU.
-    const HEAD_BYTES = 4096, VERTS_PER_DRAW = 6;
+    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 8; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (v0.8.3);
+    // the labels' nearest surface reads LABEL_VERTS more, spread over the whole kept head (F.lverts: more than a corner of each tile)
     const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
     let arrayBuf = null;
     try { arrayBuf = G.getParameter(G.ARRAY_BUFFER_BINDING); } catch (e) { /* ignore */ }
     def('bindBuffer', function (t, b) { if (t === G.ARRAY_BUFFER) { arrayBuf = b; SH.arrayBuf = b; } else if (t === G.UNIFORM_BUFFER) SH.ubo = b; return O.bindBuffer.call(G, t, b); });
+    for (const n of Object.getOwnPropertyNames(Object.getPrototypeOf(G)).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(Object.getPrototypeOf(G)) || {}))) {
+      if (!/^uniform(?!BlockBinding)/.test(n) || n === 'uniformMatrix4fv' || O[n] || typeof G[n] !== 'function') continue;
+      def(n, function () { markUniform(); return O[n].apply(G, arguments); });
+    }
     for (const n of ['getParameter', 'isEnabled', 'getUniform', 'readPixels', 'blitFramebuffer', 'copyTexImage2D', 'copyTexSubImage2D', 'copyTexSubImage3D']) {
       def(n, function () { flushEye(); return O[n].apply(G, arguments); });
     }
@@ -491,18 +497,17 @@ function dxrGlTap(core) {
         const T0 = TYPES[type];
         if (T0 && size >= 2) {
           const st = stride || T0[0] * size, dv = new DataView(head.buffer, head.byteOffset, head.byteLength);
-          const n = Math.min(VERTS_PER_DRAW * 4, Math.floor((head.length - off - T0[0] * size) / st) + 1);
+          const all = Math.floor((head.length - off - T0[0] * size) / st) + 1, n = Math.min(VERTS_PER_DRAW * 4, all);
           if (n >= 1) {
-            P = new Float32Array(Math.min(n, VERTS_PER_DRAW) * 4); // x, y, z, w (w = 1 unless the attribute has 4 components)
+            // x, y, z, w (w = 1 unless the attribute has 4 components): first the focus samples, then the labels' (P.nFocus)
+            const nf = Math.min(n, VERTS_PER_DRAW), nl = Math.min(all, LABEL_VERTS);
+            P = new Float32Array((nf + nl) * 4);
+            P.nFocus = nf;
+            const put = (j, i) => { for (let c = 0; c < 4; c++) { if (c >= size) { P[j * 4 + c] = c === 3 ? 1 : 0; continue; } let v = dv[T0[1]](off + i * st + c * T0[0], true); if (norm && T0[2]) v = Math.max(-1, v / T0[2]); P[j * 4 + c] = v; } };
             const step = Math.max(1, Math.floor(n / VERTS_PER_DRAW));
-            for (let i = 0, j = 0; j < P.length / 4 && i < n; i += step, j++) {
-              for (let c = 0; c < 4; c++) {
-                if (c >= size) { P[j * 4 + c] = c === 3 ? 1 : 0; continue; }
-                let v = dv[T0[1]](off + i * st + c * T0[0], true);
-                if (norm && T0[2]) v = Math.max(-1, v / T0[2]);
-                P[j * 4 + c] = v;
-              }
-            }
+            for (let i = 0, j = 0; j < nf && i < n; i += step, j++) put(j, i);
+            const stepL = Math.max(1, Math.floor(all / LABEL_VERTS));
+            for (let i = 0, j = 0; j < nl && i < all; i += stepL, j++) put(nf + j, i);
           }
         }
         L.set(key, P);
@@ -549,6 +554,211 @@ function dxrGlTap(core) {
       if (!r) lastM.set(buf, (r = { m: new Float32Array(16), ps: 0 }));
       r.m.set(e0.m); r.ps = f.ps;
     }
+
+    // ---- LABELS AND ICONS ON TOP OF WHAT THEY LABEL. A map draws its labels, icons and pins in screen space
+    // (no clip matrix: positions the page projected itself), blended, after the world. Drawn unchanged into
+    // both halves they sit at the glass, i.e. inside or behind the buildings and the near ground they name.
+    // Such a draw (no clip matrix, blending on, after this frame's first world draw, not sampling a texture
+    // the tap filled) is drawn instead through a SHADOW PROGRAM: the page's own vertex shader with its main()
+    // renamed and wrapped, which then moves gl_Position.x by an NDC shift read from a per-eye table of
+    // LABEL_BANDS horizontal bands of the screen (linear between band centres), and the page's own fragment
+    // shader. A band's shift is the disparity, in this eye, of the NEAREST surface sampled in that band and
+    // the bands just under it, where the thing it names stands (this frame's vertex samples: the same frame, the same camera), brought LABEL_MARGIN
+    // nearer: a label lands at or just in front of the nearest thing in its band, never behind it.
+    //   Why bands and not each label's own footprint: a label's vertices are placed by the page's shader
+    // (pixel coordinates and uniforms; Google Maps builds them from a data texture), so the tap cannot tell
+    // where a label is or which glyph quads form it; a shift that depends on the screen row only is the
+    // same for every glyph of a horizontal label (one coherent object) and for the label's icon beside it,
+    // and it is fixed while the map is still. The cost: the nearest surface ACROSS THE ROW, not under the
+    // label, so a label beside a much nearer building in the same row floats as near as that building.
+    // Vertices at the screen's corners (a full-screen pass) are not moved. The shadow program gets the
+    // page's uniform values (read back when the page changed them: getUniform), its attribute locations and
+    // uniform-block bindings. A shader that cannot be wrapped (no plain main()) keeps the labels at the glass.
+    const LABEL_BANDS = 24, LABEL_COLS = 16, LABEL_MARGIN = 0.03, LABEL_BELOW = 90, LABEL_ABOVE = 20, LABEL_SOFT = 1; // px of the drawing buffer; n per 100 px
+    const BLEND_IX = SAVE_ENABLES.indexOf('BLEND');
+    const labelProgs = new WeakMap(); // page program -> { sp, ent: [[locPage, locShadow, type, size]], l, d, dirty } | { failed }
+    // the wrapped vertex shader: dxr_d holds the eye's NDC shift per CELL (LABEL_COLS x LABEL_BANDS, 4 columns a
+    // vec4), read bilinearly between cell centres at the vertex's own clip position
+    function labelSource(src) {
+      const re = /\bvoid\s+main\s*\(\s*(?:void)?\s*\)/;
+      if (!re.test(src)) return null;
+      const NC = LABEL_COLS, NB = LABEL_BANDS, NV = NC * NB / 4;
+      return src.replace(re, 'void dxr_main()') + '\nuniform vec4 dxr_l;\nuniform vec4 dxr_d[' + NV + '];\n' +
+        'float dxr_cell(int b, int c) { vec4 v = dxr_d[b * ' + (NC / 4) + ' + c / 4]; int k = c - (c / 4) * 4; return k == 0 ? v.x : k == 1 ? v.y : k == 2 ? v.z : v.w; }\n' +
+        'void main() {\n  dxr_main();\n  if (dxr_l.x > 0.5 && gl_Position.w > 0.0) {\n    vec2 dxr_n = gl_Position.xy / gl_Position.w;\n' +
+        '    if (abs(dxr_n.x) < 0.999 || abs(dxr_n.y) < 0.999) {\n' +
+        '      float dxr_ty = clamp((dxr_n.y * 0.5 + 0.5) * ' + NB + '.0 - 0.5, 0.0, ' + (NB - 1) + '.0), dxr_tx = clamp((dxr_n.x * 0.5 + 0.5) * ' + NC + '.0 - 0.5, 0.0, ' + (NC - 1) + '.0);\n' +
+        '      float dxr_fy = floor(dxr_ty), dxr_fx = floor(dxr_tx);\n' +
+        '      int dxr_b = int(dxr_fy), dxr_c = int(dxr_fx), dxr_b1 = dxr_b < ' + (NB - 1) + ' ? dxr_b + 1 : ' + (NB - 1) + ', dxr_c1 = dxr_c < ' + (NC - 1) + ' ? dxr_c + 1 : ' + (NC - 1) + ';\n' +
+        '      float dxr_s = mix(mix(dxr_cell(dxr_b, dxr_c), dxr_cell(dxr_b, dxr_c1), dxr_tx - dxr_fx), mix(dxr_cell(dxr_b1, dxr_c), dxr_cell(dxr_b1, dxr_c1), dxr_tx - dxr_fx), dxr_ty - dxr_fy);\n' +
+        '      gl_Position.x += dxr_s * gl_Position.w;\n' +
+        '    }\n  }\n}\n';
+    }
+    function shadowProgram(p) {
+      let L = labelProgs.get(p);
+      if (L) return L.failed ? null : L;
+      L = { failed: true };
+      labelProgs.set(p, L);
+      try {
+        let vs = null, fs = null;
+        for (const x of O.getAttachedShaders.call(G, p) || []) { if (O.getShaderParameter.call(G, x, G.SHADER_TYPE) === G.VERTEX_SHADER) vs = x; else fs = x; }
+        const src = vs && fs ? labelSource(O.getShaderSource.call(G, vs) || '') : null;
+        if (!src) return null;
+        const v2 = O.createShader.call(G, G.VERTEX_SHADER);
+        O.shaderSource.call(G, v2, src); O.compileShader.call(G, v2);
+        if (!O.getShaderParameter.call(G, v2, G.COMPILE_STATUS)) { core.warnOnce('gltap-label-vs', 'globe labels: the label shader could not be wrapped (labels stay at the glass): ' + String(O.getShaderInfoLog.call(G, v2) || '').slice(0, 200)); O.deleteShader.call(G, v2); return null; }
+        const sp = O.createProgram.call(G);
+        O.attachShader.call(G, sp, v2); O.attachShader.call(G, sp, fs);
+        const na = O.getProgramParameter.call(G, p, G.ACTIVE_ATTRIBUTES) || 0;
+        for (let i = 0; i < na; i++) { const a = O.getActiveAttrib.call(G, p, i); if (!a) continue; const loc = O.getAttribLocation.call(G, p, a.name); if (loc >= 0) O.bindAttribLocation.call(G, sp, loc, a.name); }
+        O.linkProgram.call(G, sp);
+        if (!O.getProgramParameter.call(G, sp, G.LINK_STATUS)) { core.warnOnce('gltap-label-link', 'globe labels: the label program could not be linked (labels stay at the glass): ' + String(O.getProgramInfoLog.call(G, sp) || '').slice(0, 200)); O.deleteProgram.call(G, sp); O.deleteShader.call(G, v2); return null; }
+        const ent = [];
+        const nu = O.getProgramParameter.call(G, p, G.ACTIVE_UNIFORMS) || 0;
+        for (let i = 0; i < nu; i++) {
+          const u = O.getActiveUniform.call(G, p, i);
+          if (!u || /^gl_/.test(u.name)) continue;
+          const base = u.name.replace(/\[0\]$/, ''), n = u.size > 1 ? u.size : 1;
+          for (let j = 0; j < n; j++) {
+            const nm = u.size > 1 ? base + '[' + j + ']' : u.name;
+            const lp = O.getUniformLocation.call(G, p, nm), ls = O.getUniformLocation.call(G, sp, nm);
+            if (lp && ls) ent.push([lp, ls, u.type]);
+          }
+        }
+        if (G.getUniformBlockIndex && G.UNIFORM_BLOCK_BINDING !== undefined) {
+          const nb = O.getProgramParameter.call(G, p, G.ACTIVE_UNIFORM_BLOCKS) || 0;
+          for (let i = 0; i < nb; i++) {
+            const nm = O.getActiveUniformBlockName.call(G, p, i), j = O.getUniformBlockIndex.call(G, sp, nm);
+            if (j !== G.INVALID_INDEX) O.uniformBlockBinding.call(G, sp, j, O.getActiveUniformBlockParameter.call(G, p, i, G.UNIFORM_BLOCK_BINDING));
+          }
+        }
+        L = { sp, ent, l: O.getUniformLocation.call(G, sp, 'dxr_l'), d: O.getUniformLocation.call(G, sp, 'dxr_d[0]') || O.getUniformLocation.call(G, sp, 'dxr_d'), dirty: true };
+        if (!L.l || !L.d) { O.deleteProgram.call(G, sp); L = { failed: true }; labelProgs.set(p, L); return null; }
+        labelProgs.set(p, L);
+        return L;
+      } catch (e) { core.warnOnce('gltap-label', 'globe labels: the label program failed (labels stay at the glass)', e); return null; }
+    }
+    // the page's uniform values onto the shadow program (sp current)
+    function syncUniforms(p, L) {
+      const g = G;
+      for (const [lp, ls, ty] of L.ent) {
+        let v;
+        try { v = O.getUniform.call(g, p, lp); } catch (e) { continue; }
+        if (v === null || v === undefined) continue;
+        switch (ty) {
+          case g.FLOAT: O.uniform1f.call(g, ls, v); break;
+          case g.FLOAT_VEC2: O.uniform2fv.call(g, ls, v); break;
+          case g.FLOAT_VEC3: O.uniform3fv.call(g, ls, v); break;
+          case g.FLOAT_VEC4: O.uniform4fv.call(g, ls, v); break;
+          case g.INT_VEC2: case g.BOOL_VEC2: O.uniform2iv.call(g, ls, Array.from(v, Number)); break;
+          case g.INT_VEC3: case g.BOOL_VEC3: O.uniform3iv.call(g, ls, Array.from(v, Number)); break;
+          case g.INT_VEC4: case g.BOOL_VEC4: O.uniform4iv.call(g, ls, Array.from(v, Number)); break;
+          case g.FLOAT_MAT2: O.uniformMatrix2fv.call(g, ls, false, v); break;
+          case g.FLOAT_MAT3: O.uniformMatrix3fv.call(g, ls, false, v); break;
+          case g.FLOAT_MAT4: O.uniformMatrix4fv.call(g, ls, false, v); break;
+          default:
+            if (typeof v === 'number' || typeof v === 'boolean') { if (g.UNSIGNED_INT !== undefined && ty === g.UNSIGNED_INT) O.uniform1ui.call(g, ls, +v); else O.uniform1i.call(g, ls, +v); }
+            else if (v && v.length && g.uniformMatrix2x3fv && ty >= 0x8B65 && ty <= 0x8B6A) { const nm = { 0x8B65: 'uniformMatrix2x3fv', 0x8B66: 'uniformMatrix2x4fv', 0x8B67: 'uniformMatrix3x2fv', 0x8B68: 'uniformMatrix3x4fv', 0x8B69: 'uniformMatrix4x2fv', 0x8B6A: 'uniformMatrix4x3fv' }[ty]; O[nm].call(g, ls, false, v); }
+            else if (v && v.length && v instanceof Uint32Array) O['uniform' + v.length + 'uiv'].call(g, ls, v);
+        }
+      }
+      L.dirty = false;
+    }
+    // this frame's cells: per cell centre, the NEARNESS n = 1 − C / w (the shift is k · n) a label there takes:
+    // the nearest sampled surface it may stand over, each sample counted as farther the further it lies
+    // outside that footprint (LABEL_SOFT of n per 100 canvas px). The footprint: half a cell to each side,
+    // LABEL_BELOW px under the label (what it names stands under it: an icon, then its text, over the point),
+    // LABEL_ABOVE px over it. A soft footprint, not a hard window: a sample that walks into it while the map
+    // pans raises the label gradually instead of in one step. Brought LABEL_MARGIN nearer.
+    function cellsOf(f, C) {
+      if (f.cells && f.cellsC === C) return f.cells;
+      const NB = LABEL_BANDS, NC = LABEL_COLS, W2 = dbw() / 2, H2 = dbh() / 2;
+      const P = [];
+      for (const q of f.lverts) {
+        const z = q[2];
+        if (!(z > 0)) continue;
+        const x = q[0] / z, y = q[1] / z;
+        if (x < -1.05 || x > 1.05 || y < -1.05 || y > 1.05) continue;
+        P.push(x * W2, y * H2, 1 - C / (z * (1 - LABEL_MARGIN)));
+      }
+      if (P.length < 9) { f.cells = null; return null; }
+      // only the nearest sample of each 1/32 x 1/24 bin of the screen goes on (thousands of samples, a few
+      // hundred bins: the footprint search below is per cell x bin, not per cell x sample)
+      { const BX = 32, BY = 24, best = new Map();
+        for (let i = 0; i < P.length; i += 3) { const k = Math.min(BY - 1, Math.max(0, Math.floor((P[i + 1] / H2 * 0.5 + 0.5) * BY))) * BX + Math.min(BX - 1, Math.max(0, Math.floor((P[i] / W2 * 0.5 + 0.5) * BX))); const o = best.get(k); if (o === undefined || P[i + 2] < P[o + 2]) best.set(k, i); }
+        const Q = []; for (const i of best.values()) Q.push(P[i], P[i + 1], P[i + 2]); P.length = 0; P.push(...Q); }
+      const RX = W2 / NC, out = new Float64Array(NB * NC), g = LABEL_SOFT / 100;
+      for (let b = 0; b < NB; b++) {
+        const cy = ((b + 0.5) / NB * 2 - 1) * H2;
+        for (let c = 0; c < NC; c++) {
+          const cx = ((c + 0.5) / NC * 2 - 1) * W2;
+          let v = Infinity;
+          for (let i = 0; i < P.length; i += 3) {
+            const dx = Math.abs(P[i] - cx) - RX, dy = cy - P[i + 1];
+            const pen = (dx > 0 ? dx : 0) + (dy >= 0 ? (dy > LABEL_BELOW ? dy - LABEL_BELOW : 0) : (-dy > LABEL_ABOVE ? -dy - LABEL_ABOVE : 0));
+            const n = P[i + 2] + g * pen;
+            if (n < v) v = n;
+          }
+          // the surface plane (the adapter's: the ground around the centre of the view, in this frame's camera) at the
+          // bottom of the footprint: a label is never behind the ground it stands on where no vertex was sampled
+          const gp = T.ground;
+          if (gp) { const gx = cx / W2, gy = (cy - LABEL_BELOW) / H2, den = 1 - gp.a * gx - gp.b * gy; if (den > 1e-3) { const wg = gp.c / den; if (wg > 0) v = Math.min(v, 1 - C / (wg * (1 - LABEL_MARGIN))); } }
+          out[b * NC + c] = v;
+        }
+      }
+      // across the row: the nearest of each cell and its two neighbours, then a [1 2 1] blur. Each value blurred is
+      // already as near as its middle cell's own surface, so the label stays in front of it; the blur bounds how
+      // fast the shift changes across the screen, so the two ends of one label move alike (one coherent object).
+      const sm = new Float64Array(NB * NC);
+      for (let b = 0; b < NB; b++) {
+        const r = b * NC, d = (c) => Math.min(out[r + Math.max(0, c - 1)], out[r + c], out[r + Math.min(NC - 1, c + 1)]);
+        const dl = []; for (let c = 0; c < NC; c++) dl.push(d(c));
+        for (let c = 0; c < NC; c++) sm[r + c] = (dl[Math.max(0, c - 1)] + 2 * dl[c] + dl[Math.min(NC - 1, c + 1)]) / 4;
+      }
+      // and the same down the columns (a label's icon sits under its text: both move alike)
+      const sv = new Float64Array(NB * NC);
+      for (let c = 0; c < NC; c++) {
+        const v = (b) => sm[Math.min(NB - 1, Math.max(0, b)) * NC + c], d = (b) => Math.min(v(b - 1), v(b), v(b + 1));
+        for (let b = 0; b < NB; b++) sv[b * NC + c] = (d(b - 1) + 2 * d(b) + d(b + 1)) / 4;
+      }
+      f.cells = sv; f.cellsC = C;
+      return sv;
+    }
+    const cellShift = new Float32Array(LABEL_BANDS * LABEL_COLS);
+    function labelDraw(f, fn, args) {
+      const p = s.prog;
+      if (!p) return false;
+      const L = shadowProgram(p);
+      if (!L) return false;
+      const st = T.stereo, C = st.C > 0 ? st.C : 1, near = cellsOf(f, C);
+      if (!near) return false; // no surface sampled this frame: at the glass
+      const vp = s.vp, sc = s.sc, scOn = s.scOn, W = targetW(), H = targetH();
+      if (!eye) eye = { scOn: false, prog: null, M: null };
+      if (!scOn && !eye.scOn) { O.enable.call(G, SCISSOR); eye.scOn = true; }
+      O.useProgram.call(G, L.sp);
+      try {
+        if (L.dirty) syncUniforms(p, L);
+        O.uniform4f.call(G, L.l, 1, 0, 0, 0);
+        for (let i = 0; i < 2; i++) {
+          const k = +st.k[i] || 0;
+          for (let j = 0; j < near.length; j++) cellShift[j] = k * near[j];
+          O.uniform4fv.call(G, L.d, cellShift);
+          const x0 = i * W / 2;
+          O.viewport.call(G, x0 + vp[0] / 2, vp[1], vp[2] / 2, vp[3]);
+          let a = x0, b = x0 + W / 2, y0 = 0, y1 = H;
+          if (scOn) { a = Math.max(a, x0 + sc[0] / 2); b = Math.min(b, x0 + (sc[0] + sc[2]) / 2); y0 = sc[1]; y1 = sc[1] + sc[3]; }
+          O.scissor.call(G, a, y0, Math.max(0, b - a), Math.max(0, y1 - y0));
+          fn.apply(G, args);
+        }
+      } finally {
+        O.useProgram.call(G, p);
+      }
+      if (s.fbo) { const c = fboColor.get(s.fbo); if (c) taint.add(c); }
+      return true;
+    }
+    // the page's uniform changes reach the shadow program at its next label draw; a relink drops it
+    const markUniform = () => { const L = s.prog && labelProgs.get(s.prog); if (L && !L.failed) L.dirty = true; };
+    def('linkProgram', function (p) { labelProgs.delete(p); return O.linkProgram.call(G, p); });
     function onDraw(fn, args) {
       touch();
       const f = F;
@@ -573,8 +783,9 @@ function dxrGlTap(core) {
                   const x = Pp[i], y = Pp[i + 1], z = Pp[i + 2], q = Pp[i + 3];
                   if (!(q > 0)) continue;
                   // the point's own homogeneous weight: (u, v, w) scaled back to a weight of 1, so depths compare
-                  f.verts.push([(m[0] * x + m[4] * y + m[8] * z + m[12] * q) / q, (m[1] * x + m[5] * y + m[9] * z + m[13] * q) / q, (m[3] * x + m[7] * y + m[11] * z + m[15] * q) / q]);
-                  if (f.wq.length < 64) f.wq.push(q);
+                  const pt = [(m[0] * x + m[4] * y + m[8] * z + m[12] * q) / q, (m[1] * x + m[5] * y + m[9] * z + m[13] * q) / q, (m[3] * x + m[7] * y + m[11] * z + m[15] * q) / q];
+                  if (i / 4 < Pp.nFocus) { f.verts.push(pt); if (f.wq.length < 64) f.wq.push(q); }
+                  if (T.labels && f.lverts.length < 8192) f.lverts.push(pt);
                 }
               }
               break;
@@ -584,6 +795,7 @@ function dxrGlTap(core) {
       } else f.flat++;
       if (!T.stereo) { flushEye(); return fn.apply(G, args); }
       if (!M && samplesTainted()) { f.through++; flushEye(); return fn.apply(G, args); }
+      if (!M && f.clip > 0 && T.labels && SH.en[BLEND_IX] && labelDraw(f, fn, args)) { f.labels++; return; }
       return inHalves(fn, args, M);
     }
     for (const dn of DRAWS) { if (typeof G[dn] === 'function') { const o = G[dn]; def(dn, function () { return onDraw(o, arguments); }); } }

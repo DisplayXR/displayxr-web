@@ -958,6 +958,43 @@ nothing to hunt. Then content at depth `z` sits at `k · (1 − C / z)`: 0 at th
 `k` at infinity (the open scene's comfort, a quarter of the viewer's IPD at the default depth) and
 at most `−k` for the nearest surface, at every zoom from the whole globe to street level.
 
+**The focus follows the camera in the same frame.** The focus is read from a frame's vertices when the
+frame ends, after its draws; on its own that shears every frame with the PREVIOUS frame's camera (during
+a wheel zoom each frame one camera step late, then a second jump when the next frame or a replay
+catches up: the panel's "laggy zoom"). The tap hands the adapter the camera's move at the first tile
+the previous frame drew too (`M_now · M_prev⁻¹` of that tile, the same for every tile); the surface
+plane the focus was read on is moved with it and read on the new view axis before the frame's first
+sheared draw. What a camera move cannot carry (new tiles, a jump of the estimate) is caught when the
+frame ends: a frame whose focus is off by more than 1 % is drawn again at once, in the same task.
+`T.globeFocusFollow` false is the v0.8.3 behaviour (A/B).
+
+**Labels and icons on top of what they name.** A screen-space draw after the world's draws in the same
+frame, with blending on and no clip matrix (labels, icons, pins: Google Maps draws them from pixel
+coordinates and a data texture) is drawn through a shadow program: the page's vertex shader with its
+`main()` wrapped, which moves `gl_Position.x` by an NDC shift read bilinearly from a per-eye table of
+16 × 24 screen cells, and the page's fragment shader (uniform values copied over with `getUniform`
+when the page changed them, attribute locations and uniform-block bindings kept). A cell's shift is
+the disparity of the nearest surface a label there may stand over: this frame's vertex samples within
+a soft footprint (half a cell to each side, 90 px under the label, 20 px over it; a sample outside it
+counts as farther the further out it lies, so one that walks in during a pan raises the label
+gradually), floored by the surface plane at the bottom of the footprint, brought 3 % nearer, then a
+min-and-blur over neighbouring cells (each blurred value stays as near as its own cell, and the shift
+cannot change fast across a label: its glyphs move alike). Limits: the tap cannot tell where a label
+is or which quads form it (the page's shader places them), so the depth is that of the nearest
+surface in the label's screen region, not of the object it names: a label next to a much nearer
+building floats at that building's depth; the field is smooth, so the two ends of one label can
+differ by a pixel or two; a buffer uploaded before the tap was installed has no vertex samples until
+the page uploads it again (WebGL 1 cannot read it back). `T.globeLabels` false keeps them at the glass.
+
+**Cost.** A replay used to save and restore the context state with ~130 `getParameter` calls, each a
+synchronous round trip to the GPU process (~50 ms a replay, and a tracked viewer asks for a replay in
+nearly every frame the page does not draw); the state is now a shadow the wrappers keep. A sheared
+draw's viewport, scissor and matrices are put back lazily (at the next point anything could read
+them), pass-through wrappers are one layer, and an eye-pair replay waits while the page is drawing
+frames of its own (its next frame takes the new eyes). Still: every 3D draw is issued twice and every
+call is recorded for replay; on the synthetic page a converted frame's CPU time is ~20 ms against
+~3–10 ms in 2D (`g-globe-zoom-cost`, noisy on a shared box).
+
 **Replay.** A map draws only when something changes. Where the core needs a frame the page did not
 draw (the flip, the first stereo frame, every step of the depth fade, an eye pair that moved, the
 out-cover and the mono frame of a turn-off) the tap replays the page's last screen frame from its
@@ -979,7 +1016,14 @@ render on demand, tile origins 150 units below the ground, vertex buffers stream
   committed before the layer is the side-by-side store under the cover, no raw pair is committed at or
   after the close, and the page drew nothing itself meanwhile (the frames came from replay);
 - `g-globe-flat`, `g-globe-ortho`, `g-globe-split`: never converted (no session);
-- `g-globe-three`: a three.js page is converted by the three.js adapter, the globe part stays out.
+- `g-globe-three`: a three.js page is converted by the three.js adapter, the globe part stays out;
+- `g-globe-zoom` (`?clear=1`, eased wheel zoom, a swaying tracked head, session frames before the page's): every page frame
+  sheared with the focus of its own camera (or re-drawn at once with it), the ground at the centre within 0.5 px of the glass
+  through the zoom (v0.8.3: −2.4 px / +1.5 px jumps on the first frame of each wheel step; `ZOOM_AB=off`), no eye-pair replay
+  while the page draws; `g-globe-zoom-cost` reports a frame's cost (`COST_AB=off|v083`, `PROFILE=1`);
+- `g-globe-labels` (`?labels=top`: labelled yellow roofs, glyph-atlas text and icons in pixel coordinates, blended, one draw
+  each): every label at or in front of its roof (v0.8.3 at the glass: up to 5 px behind it; `LABELS_AB=off`), its ends and its
+  icon moving alike, still when the map is still, never behind its roof while panning.
 
 **Live, headless (stock Chrome, the dev build, the fake inline-3D session with the runtime's camera
 rig model; no sign-in, no API key).** `test/gl-level/globe-live.mjs` drives Google Maps into Globe view
