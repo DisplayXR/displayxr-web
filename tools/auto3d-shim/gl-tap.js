@@ -1,4 +1,4 @@
-// DisplayXR auto-3D — the GENERIC WebGL tap (v0.8.3). PROTOTYPE, not a product.
+// DisplayXR auto-3D — the GENERIC WebGL tap (v0.8.4). PROTOTYPE, not a product.
 //
 // `function dxrGlTap(core)`, a part of the core bundle (build.mjs). Engine-agnostic: it knows WebGL,
 // not any site or renderer. It returns `tap(gl, hooks)`, which wraps ONE context (own, non-enumerable
@@ -398,7 +398,7 @@ function dxrGlTap(core) {
     // read from that copy with the draw's own vertex layout: up to VERTS_PER_DRAW of its first vertices,
     // transformed by the clip matrix, go to F.verts as [u, v, w] (clip x, y, w). Queries only on the
     // client-side vertex state; nothing waits on the GPU.
-    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 48; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (v0.8.3);
+    const HEAD_BYTES = 16384, VERTS_PER_DRAW = 6, LABEL_VERTS = 48; // the focus reads VERTS_PER_DRAW of the first 4 x that many vertices (as first written);
     // the labels' nearest surface reads LABEL_VERTS more, spread over the whole kept head (F.lverts: more than a corner of each tile)
     const bufHead = new WeakMap(), posAttr = new WeakMap(), layouts = new WeakMap();
     // beyond the head: SPREAD_N slices of SPREAD_B bytes spread evenly over the rest of a big upload, so the labels'

@@ -1,4 +1,4 @@
-// DisplayXR auto-3D — the GLOBE part (v0.8.3): a WebGL renderer that draws a TILED WORLD (a globe, a
+// DisplayXR auto-3D — the GLOBE part (v0.8.4): a WebGL renderer that draws a TILED WORLD (a globe, a
 // 3D map), recognised by what it draws, never by its site. PROTOTYPE, not a product.
 //
 // `function dxrGlobe(core, glTap)`, a part of the core bundle (build.mjs). It sits on the generic WebGL

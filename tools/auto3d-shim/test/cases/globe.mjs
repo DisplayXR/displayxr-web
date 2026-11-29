@@ -125,7 +125,7 @@ export default function cases({ P, NEW }) {
     },
     {
       id: 'g-globe-zoom', name: 'globe page, wheel zoom (the camera eases over several frames, one frame drawn per step), a tracked viewer whose head sways (the eye pair moves every frame) and session frames dispatched BEFORE the page frames: every frame is sheared with the focus of ITS OWN camera, so the surface at the centre stays at the glass through the zoom (no two-step jump), and no replay is issued while the page draws',
-      // ZOOM_AB=off: the v0.8.3 behaviour (globeFocusFollow false) for the before / after table (TABLE=1)
+      // ZOOM_AB=off: the route's first behaviour (globeFocusFollow false) for the before / after table (TABLE=1)
       url: P + 'globe-tiles.html?clear=1', shim: NEW, cfg: process.env.ZOOM_AB === 'off' ? { ...cfg, globeFocusFollow: false } : cfg, fake: { ...fake, headSway: +(process.env.SWAY || 0.05), sessionFirst: true },
       async run(page, h) {
         const ok = await live(page);
@@ -179,7 +179,7 @@ export default function cases({ P, NEW }) {
       },
     },
     {
-      // LABELS_AB=off: the v0.8.3 behaviour (labels at the glass: globeLabels false) for the before / after numbers (TABLE=1)
+      // LABELS_AB=off: the route's first behaviour (labels at the glass: globeLabels false) for the before / after numbers (TABLE=1)
       id: 'g-globe-labels', name: 'globe page, labels and icons drawn in screen space after the world (glyph atlas, blended, one draw): each label lands at or just in front of the labelled roof under it, as one coherent object with its icon, still while the map is still and steady while it pans',
       url: P + 'globe-tiles.html?labels=top', shim: NEW, cfg: process.env.LABELS_AB === 'off' ? { ...cfg, globeLabels: false } : cfg, fake,
       async run(page, h) {
@@ -227,7 +227,7 @@ export default function cases({ P, NEW }) {
         if (process.env.TABLE) console.table(m.map((x) => ({ id: x.id, roofPx: +x.roof.toFixed(2), labelPx: +x.label.toFixed(2), labelMinusRoof: +(x.label - x.roof).toFixed(2), iconPx: +x.icon.toFixed(2), leftEdge: x.labelLeftEdge, rightEdge: x.labelRightEdge, shear: +x.shear.toFixed(2) })));
         t(`labelled roofs measured (${m.length})`, m.length >= 3, JSON.stringify(m.map((x) => x.id)) + ' skipped ' + JSON.stringify(r.skipped));
         const gap = m.map((x) => x.label - x.roof);
-        if (off) { t('(v0.8.3: labels at the glass) recorded only', true, JSON.stringify(gap.map((g) => +g.toFixed(2)))); return; }
+        if (off) { t('(first cut: labels at the glass) recorded only', true, JSON.stringify(gap.map((g) => +g.toFixed(2)))); return; }
         t('every label at or in front of its roof (label − roof disparity ≤ +0.75 px; − = nearer)', m.length > 0 && gap.every((g) => g <= 0.75), JSON.stringify(gap.map((g) => +g.toFixed(2))));
         t('... and within the scene own range in front of it (≥ −12 px; a label whose screen footprint takes in a nearer building floats at that building depth: reported)', gap.every((g) => g >= -12), JSON.stringify(gap.map((g) => +g.toFixed(2))));
         t('one coherent object: the label\'s left and right edges move alike (≤ 2 px: whole-pixel edges of half-width glyphs), no shear between its top and bottom halves (≤ 2 px)', m.every((x) => Math.abs(x.labelLeftEdge - x.labelRightEdge) <= 2 && Math.abs(x.shear) <= 2), JSON.stringify(m.map((x) => [x.labelLeftEdge, x.labelRightEdge, +x.shear.toFixed(2)])));
@@ -245,7 +245,7 @@ export default function cases({ P, NEW }) {
       },
     },
     {
-      // COST_AB=off: the shim's globe route off (the page as it is, 2D); COST_AB=v083: the v0.8.3 focus (one frame late);
+      // COST_AB=off: the shim's globe route off (the page as it is, 2D); COST_AB=v083: the first cut's focus (one frame late);
       // default: as shipped. Reports the page frame's cost (its draw call + the tap's work in that task, the GPU
       // waited for with finish()) and the replays issued between page frames, during three wheel steps in and out.
       id: 'g-globe-zoom-cost', name: 'globe page, wheel zoom: what a converted frame costs (CPU + GPU of the page\'s drawing task) and how many replays the gesture adds; reported, judged only loosely',

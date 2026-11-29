@@ -68,7 +68,7 @@
 //   - once a canvas goes live (any engine), the core calls S.settle(canvas): the PlayCanvas search
 //     (poll, id traps, observer) stops, unless a DIFFERENT canvas has a WebGL context, and restarts if
 //     one gets one later. S.disarm() (the core standing down for good) takes everything off for good.
-//   - a BARE WebGL context (v0.8.3, the globe route; only when cfg.engines.globe !== false): no engine
+//   - a BARE WebGL context (v0.8.4, the globe route; only when cfg.engines.globe !== false): no engine
 //     to recognise by name, so the renderer must be recognised by what it DRAWS, which needs the core.
 //     The first webgl / webgl2 context arms ONE timer (RAW_LOOK_MS); when it fires, every bare
 //     context seen so far (at most 8) is handed to the core's globe part (core.globe.consider), which

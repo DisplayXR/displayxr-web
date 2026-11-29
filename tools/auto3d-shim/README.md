@@ -78,7 +78,7 @@ Plus the value-only symbol marker. After an engine is found the core adds what c
 8. possibly **one** `document.adoptedStyleSheets` entry, a single rule
    (`[data-dxr-auto3d-chip]::backdrop{…transparent…}`), appended only when a page-wide `::backdrop`
    rule would otherwise dim the whole page behind the top-layer chip (risk R9);
-9. on a bare WebGL context (no engine the adapters know; the globe route, v0.8.3), from 3 s after it
+9. on a bare WebGL context (no engine the adapters know; the globe route, v0.8.4), from 3 s after it
    was created: own, non-enumerable function properties on **that context object** (every WebGL entry
    point, wrapped by `gl-tap.js`) and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` /
    `WEBGL_multi_draw` extension objects (plus a non-enumerable `__dxrOrig` there). Taken off again
@@ -114,8 +114,8 @@ the v0.3 single-depth migration); `window.__dxrAuto3DTestCfg` is read only there
 | `three-adapter.js` | `dxrThree(core)`: the three.js prototype's own code, unchanged in behaviour. Fed by the sentinel's `__THREE_DEVTOOLS__` listener (`observe`, `register`); per-instance wrapping of `render` / `setSize` / getters, per-eye render into each half, flat HUD / post passes, render-on-demand replay, reversed-Z; on a `WebGPURenderer`, the `RenderPipeline` quad per eye (v0.8.2: the node frame's `updateBeforeNode` wrapped on the instance) |
 | `playcanvas-adapter.js` | `dxrPlayCanvas(core)`: takes the app the sentinel found (`consider(app, how, ns)`), drives the page's camera through the engine's `RenderView` path, resizes the store through `device.setResolution`, supplies bounds from `render` / `model` / `gsplat` components, and applies the gsplat footprint fix |
 | `babylon-adapter.js` | `dxrBabylon(core)` (v0.7.0): takes the engine the sentinel found (`consider(engine, how, ns)`), hooks its scenes as they are created, and renders both eyes through the engine's own camera-rig path (two eye cameras on `RIG_MODE_CUSTOM`, as Babylon's WebXR camera does). Sizes the store to the element's device pixels through the engine's hardware scaling level (picking is in store pixels), supplies bounds from the scene's meshes. See [Babylon.js](#babylonjs-7--9x-webgl2-webgl1-webgpu-v070) |
-| `gl-tap.js` | `dxrGlTap(core)` (v0.8.3): the GENERIC WebGL tap, engine-agnostic. `tap(gl, hooks)` wraps ONE context (own, non-enumerable properties on that context and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` / `WEBGL_multi_draw` objects; no prototype), reports each page frame (draws on screen, draws carrying a clip matrix, each tile's model-origin clip position, sampled vertex positions) and, while `tap.stereo = { k: [kL, kR], C }`, issues every screen draw once per eye into the halves: clip matrices get `row0 += k · (row3 − C · e_w)` (an off-axis eye, the shear in the matrix: no seam), matrix-less draws (labels, icons, full-screen passes) go into both halves unchanged (at the glass), a draw sampling a texture the tap filled side by side is copied through once. `tap.replay()` redraws the page's last screen frame from its recorded calls (state saved and restored around it). See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v083) |
-| `globe-adapter.js` | `dxrGlobe(core, glTap)` (v0.8.3): the globe-specific part on that tap: recognition of a TILED WORLD by behaviour (many per-draw clip matrices, their tiles on one surface with relief in view), the world rig (`ad.world()`: open scene, camera rig, fixed focus), the focus rule (the surface at the centre of the view, from sampled vertices, capped at 2 × the nearest surface), replay where the core needs a frame the page did not draw. See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v083) |
+| `gl-tap.js` | `dxrGlTap(core)` (v0.8.4): the GENERIC WebGL tap, engine-agnostic. `tap(gl, hooks)` wraps ONE context (own, non-enumerable properties on that context and on its `ANGLE_instanced_arrays` / `OES_vertex_array_object` / `WEBGL_multi_draw` objects; no prototype), reports each page frame (draws on screen, draws carrying a clip matrix, each tile's model-origin clip position, sampled vertex positions) and, while `tap.stereo = { k: [kL, kR], C }`, issues every screen draw once per eye into the halves: clip matrices get `row0 += k · (row3 − C · e_w)` (an off-axis eye, the shear in the matrix: no seam), matrix-less draws (labels, icons, full-screen passes) go into both halves unchanged (at the glass), a draw sampling a texture the tap filled side by side is copied through once. `tap.replay()` redraws the page's last screen frame from its recorded calls (state saved and restored around it). See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
+| `globe-adapter.js` | `dxrGlobe(core, glTap)` (v0.8.4): the globe-specific part on that tap: recognition of a TILED WORLD by behaviour (many per-draw clip matrices, their tiles on one surface with relief in view), the world rig (`ad.world()`: open scene, camera rig, fixed focus), the focus rule (the surface at the centre of the view, from sampled vertices, capped at 2 × the nearest surface), replay where the core needs a frame the page did not draw. See [Globes and 3D maps](#globes-and-3d-maps-raw-webgl-v084) |
 | `build.mjs` | the build above; `--check` for drift |
 
 **Convergence: the page's target first.** When the page says what it is looking at, that is the
@@ -895,7 +895,7 @@ Harness cases:
 - Not yet verified on the panel. The harness drives Babylon 9.32.0 only; 7.x / 8.x share the code
   paths used here (`_gl` assignment, `RIG_MODE_CUSTOM`, `_processSubCameras`), not run.
 
-### Globes and 3D maps (raw WebGL, v0.8.3)
+### Globes and 3D maps (raw WebGL, v0.8.4)
 
 A globe or a 3D map is usually not built on an engine the adapters above know: it is a renderer of
 its own on a bare WebGL context. It is recognised by **what it draws**, never by its site: two new
@@ -966,7 +966,7 @@ the previous frame drew too (`M_now · M_prev⁻¹` of that tile, the same for e
 plane the focus was read on is moved with it and read on the new view axis before the frame's first
 sheared draw. What a camera move cannot carry (new tiles, a jump of the estimate) is caught when the
 frame ends: a frame whose focus is off by more than 1 % is drawn again at once, in the same task.
-`T.globeFocusFollow` false is the v0.8.3 behaviour (A/B).
+`T.globeFocusFollow` false is the first cut's behaviour (A/B).
 
 **Labels and icons on top of what they name.** A screen-space draw after the world's draws in the same
 frame, with blending on and no clip matrix (labels, icons, pins: Google Maps draws them from pixel
@@ -980,7 +980,7 @@ upload, so a tower deep in a photogrammetry tile is seen) within a soft footprin
 drawing-buffer pixels (half a cell to each side, 0.14 under the label, 0.03 over it; a sample outside
 it counts as farther the further out it lies), floored by the surface plane at the bottom of the
 footprint, brought 3 % nearer and LABEL_LIFT (0.004 of NDC disparity) nearer still, then a vertical
-min and a [1 2 1] blur over neighbouring cells. (v0.8.3+ first cut measured its footprint in drawing-
+min and a [1 2 1] blur over neighbouring cells. (A first cut measured its footprint in drawing-
 buffer pixels: on the panel's 2:1 store of 4152 × 1581 it was a third of the size tuned headless, and
 the labels landed 2–3 px BEHIND the ground; panel atlas check, 2026-11-28.) Limits: the tap cannot tell where a label
 is or which quads form it (the page's shader places them), so the depth is that of the nearest
@@ -1022,10 +1022,10 @@ render on demand, tile origins 150 units below the ground, vertex buffers stream
 - `g-globe-three`: a three.js page is converted by the three.js adapter, the globe part stays out;
 - `g-globe-zoom` (`?clear=1`, eased wheel zoom, a swaying tracked head, session frames before the page's): every page frame
   sheared with the focus of its own camera (or re-drawn at once with it), the ground at the centre within 0.5 px of the glass
-  through the zoom (v0.8.3: −2.4 px / +1.5 px jumps on the first frame of each wheel step; `ZOOM_AB=off`), no eye-pair replay
+  through the zoom (first cut: −2.4 px / +1.5 px jumps on the first frame of each wheel step; `ZOOM_AB=off`), no eye-pair replay
   while the page draws; `g-globe-zoom-cost` reports a frame's cost (`COST_AB=off|v083`, `PROFILE=1`);
 - `g-globe-labels` (`?labels=top`: labelled yellow roofs, glyph-atlas text and icons in pixel coordinates, blended, one draw
-  each): every label at or in front of its roof (v0.8.3 at the glass: up to 5 px behind it; `LABELS_AB=off`), its ends and its
+  each): every label at or in front of its roof (first cut, at the glass: up to 5 px behind it; `LABELS_AB=off`), its ends and its
   icon moving alike, still when the map is still, never behind its roof while panning.
 
 **Live, headless (stock Chrome, the dev build, the fake inline-3D session with the runtime's camera
@@ -1337,6 +1337,26 @@ parallax together, so less depth flattens the stereo and damps the look-around b
 On the camera rig that is `metersToVirtual` (it scales both); on the display rig it is
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
+
+### v0.8.4: raw-WebGL globes and 3D maps
+
+A bare WebGL context that draws a tiled world (a globe, a 3D map: many draws, each with its own clip
+matrix, their tiles on one surface with relief in view) is converted as a world, by behaviour only:
+the generic WebGL tap (`gl-tap.js`) and the globe part (`globe-adapter.js`); see *Globes and 3D maps*.
+On Google Maps: Satellite, Globe view on (Layers → More), then the 3D / tilt button. In it:
+
+- the focus follows the page camera **in the same frame** (a wheel zoom was drawn one camera step late,
+  then caught up: two jumps per step); a frame still off by more than 1 % is drawn again in its task;
+- **cheap replays**: the context state around a replay is a shadow the wrappers keep (a replay used to
+  ask the context ~130 times, ~50 ms, in nearly every idle frame of a tracked viewer), the eye state is
+  put back lazily, eye-pair replays wait while the page draws;
+- **labels, icons and pins raised** to the nearest surface in their screen region (a shadow program per
+  label shader); the depth is the region's nearest surface, not the named object's, so a label beside a
+  much nearer building floats at that building's depth.
+
+Judged by eye on a 3D panel: depth, the zoom, the labels on the San Francisco waterfront view. Not
+judged there: the labels downtown (headless: 5–11 eye px nearer than the scene under them around towers).
+A converted globe frame still costs several times its 2D CPU time (every 3D draw issued twice and recorded).
 
 ### v0.8.3: flat is the page (the 2D <-> 3D switch on the display rig)
 
