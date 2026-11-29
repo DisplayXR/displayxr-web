@@ -979,8 +979,8 @@ the disparity of the nearest surface a label there may stand over: this frame's 
 upload, so a tower deep in a photogrammetry tile is seen) within a soft footprint in NDC, never in
 drawing-buffer pixels (half a cell to each side, 0.14 under the label, 0.03 over it; a sample outside
 it counts as farther the further out it lies), floored by the surface plane at the bottom of the
-footprint, brought 3 % nearer and LABEL_LIFT (0.004 of NDC disparity) nearer still, then a vertical
-min and a [1 2 1] blur over neighbouring cells. (A first cut measured its footprint in drawing-
+footprint, brought 3 % nearer, then a [1 2 1] blur over neighbouring cells (v0.8.5, after the vertex
+fix below: no extra lift, no min over neighbouring bands, a weaker penalty across the row). (A first cut measured its footprint in drawing-
 buffer pixels: on the panel's 2:1 store of 4152 × 1581 it was a third of the size tuned headless, and
 the labels landed 2–3 px BEHIND the ground; panel atlas check, 2026-11-28.) Limits: the tap cannot tell where a label
 is or which quads form it (the page's shader places them), so the depth is that of the nearest
@@ -1051,9 +1051,9 @@ runs), converted 18.6–40.6 fps (five runs; median 21): every 3D draw is issued
 photorealistic mesh is vertex-heavy. The plain 2D map and the flat satellite view are drawn by Maps
 in a worker: the shim never sees them and they stay 2D.
 
-Not explained yet: on the San Francisco views the zero of disparity sits ~2–3 px (crossed) off the
-centre of the view, as if the surface were ~15 % nearer than the drawn vertices say (Paris: centred);
-the focus is still the documented rule, the range stays inside the bound.
+Explained and fixed in v0.8.5: on the San Francisco views the zero of disparity sat ~2–3 px (crossed) off
+the centre of the view: the tap divided Maps' quantised positions by a `.w` that is not a weight (see the
+v0.8.5 changelog).
 
 **Fragility.** Nothing here names a site, a function or a property of one: recognition, the focus
 and the pair only read WebGL calls. What a renderer change can break: a renderer that stops giving
@@ -1337,6 +1337,29 @@ parallax together, so less depth flattens the stereo and damps the look-around b
 On the camera rig that is `metersToVirtual` (it scales both); on the display rig it is
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
+
+### v0.8.5: the ground on the glass (quantised vertex positions)
+
+On Google Maps the top-down view (Globe view, the tilt button pressed again) floated the whole map ~6 px
+in front of the glass on the panel, and the tilted view had its zero ~2–3 px crossed off the centre of the
+view (v0.8.3 notes: "as if the surface were ~15 % nearer than the drawn vertices say"). Cause: the tap
+read each sampled vertex as `M · (x, y, z, w) / w`, but Maps stores positions as a normalised
+unsigned-byte `vec4` whose `.xyz` its shader scales back (`floor(F.xyz * 255. + .5)`) and whose `.w` is an
+index into a uniform table, not a homogeneous weight; the shader builds `vec4(…, 1)`. Divided by that
+"weight", a vertex landed between the surface and its tile's origin (a corner of the tile's box, below
+the ground), so the focus read ~8 % too far and everything at the ground had crossed disparity. The tap
+now reads how the shader uses the position attribute: `.xyz` used alone → `w = 1`, and the shader's own
+constant scale on `.xyz` is applied. Headless on the live page (2560 × 1440 store, k ±0.034): top-down
+bands −3 … −4 → 0 (one band −1), blocks above the ground nearer (2nd percentile −5 px); tilted, the
+centre band −5 → 0; after a large camera change while tilted, then idle, the centre band −1. The labels' footprint was retuned on the corrected samples (headless, label minus the
+scene under it: waterfront −2 … −1 eye px, a pan south −4 … −1, downtown −7 … 0, mostly −2 … −4; on the
+offline page a label can trail its roof by ~1.5 px in a frame mid-pan, whose label layout now follows the
+map's: the text beside its icon). New case
+`g-globe-quant` (the offline page's ground quantised that way): before C 11 % too far and the centre
+ground −2 / −1 / −7 px (tilted / top-down / after a large change), after 0 / 0 / −1.
+
+The plain Satellite view (Globe view off) draws nothing on the main thread: its canvas is handed to a
+worker (`transferControlToOffscreen`), no WebGL draw reaches a main-world shim.
 
 ### v0.8.4: raw-WebGL globes and 3D maps
 
