@@ -144,6 +144,15 @@ Deprecated here means *documented as unnecessary*, not scheduled for removal:
     npm has no per-export peer range, so the manifest necessarily states the lower bound and an
     install on 0.16x succeeds. `addSplat` therefore checks `THREE.REVISION` itself and throws a
     named error rather than letting the mismatch surface from inside a Spark worker.
+- **The optional depth primitives (1.61.0)** in `./depth` and `./three`: `glassDistance`,
+  `sampleSurfaceByArea` / `sampleSurface`, `orbitDisplayRig`, `onEyesMoved`, `suggestRig` /
+  `suggestSceneRig` / `settleWatch`, `depthUnder` / `depthUnderPoint`, `placeLabel` /
+  `placeSceneLabel`, `rigTransition` / `pageCameraRig` / `rigCameraForm`, `groundLockedRig` /
+  `groundLockProjection`, and their `*_DEFAULTS` constants. They ship inside the frozen entry points
+  but are a preview: option names, return fields and defaults may move in a minor release. The rules
+  they implement (the glass at a third of the distance range, the strict object test, the label lift)
+  came from panel sessions and are not expected to change; their API shape is new. Each is opt-in and
+  applies nothing, so a page that does not call them is unaffected.
 - Anything prefixed `_` (internal), and any field/behavior not listed above.
 - The **browser ↔ display-processor plumbing** the weave rides on (overlay compositing, wish mask,
   the batch weave transport). Web authors never touch it; it is free to evolve. See

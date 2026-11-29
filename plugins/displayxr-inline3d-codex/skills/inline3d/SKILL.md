@@ -44,12 +44,15 @@ such as a jump for "say hi", and say so). `addModel` does not drive clips.
   version and puts half of a long subject out of the glass end-on (`docs/authoring-inline-3d.md` § Which rig).
   Keep the rig you picked for the whole page (orbit, fly and zoom alike): switching rig per mode
   reads as the scene leaving and coming back.
+  Optional helper (`/three`, SDK 1.61.0+): `orbitDisplayRig(camera, controls.target, model)` does this at the model's glass
+  distance and keeps a zoom in step (`orbit.eyeMatrix(view)`); `suggestSceneRig(...)` is advice for the first rig, once settled.
 - The user moves **through a world** (first person, game, map, walkthrough, ported VR): **camera rig**,
   `cameraRigFromCamera(THREE, cam, { convergence })`, set per frame with `handle.setViewRig`.
   A game is a world even when it is seen from above (an RTS, a board, a top-down map the user pans
   and zooms): the camera moves, so it is a camera rig. Tie `convergence` to the ground at the view
   centre (raycast the centre of the screen to the ground plane), not to the cursor or a gaze point,
-  and cap zoom-in so the comfort product stays ≤ 1.
+  and cap zoom-in so the comfort product stays ≤ 1. Ground ON the glass instead (only height pops out, no
+  look-around): `groundLockedRig` + `groundLockProjection` from `/depth` (SDK 1.61.0+).
 - **Use most of the comfort zone: too little depth is a failure too** (near-zero disparity reads
   flat). Camera-rig eyes are real eyes, `0.063 m × ipdFactor × metersToVirtual` apart (world units
   per real metre). Rule:
@@ -75,6 +78,7 @@ proportions; don't push it back, shrink it or flatten it. `addModel` does this b
 1.57.0+): screen plane at the surface's 75th-percentile depth toward the viewer, pivot at the surface's
 median, fit from trimmed extents, so a thin tail or antenna moves neither size nor depth; keep that
 placement (`framing: 'box'` restores the old bounding-box centring, only for a reason you can name).
+Your own scene: `glassDistance(sampleSurface(model), camera.position)` (SDK 1.61.0+) gives the glass distance for one subject.
 `addSplat` and `SceneViewer.fitTo(center, extent)` centre the subject's robust centre on the glass; a
 scene you build yourself follows the same rule.
 `+z` is OUT of the glass. Frame the whole subject in the first view. Tilt flat layouts 25–40° about an
@@ -156,9 +160,11 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
       `renderer.setPixelRatio(1)` when you use `getViewport()`.
 - [ ] **Validate before you clear**: skip the clear when `views.length < 2` or a viewport is `null`;
       repaint the last good frame. Copy `XRViewport` / `XRView` fields by name (their fields are
-      getters: spread and `Object.assign` copy nothing). Redraw every frame.
+      getters: spread and `Object.assign` copy nothing). Redraw every frame. Render on demand: `onEyesMoved().check(views)`
+      (SDK 1.61.0+) says when to re-render into an offscreen target; copy that target to the canvas every frame.
 - [ ] **Never draw one full-width flat picture into a woven canvas.** To show 2D on purpose, call
-      `wall.setStereoEnabled(false)` (fall back to easing `ipdFactor` to 0 on `NotSupportedError`).
+      `wall.setStereoEnabled(false)` (fall back to easing `ipdFactor` to 0 on `NotSupportedError`). On a display rig, morph to
+      the page camera first: `rigTransition(rig, pageCameraRig({ verticalFov, distance }), 700, { info })` (SDK 1.61.0+).
 - [ ] **2D fallback**: on `!wall.supported` render one mono view or show an `<img>` (the left eye),
       never the packed side-by-side pair. `createInline3D()` and the startup around it can also
       **reject** (an unexpected error, no WebGL, a failed import or asset). Guard it, log the reason:
@@ -183,6 +189,8 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
 - Hide chrome with `display: none`, not `opacity: 0`. Ask `inline3dOcclusionByDrawOrder()` only to
   drop legacy calls. The checker scrolls the page and reports chrome that passes over a tile.
 - HUD text and values: HTML beside or over the tile, readable size, not drawn into the 3D scene.
+- Labels that name a point of the model are in-scene (HTML has no depth): `placeSceneLabel(sampleSurface(model), camera, anchor)`
+  (SDK 1.61.0+) puts each just in front of the surface under it.
 
 **Input: tap, pointer, tracked hands.** Taps, clicks and drags are ordinary pointer events on the
 canvas, in 3D and 2D alike: `canvas.addEventListener('pointerdown', …)`. There are no controllers and

@@ -20,6 +20,7 @@ options:
   --timeout <ms>       how long to wait for the 3D run to settle (default 15000)
   --viewport WxH       default 1280x800
   --no-fallback        skip the plain-browser (2D fallback) run
+  --no-viewer-sweep    skip the viewer sweep (27 simulated viewer positions, about 5 s)
   --json               print the JSON report only
   --out <file>         also write the JSON report to a file
 env: CHROME=/path/to/chrome`;
@@ -37,6 +38,7 @@ function parse(argv) {
     else if (a === '--max-texture') o.opt.maxTexture = parseInt(val(), 10) || 0;
     else if (a === '--timeout') o.opt.timeoutMs = parseInt(val(), 10) || 15000;
     else if (a === '--no-fallback') o.opt.fallback = false;
+    else if (a === '--no-viewer-sweep') o.opt.noViewerSweep = true;
     else if (a === '--viewport') { const [w, h] = val().split('x').map(Number); o.opt.viewport = { width: w || 1280, height: h || 800, dpr: 1 }; }
     else if (a.startsWith('-')) throw new Error(`unknown option ${a}`);
     else if (!o.target) o.target = a;

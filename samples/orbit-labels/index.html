@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>DisplayXR — orbit viewer with depth helpers</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body{margin:0;font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif;background:#0f1014;color:#e8e8ea}
+  .wrap{max-width:860px;margin:0 auto;padding:32px 20px 72px}
+  a{color:#5aa8ff;text-decoration:none}
+  h1{font-size:28px;margin:0 0 6px;letter-spacing:-.5px}
+  .lede{opacity:.72;margin:0 0 16px;max-width:74ch}
+  .status{font:13px/1.5 system-ui;padding:9px 13px;border-radius:8px;margin:0 0 20px;display:inline-block}
+  .status.woven{background:#134e2a55;border:1px solid #24a05a55;color:#7ee2a4}
+  .status.flat{background:#3a2a1155;border:1px solid #a0742455;color:#e6c07a}
+  /* The stage is visually bare: no border, radius or shadow on the canvas (the weave splits its rect). */
+  .stagewrap{position:relative;max-width:800px;margin:0 auto;background:#8a93a6}
+  #stage{display:block;width:100%;aspect-ratio:16/9;cursor:grab;touch-action:none}
+  .cover{position:absolute;inset:0;background:#8a93a6}
+  .bar{max-width:800px;margin:12px auto 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  button{font:13px system-ui;padding:6px 12px;border-radius:7px;border:1px solid #ffffff2a;background:#ffffff12;color:#e8e8ea;cursor:pointer}
+  .readout{max-width:800px;margin:10px auto 0;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;opacity:.75}
+  .readout b{color:#7ee2a4;font-weight:600}
+  h2{font-size:16px;margin:28px 0 4px}
+  p.small{font-size:14px;opacity:.75;margin:0 0 10px}
+  code{background:#ffffff14;padding:1px 5px;border-radius:4px}
+  footer{margin-top:34px;font-size:13px;opacity:.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Orbit viewer with depth helpers</h1>
+  <p class="lede">A glTF on an ordinary three.js orbit camera, made 3D with the SDK's optional
+     helpers: <code>orbitDisplayRig</code> keeps the model on the glass at every angle and zoom,
+     <code>onEyesMoved</code> redraws the scene only when the viewer or the camera moved, and
+     <code>placeSceneLabel</code> keeps two in-scene labels just in front of what they name.
+     Drag to orbit, wheel to zoom.</p>
+
+  <div id="status" class="status flat">Detecting DisplayXR Browser…</div>
+
+  <div class="stagewrap"><canvas id="stage"></canvas><div class="cover" id="cover"></div></div>
+  <div class="bar"><button id="flat" type="button">2D</button><span id="mode"></span></div>
+  <div class="readout" id="readout"></div>
+
+  <h2>What each helper does here</h2>
+  <p class="small"><code>orbitDisplayRig(camera, controls.target, model)</code> returns, each frame,
+     the display rig to send (the portal facing the camera at the model's glass distance, as tall as
+     the camera's view there) and the scale to apply to the located eyes, so a wheel zoom reaches the
+     picture in the frame the camera moved.</p>
+  <p class="small"><code>onEyesMoved</code> says when the eye pair moved since the last drawn
+     frame. The scene is rendered into an offscreen target only then (or when the camera or a label
+     moved); every session frame still copies that target to the canvas, because a woven canvas must
+     be redrawn every frame.</p>
+  <p class="small"><code>placeSceneLabel</code> moves each label along the camera's ray to just in
+     front of the nearest surface under it, so it never sinks into the model. The labels are drawn in
+     the scene: HTML over the canvas cannot be given a depth.</p>
+  <p class="small">The <b>2D</b> button morphs the rig to the page camera's own flat picture with
+     <code>rigTransition</code> (no flat phase, the model keeps its size), then asks the display for
+     its 2D mode.</p>
+
+  <footer>← <a href="../../">All samples</a> ·
+     <a href="../../docs/authoring-inline-3d.md">Authoring guide</a> ·
+     <a href="https://github.com/DisplayXR/displayxr-browser">Get the DisplayXR Browser</a></footer>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.161.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.161.0/examples/jsm/",
+  "@displayxr/inline3d": "../../js/inline3d.js",
+  "@displayxr/inline3d/three": "../../js/inline3d-three.js"
+} }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

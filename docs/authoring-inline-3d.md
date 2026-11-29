@@ -456,6 +456,42 @@ memory. Removing a three.js object from the scene frees nothing on the GPU: call
 `renderer.info.programs.length` levels off across swaps.
 [Content lifecycle rules](content-lifecycle-rules.md), rule 6.
 
+### Rendering only when something moved — `onEyesMoved()`
+
+*(`@displayxr/inline3d/depth`, also in `./three`; added 1.61.0. A signal: it never renders.)*
+
+A page that renders on demand in 2D (a viewer that draws when its controls move) can keep doing so
+woven. The session still calls `onFrame` every frame with fresh views, whether or not the page drew
+the last one; `onEyesMoved` says when those views moved enough to need a new picture: once when
+stereo first arrives, then whenever the eye pair moved past a small threshold since the last frame
+the page drew (summed change of the projections' shear and scale terms over both eyes, `2e-4`, or
+an eye moving by more than 1 % of the eye separation).
+
+The woven canvas must still be redrawn every frame ([woven-canvas rules](woven-canvas-rules.md)):
+render the scene into an offscreen target only when something moved, and copy that target to the
+canvas on every frame. The copy is one full-screen quad.
+
+```js
+import { onEyesMoved } from '@displayxr/inline3d/three';
+
+const eyesMoved = onEyesMoved();                   // or onEyesMoved((views) => { ... })
+wall.addScene(canvas, (views, layer) => {
+  if ((validViews(views, layer) && eyesMoved.check(views)) || sceneChanged) {
+    renderBothEyesInto(target, views, layer);      // the expensive part, only now
+    sceneChanged = false;
+  }
+  copyToCanvas(target);                            // every frame
+});
+```
+
+- `check(views)` returns `true` (and calls the callback) when the page should draw; a short view
+  list returns `false` and changes nothing.
+- The pair it compares against is the one at the last `true`. When you draw for your own reasons
+  (the camera or the scene moved), call `drawn(views)` so the next check compares with what is on
+  screen. `reset()` makes the next check a go-live again (a new layer).
+- **What it does not do:** force or skip a frame, touch the layer, or know about your scene: a
+  camera or content change is yours to flag.
+
 ## View rigs: display vs camera
 
 `virtualDisplayHeight` is one number out of a whole descriptor. The runtime locates every frame's
@@ -934,8 +970,202 @@ stays one flat object. The cost: a label beside a much nearer building floats at
 depth. Rule 6 of [making-3d-look-right.md](making-3d-look-right.md) has the general form.
 
 It suggests a plain camera rig: the ground is tilted in depth, as rule 2 of
-[making-3d-look-right.md](making-3d-look-right.md) asks. A different mode, the ground locked to the
-glass through a sheared projection, is not built.
+[making-3d-look-right.md](making-3d-look-right.md) asks. The other mode, the ground locked to the
+glass through a sheared projection, is [`groundLockedRig()`](#the-ground-on-the-glass--groundlockedrig).
+
+### The ground on the glass — `groundLockedRig()`
+
+*(`@displayxr/inline3d/depth`; added 1.61.0. Guideline only: it returns a shear and numbers, and
+applies nothing.)*
+
+The other mode for a map, a board or a strategy view: the ground plane itself is the
+zero-disparity surface across the whole view, at any tilt, so the ground sits on the screen plane
+and only things with height rise out of it. It is a sheared projection per eye. Both eyes render
+from the **page camera's** pose with the page camera's projection, plus one term in clip x:
+`clip x' = clip x − κ · (n·p + h)`, where `p` is the point in view space, `n` the ground's up
+normal in view space and `h` the camera's height above the ground. On the ground `n·p + h = 0`, so
+every ground point lands in the same place in both eyes. An eye at lateral offset `e` takes
+`κ = P00 · e / h`; along the view axis that is exactly an off-axis eye converged on the ground at
+the view centre (the camera rig `groundPlaneRig` suggests), plus a shift by screen row that brings
+the rest of the ground to zero.
+
+```js
+import { groundLockedRig, groundLockProjection } from '@displayxr/inline3d/depth';
+
+const lock = groundLockedRig({
+  height: cam.position.y - groundY, tiltDeg: 35, fovDeg: cam.fov,
+  tileHeightM: m.canvasSizeM[1], viewerM: m.nominalViewerM, objectHeight: 3,
+});
+const proj = new Float32Array(16);
+for (let i = 0; i < 2; i++) {
+  groundLockProjection(cam.projectionMatrix.elements, lock, lock.eyeOffsets[i], proj);
+  eye.projectionMatrix.fromArray(proj);
+  eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+  eye.matrixWorld.copy(cam.matrixWorld);           // the page camera's pose, both eyes
+  eye.matrixWorldInverse.copy(cam.matrixWorldInverse);
+  // ... set this eye's viewport and render
+}
+zoom.minHeight = lock.minHeight;                   // your decision, not the SDK's
+```
+
+- An object `y` above the ground at view depth `w` has on-glass disparity `−c · y / (h · w)`
+  (crossed, in front), with the same `c` as `groundPlaneRig`. `report.objectNearMm` and
+  `popOutMmNearEdge` give it for an `objectHeight`-tall object at the near edge; the ground is 0
+  everywhere (`report.groundMm`).
+- `minHeight` is the zoom-in limit: the lowest camera height, same tilt, at which that object
+  stays within the pop-out budget (`maxPopOutMm`, else the comfort zone's front side).
+- **What it does not do:** look-around. The per-eye frusta come from the shear, not from the
+  runtime's tracked eyes. Pass a located eye's lateral offset as `eyeOffset` (camera rig, attach
+  pattern: `view.transform.matrix[12]`) and the disparity follows the viewer's real eye separation,
+  but the picture does not move with the head. Use `groundPlaneRig` when look-around matters more
+  than a flat ground.
+
+### Where the glass goes for one subject — `glassDistance()`
+
+*(`@displayxr/inline3d/depth`; added 1.61.0. Returns numbers.)*
+
+For a page that frames one subject itself: the distance from the camera at which to put the glass.
+It is a third of the way into the subject's range of **distances** from the camera, the range taken
+between the 5th and 95th percentile of its surface **by area**. Distance, not depth along the view
+axis, so turning the camera never moves the glass; by area, so a thin tail, strap or antenna falls
+outside the range and moves nothing. A long subject is neither recessed side-on nor pushed far out
+end-on, and a flat-faced one (a watch whose area is mostly in its dial and case) is not put on its
+face. It is never clamped, not by the page's near and far planes either.
+
+```js
+import { glassDistance, sampleSurfaceByArea } from '@displayxr/inline3d/depth';
+import { sampleSurface } from '@displayxr/inline3d/three';
+
+const surface = sampleSurface(model);              // three.js: by area, fixed seed, cached
+const g = glassDistance(surface, camera.position); // { d, lo, hi, n }, or null under 16 points
+// Any engine: sampleSurfaceByArea([{ m: worldMatrix, P: positions, I: indices }, ...])
+```
+
+- Re-read it when the camera or the subject moves: it is a fixed function of shape and viewpoint,
+  so it never hunts. The sampled points stay in each part's local space with its live world
+  matrix, so a turning subject needs no resample.
+- `sampleSurface` reads skinned and instanced meshes, and meshes whose vertex data was freed
+  after upload, through their bounding box.
+- **What it does not do:** pick the subject. Pass only what should be on the glass (not the floor).
+
+### An orbit camera on a display rig — `orbitDisplayRig()`
+
+*(`@displayxr/inline3d/three`; added 1.61.0. Returns a descriptor and an eye scale; it never calls
+`setViewRig` itself.)*
+
+A page that already has an orbit camera (three's `OrbitControls`, its own) keeps it. Each frame
+`update()` returns the display rig for `handle.setViewRig()`: the portal facing the camera at the
+subject's glass distance, as tall as the camera's view there (`2 · d · tan(fov/2)`), true
+perspective (factors 1). The rig is posed in the camera's own space, so the eye cameras hang under
+the orbit camera (the attach pattern) and three supplies this frame's camera pose.
+
+The zoom is in step with the camera. A rig set now reaches the located views a few frames later,
+so a rig re-pushed on every wheel step draws each step as two jumps. With the angle fixed, a
+display rig's eyes are linear in the portal distance, so the rig is pushed once at a frozen
+distance and the located eyes are scaled by `eyeScale` (live distance / frozen distance) when the
+frame is composed. The views are the same as re-pushing the rig, in the frame the camera moved;
+the projections do not change.
+
+```js
+import { EyeCamera, orbitDisplayRig } from '@displayxr/inline3d/three';
+
+const eyes = [new EyeCamera(THREE), new EyeCamera(THREE)];
+scene.add(camera);                                 // in the scene, so three reaches the eyes
+for (const e of eyes) camera.add(e.camera);
+const orbit = orbitDisplayRig(camera, controls.target, model);
+
+const handle = wall.addScene(canvas, (views, layer) => {
+  if (!views || views.length < 2) { redrawLast(); return; }   // validate before you clear
+  handle.setViewRig(orbit.update());               // the same object; it changes only on a re-freeze
+  renderer.clear();
+  for (let i = 0; i < 2; i++) {
+    const vp = layer.getViewport(views[i]);
+    renderer.setViewport(vp.x, vp.y, vp.width, vp.height);
+    eyes[i].setLocalFromMatrices(views[i].projectionMatrix, orbit.eyeMatrix(views[i]));
+    renderer.render(scene, eyes[i].camera);
+  }
+}, { viewRig: orbit.update() });
+```
+
+- `orbit.glass` is the last `glassDistance()` (`null` before the subject has points: the target
+  distance stands in), `orbit.distance` the live glass distance.
+- The frozen distance is re-taken on the first call, when the camera's field of view changes, and
+  on `reset()` (call it after the subject loads, or after a rig transition). The delivered views
+  keep the old distance for `locateLagFrames` (3) updates, and the eye scale follows that.
+- `shownRig()` is the rig as drawn, at the live distance: the starting point of a `rigTransition`.
+- **What it does not do:** decide that the page is an object (see `suggestRig`), move the camera,
+  clamp the zoom, or touch the handle.
+
+### Which rig to start on, as advice — `suggestRig()`
+
+*(`@displayxr/inline3d/depth`, three.js wrapper `suggestSceneRig` in `./three`; added 1.61.0.
+Advice only.)*
+
+The strict object test that decides a first rig: `'display'` only when the page is surely one
+simple object that is the point of the experience, `'camera'` otherwise. All of these must hold:
+the scene has settled and the camera target is at rest; one compact subject that fits the frame
+(its radius about the frame centre is 0.08 to 1.3 times the frame's half-size there) with the
+camera at least 1.2 radii away; nothing else in the scene but stage (a part that holds the camera,
+like a dome or a room, or a flat part larger than the frame, like a floor); and no page element
+pinned to a 3D point over the canvas. A page that fails only the last two is `objectLike`: keep the
+camera rig and converge on the subject's glass distance.
+
+```js
+import { suggestSceneRig, settleWatch } from '@displayxr/inline3d/three';
+
+const settle = settleWatch();                      // 1 s still; reports `late` after 8 s
+// per frame, until decided:
+const s = settle.update({ target: controls.target, distance: controls.getDistance(), key: contentVersion });
+if (s.settled && !decided) {
+  const r = suggestSceneRig(scene, camera, controls.target, { targetAtRest: s.targetAtRest, overlay: hasHotspots });
+  // r.rig: 'display' | 'camera'; r.why: "one compact subject, 0.88 x the frame, camera 7.3 radii
+  // away, nothing else in the scene"; r.measures: the numbers behind it
+  decided = true;
+}
+```
+
+- It is a default for one decision, made once, after the scene settled. Changing rigs under the
+  user later reads as the scene leaving and coming back; if a page does change, morph
+  (`rigTransition`).
+- The page may ignore it. A page that knows it is a product viewer needs no test.
+- **What it does not do:** apply the rig, or watch the page after the decision. Pinned overlays are
+  the page's to report (`overlay`).
+
+### Morphing between rigs — `rigTransition()`
+
+*(`@displayxr/inline3d/depth`, also in `./three`; added 1.61.0. A stepper: it never drives the
+handle.)*
+
+A change of rig after the page is live, without a flat phase. The two rigs are one family: with
+`H` the canvas's physical height and `N` the nominal viewer distance, a display rig is exactly a
+camera rig (`tan(fov/2) = H / 2N / perspectiveFactor`, convergence `es · N` with
+`es = perspectiveFactor · virtualDisplayHeight / H`). Both are written in that camera form and
+interpolated as a dolly zoom: the field of view moves in angle and the camera position follows it,
+so the plane both rigs frame alike keeps its size on screen; the eye scale moves linearly and the
+convergence in diopters, with smoothstep timing.
+
+```js
+import { rigTransition, pageCameraRig } from '@displayxr/inline3d/three';
+
+const m = await handle.displayMetrics();
+const info = { H: m.canvasSizeM[1], N: m.nominalViewerM };
+// "2D": from the display rig as drawn to the page camera's own flat picture.
+const t = rigTransition(orbit.shownRig(), pageCameraRig({ verticalFov, distance: orbit.distance }), 700, { info });
+// per frame:
+const s = t.step();
+handle.setViewRig(s.rig);
+if (s.done) wall.setStereoEnabled(false);          // then the display's 2D mode, if you want it
+```
+
+- `pageCameraRig` is the flat end point: both eyes on the page camera, its own field of view. A 2D
+  switch on a display rig then ends on the page's own picture, not on the portal seen from the
+  nominal viewer.
+- Both rigs must be posed in one space with the same orientation (the camera's space of the attach
+  pattern); only their position along that space's z is morphed.
+- Without the panel size or the nominal viewer (or with `ms <= 0`) it is a plain switch:
+  `mode: 'switch'`, with the reason in `why`.
+- **What it does not do:** push the rig, ease the display's 2D/3D mode (the SDK's `modeSwitch`
+  does that), or morph rigs posed in different spaces.
 
 ### Making a subject shallower: keep it rigid
 
@@ -1986,6 +2216,48 @@ three numbers. The runtime keeps a rect's depth for **500 ms** after the last fr
 it, then lets the cursor sink to the glass, so skipping unchanged values saves nothing and a long
 skip drops the cursor. The expensive part is your pick: amortise that (a few rays a frame, a
 coarse proxy, a depth read-back you already have), not the call.
+
+### Labels in the scene — `depthUnder()` and `placeLabel()`
+
+*(`@displayxr/inline3d/depth`, three.js wrappers `depthUnderPoint` and `placeSceneLabel` in
+`./three`; added 1.61.0. Return numbers.)*
+
+A label drawn in the scene at its anchor's depth sits inside or behind whatever stands in front of
+that point, and on a 3D display that reads as the label sinking into the model. These two read the
+page's own scene from the same area-weighted surface sample as `glassDistance` (`sampleSurface`):
+
+- `depthUnder(surface, { u, v, viewProjection, eyes?, cameraPosition? })`: the nearest sampled
+  surface under a screen point (within a 0.05 NDC footprint): its world point, view depth, distance
+  and, given the two eye view-projections, its disparity (half the NDC difference, a share of one
+  eye's width, `< 0` in front of the glass; times the canvas's device-px width it is the
+  `disparityPx` the 3D cursor takes).
+- `placeLabel(surface, { anchor, viewProjection, cameraPosition })`: where to put an in-scene
+  label (a sprite, a text mesh) naming `anchor`. It stays on the ray from the camera through the
+  anchor, so it does not move on screen, and is brought nearer only: to the nearest surface in its
+  footprint (half a label width to each side, a little above, more below, where what it names
+  stands), minus a 3 % lift. One offset for the whole label, and a still scene gives the same
+  answer. `scale` is the factor that keeps its size on screen.
+
+```js
+import { sampleSurface, placeSceneLabel } from '@displayxr/inline3d/three';
+
+const surface = sampleSurface(model);
+function placeLabels() {                           // when the camera or the scene moved
+  for (const L of labels) {
+    const r = placeSceneLabel(surface, camera, L.anchor, { halfWidth: 0.09 });
+    L.sprite.position.fromArray(r.position);
+    L.sprite.scale.set(L.width * r.scale, L.height * r.scale, 1);
+  }
+}
+```
+
+- Cost: one 4×4 transform per sampled point per call (12 000 by default: well under a millisecond),
+  no GPU work, no readback. Precision is the sampling's: a feature smaller than the point spacing
+  can be missed. Parts read through a bounding box are skipped.
+- **HTML over the canvas cannot be given a depth.** A DOM label is composited on the glass whatever
+  the scene does; these helpers are for labels drawn in the scene.
+- **What they do not do:** move the label, pick which labels to show, or avoid label-on-label
+  overlap.
 
 ## Rounded corners
 

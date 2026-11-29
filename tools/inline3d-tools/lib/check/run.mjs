@@ -238,10 +238,72 @@ async function fakeRun(conn, url, opt, origin) {
   let shot = null;
   try { shot = await screenshot(page); } catch { /* none */ }
   const statics = await staticScan(page, log);
+  const viewers = opt.noViewerSweep ? null : await viewerSweep(page, layers).catch((e) => ({ error: String(e) }));
   const scroll = opt.noScroll ? null : await scrollSweep(page, layers).catch((e) => ({ error: String(e) }));
   const loss = opt.noLoss ? null : await layerLossProbe(page, layers).catch((e) => ({ error: String(e) }));
   await page.close();
-  return { loaded, summary, layers, log, shaderErrors, media, shot, scrollY, scrolled, statics, scroll, loss, ms: Date.now() - t0 };
+  return { loaded, summary, layers, log, shaderErrors, media, shot, scrollY, scrolled, statics, scroll, viewers, loss, ms: Date.now() - t0 };
+}
+
+// The viewer sweep: re-locate the views from simulated viewer positions (the fake environment's
+// __dxrCheck.setViewer test hook) and look at what the primary woven canvas shows at each. Positions
+// are given for a desktop panel's 0.6 m nominal viewer and scaled to the fake display's (0.65 m):
+// x in {-120, 0, +120} mm, y in {-100, 0, +170} mm (the last a laptop seen from above), z in
+// {450, 600, 900} mm. Per position: the pair identical (flat), an eye whose content area fell well
+// below the on-axis view's (subject clipped or missing), and gross disparity outliers.
+export const SWEEP_MM = (() => {
+  const out = [];
+  for (const z of [450, 600, 900]) for (const y of [-100, 0, 170]) for (const x of [-120, 0, 120]) out.push([x, y, z]);
+  return out;
+})();
+async function viewerSweep(page, layers) {
+  const l = layers[0];
+  if (!l) return null;
+  const scale = (await ev(page, '__dxrCheck.display.viewerM').catch(() => 0.65)) / 0.6;
+  const snapAt = async (v) => {
+    await ev(page, `__dxrCheck.setViewer(${v ? JSON.stringify(v) : 'null'})`);
+    await sleep(160); // a few frames: the views are re-located, a render-on-demand page redraws
+    const s = await ev(page, `__dxrCheck.snap(${l.index}, 320)`).catch(() => null);
+    if (!s || !s.sw) return null;
+    const [L, R] = halves(fromBase64Rgba(s.rgba, s.sw, s.sh));
+    const sl = contentStats(L), sr = contentStats(R), cmp = compareEyes(L, R);
+    const ds = !sl.blank && !sr.blank && !cmp.identical ? blockDisparity(L, R).map((b) => b.d) : [];
+    return { contentL: sl.contentFraction, contentR: sr.contentFraction, identical: cmp.identical, blankL: sl.blank, blankR: sr.blank, eyeW: L.width,
+      dLo: ds.length >= 3 ? quantile(ds, 0.05) : null, dHi: ds.length >= 3 ? quantile(ds, 0.95) : null, blocks: ds.length };
+  };
+  const base = await snapAt(null);
+  const positions = [];
+  for (const [x, y, z] of SWEEP_MM) {
+    const v = { x: (x / 1000) * scale, y: (y / 1000) * scale, z: (z / 1000) * scale };
+    positions.push({ mm: [x, y, z], ...(await snapAt(v)) });
+  }
+  await ev(page, '__dxrCheck.setViewer(null)').catch(() => {});
+  await sleep(120);
+  return { base, positions, scale };
+}
+
+// The sweep's findings, as data. A position is flagged when the pair is identical while the on-axis
+// pair is not, an eye's content area is under half of the on-axis view's (or blank), or the
+// disparity range reaches more than 3x the on-axis range's largest magnitude and 8 % of the eye width.
+export function sweepFindings(sw) {
+  if (!sw || !sw.base) return null;
+  const B = sw.base;
+  const ref = Math.min(B.contentL, B.contentR);
+  const refD = Math.max(Math.abs(B.dLo ?? 0), Math.abs(B.dHi ?? 0));
+  const out = [];
+  for (const p of sw.positions) {
+    if (p.contentL === undefined) { out.push({ mm: p.mm, issue: 'no snapshot' }); continue; }
+    const issues = [];
+    if (p.identical && !B.identical) issues.push('flat (both eyes identical)');
+    for (const [eye, c, blank] of [['left', p.contentL, p.blankL], ['right', p.contentR, p.blankR]]) {
+      if (blank && !(B.blankL || B.blankR)) issues.push(`${eye} eye blank`);
+      else if (ref > 0.01 && c < 0.5 * ref) issues.push(`${eye} eye shows ${Math.round((100 * c) / ref)} % of the on-axis content (clipped or missing)`);
+    }
+    const mag = Math.max(Math.abs(p.dLo ?? 0), Math.abs(p.dHi ?? 0));
+    if (p.blocks >= 3 && mag > 3 * Math.max(refD, 1) && mag > 0.08 * p.eyeW) issues.push(`disparity up to ${mag.toFixed(1)} px (on axis ${refD.toFixed(1)} px)`);
+    if (issues.length) out.push({ mm: p.mm, issue: issues.join('; ') });
+  }
+  return out;
 }
 
 // Scroll the whole page past each woven canvas and audit what sits over it at every step: a
@@ -788,6 +850,26 @@ function buildChecks(fake, plain, opt) {
       details: r.details,
       hint: r.hint,
       approximate: true,
+      doc: `${DOCS}/making-3d-look-right.md`,
+    }));
+  }
+  // (v) viewer sweep: the primary canvas seen from simulated viewer positions. Reports; warns at most.
+  {
+    const sw = fake.viewers;
+    let status = 'skip', summary = sw && sw.error ? `viewer sweep failed: ${sw.error}` : 'no woven canvas to sweep';
+    let details;
+    const found = sweepFindings(sw);
+    if (found) {
+      status = found.length ? 'warn' : 'pass';
+      summary = found.length
+        ? `${found.length} of ${sw.positions.length} viewer positions: ${found.slice(0, 2).map((f) => `(${f.mm.join(', ')}) mm: ${f.issue}`).join(' | ')}`
+        : `${sw.positions.length} viewer positions (x ±120, y −100..+170, z 450..900 mm): no flat pair, no clipped eye, no disparity outlier`;
+      details = { findings: found, positions: sw.positions.map((q) => ({ mm: q.mm, identical: q.identical, contentPct: q.contentL === undefined ? null : [+(q.contentL * 100).toFixed(1), +(q.contentR * 100).toFixed(1)], disparityPx: q.dLo === null || q.dLo === undefined ? null : [+q.dLo.toFixed(1), +q.dHi.toFixed(1)] })) };
+    }
+    checks.push(check('viewer-sweep', '-', 'Seen from other viewer positions (a laptop from above, close, far, off to the side)', status, summary, {
+      details,
+      approximate: true,
+      hint: status === 'warn' ? 'A woven canvas is seen from wherever the viewer\'s head is. Keep the subject inside the frame with margin (the display rig shows more of the scene from the side), and avoid content so near the glass that a close viewer sees a disparity outlier.' : undefined,
       doc: `${DOCS}/making-3d-look-right.md`,
     }));
   }
