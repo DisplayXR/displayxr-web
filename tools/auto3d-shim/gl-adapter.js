@@ -410,7 +410,9 @@ function dxrGl(core) {
     if (!st.haveViews) { o.set(m); return o; }
     const E = core.eyePose(st, i, null) || IDENT;
     const V = st.V[i].proj;
-    const disp = !!(st.rig && st.rig.type === 'display');
+    // the runtime's ABSOLUTE focal: on the display rig, and on a rig in camera form between the page camera and the
+    // display rig (core rigFlatten / rigMorph: st.rigs.morph, a field of view of its own at every blend of the dolly)
+    const disp = !!(st.rig && (st.rig.type === 'display' || (st.rigs && st.rig === st.rigs.morph)));
     const P = e.kind === 'P' ? m : st.g.P;
     if (!P) {
       eyeClipFallback(m, [E[12], E[13], E[14]], V[8], V[9], o, disp && core.T.glEyeFocal !== false ? V : null);
@@ -2013,7 +2015,9 @@ function dxrGl(core) {
       const r = st.rig, k = st.eyeK > 0 ? st.eyeK : 1;
       return { P: Array.from(st.g.P), M, E: [0, 1].map((i) => Array.from(core.eyePose(st, i, null) || IDENT)), V: [0, 1].map((i) => Array.from(st.V[i].proj)),
         planes: depthCache.map((c) => ({ n: c.n, f: c.f, Dn: c.Dn, Df: c.Df })),
-        rig: r && { type: r.type, z: r.position && r.position.z * (r.type === 'display' ? k : 1), vdh: r.virtualDisplayHeight * (r.type === 'display' ? k : 1) }, aspect: st.L.w / st.L.h };
+        rig: r && { type: r.type, z: r.position && r.position.z * (r.type === 'display' ? k : 1), vdh: r.virtualDisplayHeight * (r.type === 'display' ? k : 1) }, aspect: st.L.w / st.L.h,
+        // the display rig's portal at the live glass (the plane every blend of the flat morph frames alike), and the fade
+        portal: st.dpLive > 0 ? { z: -st.dpLive, vdh: 2 * st.dpLive * Math.tan(ad.rigFov(st) / 2) } : null, rampK: core.rampK(st) };
     };
     window.__dxrGlTrace = (fetch) => { for (const st of states.values()) { if (fetch) return st.lastTrace || null; st.g.traceNext = true; } return null; };
     window.__dxrGlGrab = (which) => {

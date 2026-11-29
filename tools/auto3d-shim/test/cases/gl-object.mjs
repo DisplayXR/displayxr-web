@@ -101,6 +101,44 @@ export default function cases({ P, NEW }) {
       };
       return c;
     })(),
+    // v0.9.0 THE FLAT MORPH ON THE GL LEVEL: between 3D and 2D the rig is the dolly from the page camera (rampK 0) to the display
+    // rig (rampK 1), declared in camera form with a field of view of its own at every blend (core rigFlatten). The eye
+    // matrix must take the runtime's focal at every blend, not only at the ends: the portal (the plane the two rigs frame
+    // alike, at the live glass) lands on the clip corners of each eye at rampK 0, 0.5 and 1 (the fade held there by the
+    // TEST-ONLY T.testRampK), on Sketchfab's shape and on a wide lens near the subject.
+    ...[['gl-obj-blend', '?scene=one&tight=1&post=1&fov=12&dist=18', 12], ['gl-obj-blend-wide', '?scene=one', FOV]].map(([id, q, fov]) => {
+      const c = one(id, `raw WebGL2, the flat morph held at rampK 0 / 0.5 / 1: each eye's clip corners on the portal at every blend (${q})`, q, 'display', 'a simple object',
+        { verdict: { object: true, like: true }, glass: 'display', fovDeg: fov, ms: 16000,
+          fake: { nominal: [0, 0.1, 0.6], reportNominal: true, eyeX: 0.032, headM: [0, 0.1, 0.6], rigLagFrames: 3, panel: { displayWidthMeters: 0.345, displayHeightMeters: 0.194, displayPixelWidth: 1280, displayPixelHeight: 720 }, canvasCentre: [0, 0] } });
+      const probe = c.probe;
+      c.probe = new Function(`return (async () => {
+        const p = await (${probe.toString()})();
+        if (!p) return p;
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+        for (let i = 0; i < 40; i++) { const R = window.__dxrAuto3D.state().renderers.find((x) => x.engine === 'WebGL'); if (R && R.rampK === 1) break; await sleep(250); }
+        const tf = (M, x, y, z) => [M[0] * x + M[4] * y + M[8] * z + M[12], M[1] * x + M[5] * y + M[9] * z + M[13], M[2] * x + M[6] * y + M[10] * z + M[14], M[3] * x + M[7] * y + M[11] * z + M[15]];
+        p.blends = [];
+        for (const k of [1, 0.5, 0, 0.5, 1]) {
+          window.__dxrAuto3D.set('testRampK', k);
+          await sleep(900);
+          const G = window.__dxrGlEyes();
+          if (!G || !G.portal) { p.blends.push({ k, none: true }); continue; }
+          const hh = G.portal.vdh / 2, hw = hh * G.aspect;
+          const errs = G.M.map((M) => { let e = 0; for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const q = tf(M, sx * hw, sy * hh, G.portal.z); e = Math.max(e, Math.abs(q[0] / q[3] - sx), Math.abs(q[1] / q[3] - sy)); } return +e.toFixed(4); });
+          p.blends.push({ k, rampK: G.rampK, rig: G.rig && G.rig.type, errs });
+        }
+        window.__dxrAuto3D.set('testRampK', null);
+        return p;
+      })();`);
+      const chk = c.check;
+      c.check = (r, t, H, R) => {
+        chk(r, t, H, R);
+        const B = (r.probe && r.probe.blends) || [];
+        t('5 blends measured (rampK 1, 0.5, 0, 0.5, 1)', B.length === 5 && B.every((b) => !b.none), JSON.stringify(B));
+        t('each eye\'s clip corners on the portal (within 0.01) at every blend', B.length === 5 && B.every((b) => b.errs && b.errs.every((e) => e < 0.01)), JSON.stringify(B.map((b) => [b.k, b.rig, b.errs])));
+      };
+      return c;
+    }),
     one('gl-obj-inside', 'raw WebGL2, the camera inside a room with pillars around it: camera rig', '?scene=inside', 'camera', 'object test: not an object|open scene|surrounded',
       { until: 'R.rigScale && S.rigMode === "camera" && (R.verdict || R.openLatched)', surf: { reads: 1 } }),
   ];

@@ -49,9 +49,14 @@ const prim = (type, m, x, y, z, s) => {
   e.setLocalPosition(x, y, z); e.setLocalScale(s, s, s);
   group.addChild(e); return e;
 };
+const CARD = new URLSearchParams(location.search).get('card');
+if (CARD) { const e = prim('box', mat(1, 0.48, 0.18), 0, 0, 0, 1); e.setLocalScale(2.4, 2.4, 0.02); }
+else {
 prim('torus', mat(1, 0.48, 0.18), 0, 0, 0, 1.1);
 prim('box', mat(0.18, 0.7, 1), 1.8, 0, 0, 0.6); prim('box', mat(0.18, 0.7, 1), -1.8, 0, 0, 0.6);
 prim('sphere', mat(0.62, 1, 0.29), 0, 0, 1.8, 0.7); prim('sphere', mat(0.62, 1, 0.29), 0, 0, -1.8, 0.7);
+}
+window.__kick = (n, f) => { if (f) f(camera); app.renderNextFrame = true; let k = n; const tick = () => { if (--k > 0) { app.renderNextFrame = true; requestAnimationFrame(tick); } }; requestAnimationFrame(tick); };
 
 // ?stallMs=N: once the first (fake) XRDisplayLayer exists, the page draws NOTHING for N ms — a
 // render-on-demand page busy loading (the engine ticks, app.render() does not run). Tests that the
@@ -71,7 +76,7 @@ if (stallMs) {
 let n = 0;
 app.on('update', () => {
   if (n >= 60) { app.autoRender = false; window.__frozen = true; return; } // render-on-demand from here
-  n++; group.setLocalEulerAngles(0, n * 3, 0); window.__pageFrames = n;
+  n++; if (!CARD) group.setLocalEulerAngles(0, n * 3, 0); window.__pageFrames = n;
 });
 app.start();
 </script>

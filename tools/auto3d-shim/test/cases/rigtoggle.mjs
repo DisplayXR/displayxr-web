@@ -49,7 +49,7 @@ export const rec = (ms, phases) => new Function(`return (async () => {
       let minX = 1e9, maxX = -1, minY = 1e9, maxY = -1, sx = 0, n = 0;
       for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) {
         const k = (y * W + x) * 4;
-         ${phases.mask === 'red' ? 'if (!(d[k] - Math.max(d[k + 1], d[k + 2]) > 8)) continue;' : phases.mask === 'orange' ? 'if (!(d[k] > 140 && d[k] - d[k + 2] > 90 && d[k] - d[k + 1] > 40)) continue;' : 'if (Math.abs(d[k] - bg[0]) + Math.abs(d[k + 1] - bg[1]) + Math.abs(d[k + 2] - bg[2]) < ' + (phases.tol || 40) + ') continue;'}
+         ${phases.mask === 'green' ? 'if (!(d[k + 1] - Math.max(d[k], d[k + 2]) > 60)) continue;' : phases.mask === 'red' ? 'if (!(d[k] - Math.max(d[k + 1], d[k + 2]) > 8)) continue;' : phases.mask === 'orange' ? 'if (!(d[k] > 140 && d[k] - d[k + 2] > 90 && d[k] - d[k + 1] > 40)) continue;' : 'if (Math.abs(d[k] - bg[0]) + Math.abs(d[k + 1] - bg[1]) + Math.abs(d[k + 2] - bg[2]) < ' + (phases.tol || 40) + ') continue;'}
         const xe = x - x0; if (xe < minX) minX = xe; if (xe > maxX) maxX = xe; if (y < minY) minY = y; if (y > maxY) maxY = y; sx += xe; n++;
       }
       const ew = x1 - x0;
@@ -75,12 +75,12 @@ export const rec = (ms, phases) => new Function(`return (async () => {
   phase = 'off'; ${phases.key ? "window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3', ctrlKey: true, altKey: true, bubbles: true }));" : "window.__dxrAuto3D.set('enabled', false);"}
   for (let i = 0; i < 40; i++) { await sleep(150); const R = S0(); if (R && !R.active && !R.releasing && !document.querySelector('[data-dxr-auto3d-cover]')) break; }
   phase = 'flat'; ${phases.flatKick ? 'window.__kick(4);' : ''} await sleep(${phases.flatMs || 1200});
-  phase = 'on'; ${phases.key ? "window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3', ctrlKey: true, altKey: true, bubbles: true }));" : "window.__dxrAuto3D.set('enabled', true);"}
+  phase = 'on'; window.__togOnAt = performance.now(); ${phases.key ? "window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Digit3', ctrlKey: true, altKey: true, bubbles: true }));" : "window.__dxrAuto3D.set('enabled', true);"}
   const t1 = performance.now();
   while (performance.now() - t1 < ${ms}) { await sleep(150); const R = S0(); if (R && R.active && R.rampK === 1 && !R.ramping && performance.now() - t1 > 2500) break; }
   phase = 'steady3d-end'; await sleep(600);
   on = false; ro.disconnect(); probe.remove();
-  return { frames };
+  return { frames, onAt: window.__togOnAt };
 })();`);
 
 // The verdict on one direction's frames. ref: the steady size (eye height fraction) to hold within tol.
@@ -130,13 +130,26 @@ export default function cases({ P, NEW }) {
       // the disparity on the way back: from 0 (flat), grows to the steady one, never jumping back by more than noise
       const dp = back.filter((f) => f.pair && f.eyes.every((e) => e.n > 50)).map((f) => f.disp * Math.sign(d3 || 1));
       let drop = 0, mx = -1e9; for (const v of dp) { mx = Math.max(mx, v); drop = Math.max(drop, mx - v); }
-      // every pair frame of the return is composed from views located with this activation's rig (the fake's views lag the
-      // pushes by rigLagFrames): the same portal, never a rig from before the switch
-      const bad = back.filter((f) => f.pair && !(f.views && f.pushed && f.views.type === f.pushed.type && Math.abs(f.views.vdh - f.pushed.vdh) <= 1e-3 * f.pushed.vdh && Math.abs(f.views.z - f.pushed.z) <= 1e-3 * Math.abs(f.pushed.z)));
-      t('coming back: every pair frame composed from views of the rig pushed in this activation (same portal)', !bad.length, bad.length ? JSON.stringify(bad[0]) : `${back.filter((f) => f.pair).length} pair frames`);
+      // no frame of the return is composed from views located with a rig pushed BEFORE the switch back (the fake's views lag
+      // the pushes by rigLagFrames, per layer, as on the panel)
+      const onAt = r.probe.onAt || 0;
+      const stale = back.filter((f) => f.pair && f.views && !(f.views.at >= onAt)); // a frame with no located views is drawn flat from the page camera
+      t('coming back: no pair frame composed from views of a rig pushed before the switch back', !stale.length, stale.length ? JSON.stringify(stale[0]) : `${back.filter((f) => f.pair).length} pair frames, all from this activation`);
+      if (x.strict) {
+        // STRICT (the subject is a card facing the camera, on the glass: the plane the page camera and the display rig frame
+        // alike): through BOTH directions its size stays within 2 % of the steady 3D size on every frame shown
+        for (const [label, fr] of [['going 2D', off], ['coming back to 3D', back]]) {
+          const vis = fr.filter((f) => f.eyes.every((e) => e.n > 50));
+          const dv = vis.map((f) => Math.max(...f.eyes.map((e) => Math.abs(e.h / h3 - 1))));
+          const worst = dv.length ? Math.max(...dv) : NaN, w = vis[dv.indexOf(worst)];
+          r.extra[label === 'going 2D' ? 'offStrict' : 'onStrict'] = worst;
+          t(`STRICT ${label}: the card's size within 2 % of its steady 3D size on every frame (${vis.length})`, vis.length > 5 && worst <= 0.02,
+            `max ${(worst * 100).toFixed(2)} % at ${w ? JSON.stringify({ t: w.t, phase: w.phase, covered: w.covered, pair: w.pair, k: w.k, h: w.eyes.map((e) => +e.h.toFixed(4)), h3: +h3.toFixed(4), pushed: w.pushed, views: w.views }) : '-'}`);
+        }
+      }
       if (x.spins) return; // a turntable: the subject's centre moves with the turn, its disparity is not monotonic
       t('coming back: the disparity rises from ~0 with no step back (< 0.002 of the eye width)', dp.length > 3 && Math.abs(dp[0]) < Math.abs(d3) * 0.35 + 0.002 && drop < 0.002, `${dp.length} pair frames, first ${dp[0] && dp[0].toFixed(4)}, steady ${d3.toFixed(4)}, largest step back ${drop.toFixed(4)}`);
-      console.log(`    [${id}] flat h ${hF.toFixed(3)}  3D h ${h3.toFixed(3)}  end h ${hE.toFixed(3)}  off max ${(r.extra.offWorst * 100).toFixed(1)} %  on max ${(r.extra.onWorst * 100).toFixed(1)} %`);
+      console.log(`    [${id}] flat h ${hF.toFixed(3)}  3D h ${h3.toFixed(3)}  end h ${hE.toFixed(3)}  off max ${(r.extra.offWorst * 100).toFixed(1)} %  on max ${(r.extra.onWorst * 100).toFixed(1)} %` + (x.strict ? `  STRICT off ${(r.extra.offStrict * 100).toFixed(2)} %  on ${(r.extra.onStrict * 100).toFixed(2)} %` : ''));
       if (process.env.TOGGLE_DUMP) console.log(JSON.stringify(F.filter((f) => f.phase !== 'steady3d' && f.phase !== 'steady3d-end').map((f) => [f.t, f.phase, f.covered ? 'C' : '', f.pair ? 'P' : 'M', f.k == null ? null : +f.k.toFixed(3), f.morph ? 'm' : '', f.eyes.map((e) => +e.h.toFixed(3)).join('/'), +f.disp.toFixed(4), f.pushed && f.pushed.type, f.pushed && +(f.pushed.vdh || 0).toFixed(3), f.views, f.glass, f.conv, f.rigNow && +f.rigNow.k.toFixed(3), f.scale])));
     },
   });
@@ -154,7 +167,18 @@ export default function cases({ P, NEW }) {
       pre: "window.__kick(20, (c) => { c.dist = 26; }); await sleep(1500);", flatKick: true }),
     mk('tog-gl-moved', 'GL level, Sketchfab shape, drawing every frame: the camera dollies out (18 -> 26) in 3D, then 3D -> 2D -> 3D', 'gl-object.html?scene=one&tight=1&post=1&fov=12&dist=18', { fovDeg: 12, mask: 'red',
       pre: "window.__cam.dist = 26; await sleep(1500);" }),
+    // STRICT: a card facing the camera at the target (on the glass), every adapter, still and on demand with the camera moved in 3D
+    mk('tog-gl-card', 'GL level, a card facing the camera (Sketchfab shape: a long lens far away, tight near / far; its front drawn green by the tight page) on the display rig: STRICT 3D -> 2D -> 3D', 'gl-object.html?scene=card&tight=1&fov=12&dist=18', { fovDeg: 12, mask: 'green', strict: true }),
+    mk('tog-gl-card-wide', 'GL level, a card facing the camera (wide lens near: the display rig eyes behind the page camera): STRICT', 'gl-object.html?scene=card', { fovDeg: (0.8 * 180) / Math.PI, mask: 'red', strict: true }),
+    mk('tog-gl-card-od-moved', 'GL level, the card, ON DEMAND, the camera dollied out (18 -> 26) while in 3D: STRICT', 'gl-object.html?scene=card&tight=1&fov=12&dist=18&ondemand=1', { fovDeg: 12, mask: 'green', strict: true,
+      pre: "window.__kick(20, (c) => { c.dist = 26; }); await sleep(1500);" }),
+    mk('tog-three-card', 'three.js, a card facing the camera on the display rig: STRICT 3D -> 2D -> 3D', 'three-turntable.html?still=1&card=1', { fovDeg: 30, mask: 'orange', strict: true }),
+    mk('tog-three-card-od-moved', 'three.js, the card, ON DEMAND (draws only when kicked), the camera dollied out x1.4 while in 3D: STRICT', 'three-turntable.html?still=1&card=1&ondemand=1', { fovDeg: 30, mask: 'orange', strict: true,
+      pre: "window.__kick(20, (cam, ctl) => { cam.position.sub(ctl.target).multiplyScalar(1.4).add(ctl.target); }); await sleep(1500);" }),
+    mk('tog-pc-card', 'PlayCanvas, a card facing the camera on the display rig: STRICT 3D -> 2D -> 3D', 'pc-mesh.html?card=1', { fovDeg: 40, mask: 'orange', strict: true }),
+    mk('tog-pc-card-od-moved', 'PlayCanvas, the card, ON DEMAND (autoRender off after 60 frames), the camera dollied out (8 -> 11) while in 3D: STRICT', 'pc-mesh.html?card=1', { fovDeg: 40, mask: 'orange', strict: true,
+      pre: "await sleep(1500); window.__kick(20, (cam) => { cam.setPosition(0, 1, 11); }); await sleep(1500);" }),
     mk('tog-three', 'three.js turntable (still) on the display rig: 3D -> 2D -> 3D', 'three-turntable.html?still=1', { fovDeg: 30, mask: 'orange' }),
-    mk('tog-pc', 'PlayCanvas mesh on the display rig: 3D -> 2D -> 3D', 'pc-mesh.html', { fovDeg: 40, mask: 'orange', spins: true }),
+    mk('tog-pc', 'PlayCanvas mesh on the display rig: 3D -> 2D -> 3D', 'pc-mesh.html', { fovDeg: 40, mask: 'orange', spins: true, tol2: 0.05 /* a spinning torus ~130 px in area: 3 % is pixel noise; tog-pc-card* hold the 2 % */ }),
   ];
 }

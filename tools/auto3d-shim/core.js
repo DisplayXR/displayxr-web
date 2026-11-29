@@ -582,7 +582,12 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.verdict = null; st.objLike = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    // ONE RIG DECISION PER PAGE (v0.9.0): the object test's verdict is the page's, not the activation's. A turn-off and
+    // on (Ctrl+Alt+3) keeps it, so the switch back is decided exactly as before (the same rig, its glass read from the
+    // set the verdict froze) instead of a fresh test on whatever the page shows then: before, the return re-ran it,
+    // the glass waited for a new read and the rig could come back as the other one.
+    if (!(st.verdict && st.verdict.done)) { st.verdict = null; st.objLike = false; }
     estimateConvergence(st, true);
     st.piv = null; // the display rig's pivot re-anchors on the page camera's axis (pivotOffset)
     buildRig(st, ad.rigFov(st));
@@ -990,6 +995,7 @@ function dxrCore(cfg, cap, S) {
     if (done) setTimeout(() => { if (st.ramp === r || st.outCoverDue === done) { st.ramp = null; st.outCoverDue = null; st.rampK = to; done(); } }, T.rampMs + 1000);
   }
   function tickRamp(st, t) {
+    if (typeof T.testRampK === 'number' && st.active) { st.rampK = clamp(T.testRampK, 0, 1); return; } // TEST ONLY: the fade held at a blend (rigtoggle.mjs)
     const r = st.ramp;
     if (!r) return;
     const u = T.rampMs > 0 ? clamp((t - r.t0) / T.rampMs, 0, 1) : 1;
@@ -1060,7 +1066,12 @@ function dxrCore(cfg, cap, S) {
       // views, in the frame the camera moved. The projections do not depend on d.
       let dq = dp;
       st.dpLive = dp;
-      if (dg > 0 && T.zoomLocal !== false) { if (st.morph || k < 1 || !(st.dp0 > 0)) st.dp0 = dp; dq = st.dp0; } else st.dp0 = 0;
+      // dp0 is re-taken only where the views do not depend on it: at rampK 0 (the flat form is the page camera itself,
+      // the same at any scale) and in a rig morph; NOT through the depth fade, whose camera-form rigs are pushed at the
+      // same frozen scale (rigFlatten) so that a view located with ANY rig of the fade, three frames late, is scaled
+      // right (eyeScale): before, the fade re-took dp0 every frame while the views still came from the display rig
+      // pushed at the old one, and after a zoom in 3D the first frames of the switch to 2D were drawn 13-18 % too large.
+      if (dg > 0 && T.zoomLocal !== false) { if (st.morph || k <= 0 || !(st.dp0 > 0)) st.dp0 = dp; dq = st.dp0; } else st.dp0 = 0;
       r.position.x = r.position.y = 0; r.position.z = -dq;
       r.orientation.x = r.orientation.y = r.orientation.z = 0; r.orientation.w = 1;
       r.virtualDisplayHeight = 2 * dq * Math.tan(verticalFov / 2);
@@ -1639,7 +1650,11 @@ function dxrCore(cfg, cap, S) {
   // size. The 2D -> 3D fade in is the same move backwards. Without the panel size and the nominal
   // viewer (rigDisplayInfo) the display rig is faded by its factors alone, as before.
   function rigFlatten(st, r, verticalFov) {
-    const k = st.rigScale ? rampK(st) : 0, dp = st.dpLive;
+    const k = st.rigScale ? rampK(st) : 0;
+    // at the display rig's own frozen scale (dp0, T.zoomLocal), like the display rig it fades from: the dolly is
+    // scale-covariant (every length of the form is linear in the portal's distance, the angles are not changed), so
+    // eyeScale's live / dp0 turns any of these rigs into the one at the live glass
+    const dp = st.dp0 > 0 ? st.dp0 : st.dpLive;
     if (k >= 1 || T.flatMorph === false || !(dp > 0)) return r;
     const I = rigDisplayInfo(st);
     if (!I) return r;
@@ -1926,7 +1941,8 @@ function dxrCore(cfg, cap, S) {
   // the page camera AS IT IS NOW (the adapters call eyePose while they compose a frame, after the
   // page's controls moved the camera), so the picture's scale and the camera move in the same frame.
   function eyeScale(st) {
-    if (!(st.dp0 > 0) || st.morph || !st.rig || st.rig.type !== 'display') return (st.eyeK = 1);
+    // the display rig and the depth fade's camera-form rigs (rigFlatten: st.rigs.morph outside a rig morph) are pushed at dp0
+    if (!(st.dp0 > 0) || st.morph || !st.rig || !(st.rig.type === 'display' || (st.rigs && st.rig === st.rigs.morph))) return (st.eyeK = 1);
     const g = coreGlass(st) * site.convScale;
     return (st.eyeK = g > 0 ? g / st.dp0 : 1);
   }
@@ -2015,6 +2031,7 @@ function dxrCore(cfg, cap, S) {
   // deviation is the viewer's real head motion. The display rig (a portal) is untouched.
   // Needs XRDisplayInfo.nominalViewerPosition and the panel size (DisplayXR Browser patch 0221+);
   // without them the views are used as they come (logged once).
+  const ZERO_POS = { x: 0, y: 0, z: 0 };
   function anchorEyes(st) {
     st.anchor = null;
     const rig = st.rig;
@@ -2024,7 +2041,12 @@ function dxrCore(cfg, cap, S) {
     const m2v = rig.metersToVirtual > 0 ? rig.metersToVirtual : 1, pf = +rig.parallaxFactor || 0, invd = +rig.convergenceDiopters || 0;
     const aw = st.anchorW === undefined ? 1 : clamp(st.anchorW, 0, 1); // 1; < 1 only while a rig morph is in flight (rigMorph)
     if (!(aw > 0)) return;
-    const r = [aw * m2v * pf * (nom.x - nom.cx), aw * m2v * pf * (nom.y - nom.cy), 0];
+    // the eyes' rest centre: the nominal viewer's offset (weighted by anchorW) from the rig's own pose. A camera rig in camera
+    // form between the page camera and the display rig (rigMorph / rigFlatten) stands back along its axis (position.z); that
+    // is where the eyes belong, not a head deviation (counted as one, the eye-lean clamp pulled them toward the subject: the
+    // GL level's eyes at blend 0.5 missed the portal's corners by 0.10 of the half-frame).
+    const rp = rig.position || ZERO_POS;
+    const r = [aw * m2v * pf * (nom.x - nom.cx) + (+rp.x || 0), aw * m2v * pf * (nom.y - nom.cy) + (+rp.y || 0), +rp.z || 0];
     const A = st.V[0].pose, Bp = st.V[1].pose;
     const c = [(A[12] + Bp[12]) / 2, (A[13] + Bp[13]) / 2, (A[14] + Bp[14]) / 2];
     const dev = [c[0] - r[0], c[1] - r[1], c[2] - r[2]];
@@ -2040,8 +2062,9 @@ function dxrCore(cfg, cap, S) {
     const k = 1 + ((dl > lim ? lim / dl : 1) - 1) * aw;
     for (const V of st.V) {
       const e = V.pose, P = V.proj;
-      const n = [dev[0] * k + e[12] - c[0], dev[1] * k + e[13] - c[1], dev[2] * k + e[14] - c[2]];
-      const a = 1 + e[14] * invd, b = 1 + n[2] * invd;
+      // the new eye: its offset in the pair, about the rig's pose plus the (clamped) head deviation
+      const n = [dev[0] * k + e[12] - c[0] + (+rp.x || 0), dev[1] * k + e[13] - c[1] + (+rp.y || 0), dev[2] * k + e[14] - c[2] + (+rp.z || 0)];
+      const a = 1 + (e[14] - (+rp.z || 0)) * invd, b = 1 + (n[2] - (+rp.z || 0)) * invd; // the frustum's shear is about the rig's pose
       if (invd > 0 && a > 0.05 && b > 0.05) {
         // dxr_offaxis_projection: tan = (ro -/+ shear.x) / (1 + shear.z), shear = eye x invd, so
         // P[8] = -shear.x / ro, P[0] = (1 + shear.z) / ro (P[9], P[5] likewise on y).
@@ -2637,11 +2660,28 @@ function dxrCore(cfg, cap, S) {
   const babylon = en.babylon === false ? null : dxrBabylon(core);
   const globe = en.globe === false ? null : dxrGlobe(core, dxrGlTap(core));
   gl = en.gl === false ? null : dxrGl(core);
+  // THE BARE-WEBGL ARBITER (v0.9.0): the sentinel's one hand-off for a WebGL context no engine adapter claimed
+  // (sentinel.js, bare WebGL contexts). Both routes decide by behaviour, in this order, and a canvas belongs to
+  // at most one of them: the globe part watches the draws first and keeps a TILED WORLD (many per-draw clip
+  // matrices on one surface with relief); a context that draws with one camera for every draw (an engine's
+  // layout: a few clip matrices shared by many draws) it gives away, at once, to the GL-level adapter, which
+  // converts only a canvas drawn with a perspective camera. A WebGL1 context (no wrappers, rec null) is the
+  // globe part's alone. Both attach to the one set of wrappers the sentinel installed at the context's creation.
+  const webgl = globe || gl ? {
+    consider(canvas, ctx, rec) {
+      if (claims(canvas, 'WebGL')) { try { if (rec) rec.unwrap(); } catch (e) { /* ignore */ } return; }
+      const toGl = (why) => {
+        if (gl && rec) { if (why) info(`WebGL canvas ${desc(canvas)}: not a tiled world (${why}), the GL level looks at it`); gl.consider(canvas, ctx, rec); }
+        else if (rec) { try { rec.unwrap(); } catch (e) { /* ignore */ } }
+      };
+      if (globe) globe.consider(canvas, ctx, rec, toGl); else toGl(null);
+    },
+  } : null;
 
   // The page may have asked for inline-3D / WebXR before the core was loaded.
   S.onForeign(yieldTo);
   if (S.foreign()) yieldTo(S.foreign());
   info(`core armed (v${VERSION})`, on() ? '' : '(OFF for this site)');
   notify();
-  return { ctl, three, playcanvas, babylon, globe, gl, claims: (c) => claims(c, 'WebGL') };
+  return { ctl, three, playcanvas, babylon, globe, gl, webgl, claims: (c) => claims(c, 'WebGL') };
 }

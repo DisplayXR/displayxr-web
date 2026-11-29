@@ -40,6 +40,7 @@ body.position.y = 1;
 const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.6, 8), new THREE.MeshStandardMaterial({ color: 0x2fb4ff }));
 tail.rotation.z = Math.PI / 2; tail.position.set(1.5, 1, 0);
 subject.add(body, tail);
+if (q.get('card')) { subject.clear(); const card = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 0.02), new THREE.MeshStandardMaterial({ color: 0xff7a2f, roughness: 0.6 })); card.position.y = 1; subject.add(card); window.__card = card; }
 const addSubject = () => { scene.add(subject); window.__subjectAt = performance.now(); };
 if (+q.get('late') > 0) setTimeout(addSubject, +q.get('late')); else addSubject();
 if (q.get('extra')) {
@@ -60,7 +61,11 @@ if (+q.get('cover') > 0) { // a loading overlay: opaque, over the whole canvas, 
 if (q.get('hotspot')) { hot = document.createElement('div'); hot.className = 'hot'; stage.appendChild(hot); }
 const P = new THREE.Vector3();
 let frames = 0;
+const ONDEMAND = !!q.get('ondemand');
+window.__kickN = 0;
+window.__kick = (n, f) => { if (f) f(camera, controls); window.__kickN = n; };
 renderer.setAnimationLoop((t) => {
+  if (ONDEMAND && frames > 20) { if (!(window.__kickN > 0)) { window.__frozen = true; return; } window.__kickN--; }
   if (q.get('follow')) controls.target.x = Math.sin(t / 700) * 1.5;
   // ?zoomAt=ms: the camera dollies to half its distance from the target (a wheel zoom).
   if (+q.get('zoomAt') > 0 && !window.__zoomed && performance.now() - (window.__t0 || (window.__t0 = performance.now())) > +q.get('zoomAt')) {
@@ -73,6 +78,7 @@ renderer.setAnimationLoop((t) => {
     if (away !== !!window.__away) { const dx = away ? 5 : -5; controls.target.x += dx; camera.position.x += dx; window.__away = away; }
   }
   controls.update();
+  if (window.__card) window.__card.quaternion.copy(camera.quaternion); // faces the camera
   renderer.render(scene, camera);
   if (hot) { // the page's own projection of a 3D point, as hotspot libraries do
     P.set(0.75, 1.2, 0).project(camera);

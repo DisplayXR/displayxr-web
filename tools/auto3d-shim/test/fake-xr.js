@@ -200,7 +200,11 @@
       const P = new Float32Array(16);
       P[0] = 2 / (tr + tl); P[5] = 2 / (tu + td); P[8] = (tr - tl) / (tr + tl); P[9] = (tu - td) / (tu + td);
       P[10] = -(f + n) / (f - n); P[11] = -1; P[14] = (-2 * f * n) / (f - n);
-      const M = IDENTITY.slice(); M[12] = e[0]; M[13] = e[1]; M[14] = e[2];
+      // the rig's pose (a camera rig in the page camera's space: the morph forms of core rigMorph / rigFlatten put the
+      // camera back along its axis, position.z; until v0.9.0 the fake dropped it, so a morph narrowed the field of view
+      // with the camera standing still: a zoom the runtime never draws)
+      const pos = rig.position || { x: 0, y: 0, z: 0 };
+      const M = IDENTITY.slice(); M[12] = (+pos.x || 0) + e[0]; M[13] = (+pos.y || 0) + e[1]; M[14] = (+pos.z || 0) + e[2];
       return { eye: i ? 'right' : 'left', projectionMatrix: P, transform: { matrix: M } };
     });
   }
@@ -209,6 +213,7 @@
     constructor(session, canvas, opts) {
       this.session = session; this.canvas = canvas; this.closed = false;
       this.rig = opts && opts.viewRig ? JSON.parse(JSON.stringify(opts.viewRig)) : null;
+      if (this.rig) this.rig._at = performance.now(); // when it was pushed (rigLagFrames: which push a frame's views come from)
       session._layer = this;
       H.watch = canvas;
       // Go-live (commit model): new XRDisplayLayer() reaches the browser on its own channel, ahead of
@@ -229,7 +234,7 @@
       if (OPTS.wovenByCover) Object.defineProperty(this, 'wovenState', { get: () => (document.querySelector('[data-test-opaque-cover]') ? 'withheld' : 'woven') });
       if (OPTS.noDisplay) { this.getDisplayInfo = () => Promise.resolve(null); this.getRenderingModes = () => Promise.resolve([]); }
     }
-    setViewRig(rig) { this.rig = JSON.parse(JSON.stringify(rig)); H.lastRig = this.rig; H.rigPushes++; }
+    setViewRig(rig) { this.rig = JSON.parse(JSON.stringify(rig)); this.rig._at = performance.now(); H.lastRig = this.rig; H.rigPushes++; }
     // The runtime-drawn cursor (ADR-046 Amendment 4): OPTS.noCursor withholds it, as an older browser does.
     getCursorDepthSupport() { return Promise.resolve(OPTS.noCursor ? 'none' : 'runtime'); }
     setCursorDepth(d) { H.cursor = d ? { ...d } : null; H.cursorCalls = (H.cursorCalls || 0) + 1; }
@@ -283,11 +288,11 @@
       const aspect = (w / 2 / (h || 1)) * (+OPTS.pixelAspect || 1);
       const vfov = L && L.rig && L.rig.verticalFov ? L.rig.verticalFov : (50 * Math.PI) / 180;
       const { depthNear: n, depthFar: f } = this.renderState;
-      if (OPTS.viewsAfterMs && (!L || performance.now() - L._rec.at < OPTS.viewsAfterMs)) { H.noViewFrames = (H.noViewFrames || 0) + 1; return { session: this, getViewerPose: () => ({ views: [] }) }; }
+      if (OPTS.viewsAfterMs && (!L || performance.now() - L._rec.at < OPTS.viewsAfterMs)) { H.noViewFrames = (H.noViewFrames || 0) + 1; H.viewRig = null; return { session: this, getViewerPose: () => ({ views: [] }) }; }
       if (L && (OPTS.flipViewsMs || OPTS.viewsStopAfterMs)) {
         const dt = performance.now() - L._rec.at;
         if ((OPTS.viewsStopAfterMs && dt >= OPTS.viewsStopAfterMs) || (OPTS.flipViewsMs && Math.floor(dt / OPTS.flipViewsMs) % 2 === 1)) {
-          H.noViewFrames = (H.noViewFrames || 0) + 1; return { session: this, getViewerPose: () => ({ views: [] }) };
+          H.noViewFrames = (H.noViewFrames || 0) + 1; H.viewRig = null; return { session: this, getViewerPose: () => ({ views: [] }) };
         }
       }
       if (Array.isArray(OPTS.nominal)) {
@@ -297,8 +302,8 @@
           const q = (L._rigQ = L._rigQ || []); q.push(L.rig); if (q.length > +OPTS.rigLagFrames + 1) q.shift();
           LR = { canvas: L.canvas, rig: q[0] };
         }
-        const views = runtimeViews(LR, vfov, aspect, n, f);
-        const vr = LR && LR.rig; H.viewRig = vr ? { type: vr.type, ipd: vr.ipdFactor, vdh: vr.virtualDisplayHeight, z: vr.position && vr.position.z, m2v: vr.metersToVirtual } : null;
+        const views = runtimeViews(LR, LR && LR.rig && LR.rig.verticalFov ? LR.rig.verticalFov : vfov, aspect, n, f);
+        const vr = LR && LR.rig; H.viewRig = vr ? { type: vr.type, ipd: vr.ipdFactor, vdh: vr.virtualDisplayHeight, z: vr.position && vr.position.z, m2v: vr.metersToVirtual, vfov: vr.verticalFov, at: vr._at } : null;
         return { session: this, getViewerPose: () => ({ views }) };
       }
       const sk = OPTS.skew !== undefined ? +OPTS.skew : SKEW; // read live: a harness may change it mid-run
