@@ -148,7 +148,8 @@ function dxrCore(cfg, cap, S) {
     glLimit: 0,         // TEST ONLY: > 0 stands in for the surface's size limit (WebGL or WebGPU) in realSizeFor
     gpuDepthRange: true, // TEST ONLY (A/B): false hands a WebGPU engine the runtime's GL-clip projection as is (no surface.toClip)
     gpuVerified: null,   // TEST ONLY: overrides three-adapter's GPU_VERIFIED (case three-webgpu-newer: a revision above it still converts, with the note)
-    gpuUnannounced: false, // a WebGPURenderer whose build never announces its revision: true converts it on the driver's hooks alone (v0.8.3: off, see three-adapter)
+    gpuUnannounced: true, // a WebGPURenderer whose build never announces its revision: converted on the driver's hooks alone (v0.8.3 off: the blank left eye; v0.9.1 on, fixed by gpuEyeFb); false = 2D with the reason
+    gpuEyeFb: true,      // WebGPURenderer (r18x, _quadCache): a frame-buffer target per eye (three-adapter eyeFrameBuffer); false shares three's one (A/B)
     replayViewport: true, replayByFrame: true, // idle replays: each pass with the viewport it ran with; the page's last paint, in its own order
     gpuClearFix: true,   // TEST ONLY (A/B): false draws three's WebGPURenderer eye pair on its direct (no frame-buffer target) path without the eye-1 clear fix (three-adapter eyeBegin)
     pcFootprint: true,  // TEST ONLY (A/B): false leaves the PlayCanvas gsplat footprint shaders (GLSL and WGSL) unpatched

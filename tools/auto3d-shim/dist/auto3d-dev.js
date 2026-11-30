@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.1 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.2 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -598,7 +598,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.1'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.2'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -677,7 +677,8 @@ function dxrCore(cfg, cap, S) {
     glLimit: 0,         // TEST ONLY: > 0 stands in for the surface's size limit (WebGL or WebGPU) in realSizeFor
     gpuDepthRange: true, // TEST ONLY (A/B): false hands a WebGPU engine the runtime's GL-clip projection as is (no surface.toClip)
     gpuVerified: null,   // TEST ONLY: overrides three-adapter's GPU_VERIFIED (case three-webgpu-newer: a revision above it still converts, with the note)
-    gpuUnannounced: false, // a WebGPURenderer whose build never announces its revision: true converts it on the driver's hooks alone (v0.8.3: off, see three-adapter)
+    gpuUnannounced: true, // a WebGPURenderer whose build never announces its revision: converted on the driver's hooks alone (v0.8.3 off: the blank left eye; v0.9.1 on, fixed by gpuEyeFb); false = 2D with the reason
+    gpuEyeFb: true,      // WebGPURenderer (r18x, _quadCache): a frame-buffer target per eye (three-adapter eyeFrameBuffer); false shares three's one (A/B)
     replayViewport: true, replayByFrame: true, // idle replays: each pass with the viewport it ran with; the page's last paint, in its own order
     gpuClearFix: true,   // TEST ONLY (A/B): false draws three's WebGPURenderer eye pair on its direct (no frame-buffer target) path without the eye-1 clear fix (three-adapter eyeBegin)
     pcFootprint: true,  // TEST ONLY (A/B): false leaves the PlayCanvas gsplat footprint shaders (GLSL and WGSL) unpatched
@@ -3953,6 +3954,23 @@ function dxrThree(core) {
     const x1 = Math.min(R.eyeW, (cx + cw) * sx), y1 = Math.min(R.eyeH, (cy + ch) * sy);
     st.call('setScissor', ox + x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
     st.call('setScissorTest', true); // confines three's autoClear to this eye's half
+    eyeFrameBuffer(st, i);
+  }
+  function eyeFrameBuffer(st, i) {
+    if (!st.common || core.T.gpuEyeFb === false) return;
+    const r = st.r;
+    if (!(r._quadCache instanceof Map)) return;
+    try {
+      const fbt = st.eyeFbt || (st.eyeFbt = [undefined, undefined]);
+      if (r._frameBufferTargets instanceof Map) {
+        const key = r._outputRenderTarget || r._canvasTarget;
+        if (!key) return;
+        const cur = r._frameBufferTargets.get(key), j = st.eyeFbAt === undefined ? i : st.eyeFbAt;
+        fbt[j] = cur; // whatever three made (or resized) for the last eye drawn
+        if (fbt[i]) r._frameBufferTargets.set(key, fbt[i]); else r._frameBufferTargets.delete(key); // three makes one on first use
+      } else return;
+      st.eyeFbAt = i;
+    } catch (e) { /* private API moved: one shared target, as before */ }
   }
   function forEyes(st, fn) {
     try { for (let i = 0; i < 2; i++) { setEyeViewport(st, i); fn(i); } }
