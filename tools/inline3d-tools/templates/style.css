@@ -10,8 +10,15 @@ h1 { font-size: 28px; margin: 0 0 6px; }
 .stage { position: relative; width: 100%; max-width: 840px; aspect-ratio: 16 / 9; }
 #stage { display: block; width: 100%; height: 100%; will-change: transform; } /* a compositor layer from the first paint */
 
-/* The cover sits ON TOP of the canvas (never behind) and is removed with a hard cut, never faded. */
-#cover { position: absolute; inset: 0; background: var(--bg); display: grid; place-items: center; font-size: 14px; opacity: 1; }
+/* The cover sits ON TOP of the canvas (never behind) and is removed with a hard cut, never faded.
+   It is held just short of opaque, never at 1: a fully opaque cover over the whole canvas can let
+   the compositor cull the canvas, which is then withheld (`no-quad`) and cannot join the weave until
+   the cover goes, so handle.firstWoven only settles on the 4 s timeout. With the "loading…" text in
+   it this cover did not block at opacity 1, but emptied (or given a background image) it did; at
+   0.996 it hides the scene from the eye either way and the join runs underneath
+   (woven-canvas-rules.md rule 5). The cover is a sibling of the canvas, not an ancestor, so the
+   "no opacity < 1" rule above does not apply to it. */
+#cover { position: absolute; inset: 0; background: var(--bg); display: grid; place-items: center; font-size: 14px; opacity: 0.996; }
 
 /* Text stays HTML, next to (or partially over) the tile, at a readable size. */
 #status { margin: 8px 0 0; font-size: 14px; color: #555b63; }
