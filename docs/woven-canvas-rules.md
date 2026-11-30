@@ -120,6 +120,11 @@ below on opacity).
   4 s timeout removed the cover, and was woven 4.2 to 4.9 s after load; at `0.996` the cover
   still hid the pair from the eye, the join ran underneath, and the canvas was woven about 0.1 s
   after load, the same as with no cover. The auto-3D script's go-live cover behaved the same way.
+  The camera-rig cover was an empty `<div>`. The scaffold template's opaque cover, which holds a
+  line of text, was seen *not* to block (woven 0.04 to 0.17 s after load, four runs), and the same
+  cover emptied did block until the timeout (woven at 4.07 s, one run). So text inside the cover
+  may stop the browser treating it as an opaque occluder. Do not count on that: emptying the
+  cover brings the 4 s wait back, other contents were not tried, and 0.996 is safe either way.
   Declaring a cover as an overlay is no help here: on a draw-order browser the declaration is a
   no-op. The SDK's own move/resize cover (`rectCover`) is a different case: while it is up
   `handle.withheldReason` can read `no-quad` in place of the real reason, but in the one run
