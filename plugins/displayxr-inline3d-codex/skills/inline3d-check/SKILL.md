@@ -32,5 +32,7 @@ with a one-line judgement each (fixed, or why it is acceptable). A `depth-underu
 page reads nearly flat: raise the rig's depth as its hint says (convergence on the subject, `metersToVirtual` set, not the world
 rescaled, then `ipdFactor`), don't explain it away as "comfortable". A `backdrop-on-glass` WARN means a page image
 shows through the canvas while the subject reaches behind the glass: move the picture into the scene as a
-plane behind the subject (`backdropPlacement()`, rule 10), or use a plain colour or soft gradient. Say plainly that a passing run is a
+plane behind the subject (`backdropPlacement()`, rule 10), or use a plain colour or soft gradient. A `viewer-sweep` WARN (newer checker
+versions) names viewer positions (mm: a laptop seen from above, close, far, to the side) where an eye went flat, lost the subject or
+showed a disparity outlier: keep the subject inside the frame with margin. Say plainly that a passing run is a
 fake-environment check, not a test on a real 3D panel.

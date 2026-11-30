@@ -85,7 +85,22 @@ export {
   comfortDepthFactor,
   backdropPlacement,
   cameraRigComfortFactor,
+  groundLockedRig,
+  groundLockProjection,
 } from './inline3d-depth-budget.js';
+// The optional depth primitives (opt-in helpers; nothing is applied behind the page's back): the
+// engine-neutral maths, and three.js conveniences over it (orbitDisplayRig, sampleSurface, …).
+export {
+  glassDistance,
+  suggestRig,
+  settleWatch,
+  onEyesMoved,
+  depthUnder,
+  placeLabel,
+  rigTransition,
+  pageCameraRig,
+} from './inline3d-depth-prims.js';
+export { sampleSurface, orbitDisplayRig, suggestSceneRig, depthUnderPoint, placeSceneLabel } from './inline3d-three-subject.js';
 
 /**
  * A reusable three.js camera driven directly by an XRView's matrices. Construct once with

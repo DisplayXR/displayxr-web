@@ -43,6 +43,11 @@
     modeRequests: [],
     activeModeIndex: 1,
     errors: [],
+    // TEST HOOK (checker only, not a browser API): the viewer's eye midpoint in metres, display space
+    // (x right, y up, z toward the viewer, origin at the panel centre). null = the nominal viewer
+    // (0, 0, DISPLAY.viewerM). The viewer sweep (run.mjs) sets it; views are located from it.
+    viewer: null,
+    setViewer(v) { H.viewer = v && isFinite(v.x) && isFinite(v.y) && isFinite(v.z) && v.z > 0 ? { x: +v.x, y: +v.y, z: +v.z } : null; },
   });
 
   // ---------------------------------------------------------------- tiny mat4 (column-major)
@@ -129,6 +134,7 @@
     const rig = L.rig || {};
     const type = rig.type === 'camera' ? 'camera' : 'display';
     const out = [];
+    const vw = H.viewer || { x: 0, y: 0, z: DISPLAY.viewerM };
     if (type === 'display') {
       const vdh = num(rig.virtualDisplayHeight, num(L.init.virtualDisplayHeight, 0.24));
       // Physical: the viewport is centred on the panel; one CSS px = displayWidth / panel px.
@@ -141,7 +147,7 @@
       const W = vdh * aspect, Hh = vdh;
       for (let i = 0; i < 2; i++) {
         const ex = ((i ? 1 : -1) * ipd) / 2;
-        const e = [(ex - cx) * m2v, (0 - cy) * m2v, DISPLAY.viewerM * m2v];
+        const e = [(vw.x + ex - cx) * m2v, (vw.y - cy) * m2v, vw.z * m2v];
         const l = ((-W / 2 - e[0]) * n) / e[2], rr = ((W / 2 - e[0]) * n) / e[2];
         const b = ((-Hh / 2 - e[1]) * n) / e[2], t = ((Hh / 2 - e[1]) * n) / e[2];
         out.push(new FakeXRView(i ? 'right' : 'left', i, frustum(l, rr, b, t, n, f), poseMatrix(rig.position, rig.orientation, e)));
@@ -152,10 +158,15 @@
       const m2v = num(rig.metersToVirtual, 0) || 1;
       const ipd = DISPLAY.eyeSepM * Math.max(0, num(rig.ipdFactor, 1)) * m2v;
       const tY = Math.tan(vfov / 2), tX = tY * aspect;
+      // The head's deviation from the nominal viewer moves the eyes (× metersToVirtual × parallaxFactor)
+      // and skews each frustum so the convergence plane keeps zero disparity; a z deviation is ignored.
+      const par = Math.max(0, num(rig.parallaxFactor, 1)) * m2v;
+      const hx = vw.x * par, hy = vw.y * par;
       for (let i = 0; i < 2; i++) {
-        const ex = ((i ? 1 : -1) * ipd) / 2;
+        const ex = ((i ? 1 : -1) * ipd) / 2 + hx;
         const l = (-tX - ex * invC) * n, rr = (tX - ex * invC) * n;
-        out.push(new FakeXRView(i ? 'right' : 'left', i, frustum(l, rr, -tY * n, tY * n, n, f), poseMatrix(rig.position, rig.orientation, [ex, 0, 0])));
+        const b = (-tY - hy * invC) * n, t = (tY - hy * invC) * n;
+        out.push(new FakeXRView(i ? 'right' : 'left', i, frustum(l, rr, b, t, n, f), poseMatrix(rig.position, rig.orientation, [ex, hy, 0])));
       }
     }
     return out;

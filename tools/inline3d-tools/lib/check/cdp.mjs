@@ -75,6 +75,9 @@ async function launchOnce({ chrome, extraArgs = [], width = 1280, height = 800, 
     '--enable-unsafe-swiftshader', // a software WebGL fallback where there is no GPU (CI)
     `--window-size=${width},${height}`,
     ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
+    // Windows: Chrome launched from an ELEVATED process relaunches itself de-elevated and exits at once
+    // (exit 0, no output), so the pipe never comes up. Keep it in this process.
+    ...(process.platform === 'win32' ? ['--do-not-de-elevate'] : []),
     ...extraArgs,
     'about:blank',
   ];

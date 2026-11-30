@@ -5,9 +5,51 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
-## Unreleased
+## 1.61.0 — 2026-11-30
 
-### Docs only — what fitting depth on real panels taught (no API change)
+### Added — depth (`./depth`, `./three`): optional depth primitives (preview)
+
+Opt-in helpers for a page that renders its own scene, in the same spirit as `groundPlaneRig()`:
+each returns numbers, a descriptor or a verdict, and nothing is applied behind the page's back.
+No new dependencies. Engine-neutral maths in `./depth` (also re-exported by `./three`); three.js
+conveniences in `./three`. Their option names may still move (see `docs/sdk-stability.md`); the
+rules behind them are the ones tuned on 3D panels for the automatic converter and are not new.
+
+- **`glassDistance(surface, cameraPosition)`**: where the glass goes for one subject, a third of the
+  way into its range of distances from the camera, the range between the 5th and 95th percentile of
+  its surface by area. Radial (turning the camera never moves it), never clamped. With
+  `sampleSurfaceByArea(parts)` (any engine) and **`sampleSurface(object3D)`** (three.js: by area,
+  fixed seed, cached, live matrices; skinned / instanced / unreadable meshes by bounding box).
+- **`orbitDisplayRig(camera, target, subject)`** (`./three`): the display rig for a page that keeps
+  its orbit camera (portal facing the camera at the glass distance, as tall as the view there,
+  factors 1), pushed at a frozen distance, with `eyeMatrix(view)` scaling the located eyes so a zoom
+  reaches the picture in the frame the camera moved.
+- **`onEyesMoved(cb?, opts?)`**: for render-on-demand pages, true once at go-live and whenever the
+  located eye pair moved past a small threshold since the last drawn frame. It never renders.
+- **`suggestRig(...)`** / **`suggestSceneRig(scene, camera, target)`** (`./three`) and
+  **`settleWatch()`**: the strict object test as advice for a first rig decision, with a plain
+  reason string and the measures behind it.
+- **`depthUnder(...)`** / **`depthUnderPoint(...)`** and **`placeLabel(...)`** /
+  **`placeSceneLabel(...)`** (`./three`): the nearest surface under a screen point, and where an
+  in-scene label goes so it sits just in front of the surface it names (one offset per label).
+- **`rigTransition(from, to, ms)`**, **`pageCameraRig(...)`**, **`rigCameraForm(...)`**: a morph
+  between rigs as a dolly zoom (the plane both frame alike keeps its size), as a per-frame stepper;
+  a plain switch, said so in `mode` / `why`, when the panel size or nominal viewer is unknown.
+- **`groundLockedRig(...)`** and **`groundLockProjection(...)`**: the ground on the glass for a
+  tilted map or board, a per-eye sheared projection with the ground as the zero-disparity surface,
+  with the pop-out and zoom-in-limit report `groundPlaneRig` gives.
+- New sample: `samples/orbit-labels/` (orbitDisplayRig, onEyesMoved with render on demand, two
+  in-scene labels, a 2D button using rigTransition, suggestSceneRig advice in the readout).
+
+### Added — `@displayxr/inline3d-tools` checker: a viewer sweep
+
+- The page check re-locates the views from 27 simulated viewer positions (x ±120 mm, y −100 to
+  +170 mm, z 450 to 900 mm from a 0.6 m nominal, scaled to the checker's display) and reports, per
+  position, a flat pair, an eye with much less content than on axis (clipped or missing) and gross
+  disparity outliers. It warns at most. `--no-viewer-sweep` skips it. The fake environment's
+  `__dxrCheck.setViewer({x, y, z})` is the test hook behind it (checker only, not a browser API).
+
+### Docs — what fitting depth on real panels taught
 
 - **`making-3d-look-right.md` gains rules 11 and 12.** Once in 3D, stay in the same 3D: one rig for
   the whole experience, and no drop to 2D when the frame rate dips (both read as the scene leaving

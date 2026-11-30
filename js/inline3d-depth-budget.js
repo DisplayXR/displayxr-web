@@ -485,6 +485,118 @@ export function groundPlaneRig({
   };
 }
 
+/**
+ * The GROUND ON THE GLASS: for a camera looking at a ground plane (a map, a board, a strategy
+ * view), a sheared projection per eye that puts the zero-disparity surface on the ground itself
+ * across the whole view, at any tilt, so the ground sits on the screen plane and only things with
+ * height rise out of it. Guideline only, like {@link groundPlaneRig}: it returns the shear and the
+ * numbers, and applies nothing.
+ *
+ * Both eyes render from the PAGE camera's pose with the page camera's projection, plus, in row 0
+ * (clip x), `−κ · (n · p + h)` with `p` in view space, `n` the ground's up normal in view space and
+ * `h` the camera's height above the ground: clip x' = clip x − κ (n·p + h). On the ground n·p + h = 0,
+ * so every ground point keeps its place in both eyes (zero disparity, for any eye offset). An eye at
+ * lateral offset `e` (world units, + = right) takes κ = P00 · e / h, which along the view axis is
+ * exactly an off-axis eye converged on the ground at the view centre (the camera rig groundPlaneRig
+ * suggests), plus a shift that depends on the screen row and brings the rest of the ground to zero.
+ * A point `y` world units above the ground at view depth `w` then has on-glass disparity
+ * `p = −c · y / (h · w)` (crossed: in front), `c = 0.063 · ipdFactor · metersToVirtual · tileHeightM
+ * / (2 · tan(fov/2))` — the same `c` as groundPlaneRig.
+ *
+ * What it is not: the runtime's tracked eyes. The per-eye frusta come from this shear, not from the
+ * view rig, so there is no look-around; a page can still pass each located eye's lateral offset as
+ * `e` to {@link groundLockProjection} (the disparity then follows the viewer's real eye separation).
+ *
+ * The zoom-in limit `minHeight` is the lowest camera height (same tilt) at which the top of an
+ * `objectHeight`-tall object on the near (bottom) edge stays within the pop-out budget (as
+ * groundPlaneRig: `maxPopOutMm`, else the comfort zone's front side). Exact (a quadratic).
+ *
+ * @param {object} o  as groundPlaneRig: height, tiltDeg, fovDeg | verticalFov, tileHeightM, viewerM,
+ *        objectHeight, ipdFactor, metersToVirtual, maxPopOutMm, zone.
+ * @returns {object|null} null on invalid input.
+ */
+export function groundLockedRig({
+  height,
+  tiltDeg,
+  fovDeg,
+  verticalFov,
+  tileHeightM,
+  viewerM = DEPTH_DEFAULT_VIEWER_M,
+  objectHeight = 0,
+  ipdFactor = 1,
+  metersToVirtual = 1,
+  maxPopOutMm,
+  zone = 'shibata',
+} = {}) {
+  const base = groundPlaneRig({ height, tiltDeg, fovDeg, verticalFov, tileHeightM, viewerM, objectHeight, ipdFactor, metersToVirtual, maxPopOutMm, zone });
+  if (!base) return null;
+  const fov = base.verticalFov;
+  const tilt = (tiltDeg * Math.PI) / 180;
+  const cosT = Math.cos(tilt);
+  const tanHalf = Math.tan(fov / 2);
+  const k = Math.tan(tilt) * tanHalf;
+  const e = DEPTH_EYE_SEPARATION_M;
+  const H = num(tileHeightM) && tileHeightM > 0 ? tileHeightM : NaN;
+  const c = (e * ipdFactor * metersToVirtual * H) / (2 * tanHalf);
+  const s = objectHeight * cosT;
+  const zObj = height / cosT / (1 + k) - s; // view depth of the object's top at the near edge
+  const pObj = zObj > 0 ? (-c * objectHeight) / (height * zObj) : -Infinity;
+  const popOut = (p) => (p < 0 ? (viewerM * -p) / (e - p) : 0);
+  const budget = base.report.budgetMm / 1000;
+  // minHeight: c·y / (h·(a·h − s)) = B, a = 1/(cos·(1+k))  →  B·a·h² − B·s·h − c·y = 0.
+  let minHeight = null;
+  if (c > 0 && budget > 0 && Number.isFinite(budget) && objectHeight > 0) {
+    const a = 1 / (cosT * (1 + k));
+    minHeight = (budget * s + Math.sqrt(budget * budget * s * s + 4 * budget * a * c * objectHeight)) / (2 * budget * a);
+  } else if (objectHeight > 0) {
+    minHeight = objectHeight * cosT * cosT * (1 + k);
+  }
+  const eye = (DEPTH_EYE_SEPARATION_M * ipdFactor * metersToVirtual) / 2;
+  return {
+    mode: 'ground-locked',
+    convergence: base.convergence,
+    verticalFov: fov,
+    /** The ground's up normal in VIEW space (camera x right, y up, looking down −z), no roll. */
+    normal: [0, Math.sin(tilt), cosT],
+    height,
+    /** Nominal lateral eye offsets, world units: [left, right]. */
+    eyeOffsets: [-eye, eye],
+    minHeight,
+    report: {
+      groundMm: 0,
+      objectNearMm: Number.isFinite(pObj) ? pObj * 1000 : -Infinity,
+      popOutMmNearEdge: Number.isFinite(pObj) ? popOut(pObj) * 1000 : Infinity,
+      budgetMm: base.report.budgetMm,
+      budgetSource: base.report.budgetSource,
+      horizonInView: base.report.horizonInView,
+    },
+    basis: base.basis,
+  };
+}
+
+/**
+ * Apply {@link groundLockedRig}'s shear to one eye: `out` = `projection` with `−κ · (n, h)` added to
+ * row 0, κ = projection[0] · eyeOffset / height. Column-major 16 floats in, 16 out (three.js:
+ * `eye.projectionMatrix.fromArray(out)`, then `projectionMatrixInverse.copy(...).invert()`); render
+ * that eye from the page camera's own pose.
+ *
+ * @param {ArrayLike<number>} projection  the page camera's projection matrix.
+ * @param {{normal:number[], height:number}} lock  groundLockedRig()'s result (or your own normal / height).
+ * @param {number} eyeOffset  this eye's lateral offset, world units, + = right (lock.eyeOffsets[i]).
+ * @param {Float32Array|number[]} [out]
+ */
+export function groundLockProjection(projection, lock, eyeOffset, out = new Float32Array(16)) {
+  for (let i = 0; i < 16; i++) out[i] = projection[i];
+  const n = lock.normal, h = lock.height;
+  if (!(h > 0) || !num(eyeOffset)) return out;
+  const kap = (projection[0] * eyeOffset) / h;
+  out[0] -= kap * n[0];
+  out[4] -= kap * n[1];
+  out[8] -= kap * n[2];
+  out[12] -= kap * h;
+  return out;
+}
+
 // ── one-time warnings (never a behaviour change) ──────────────────────────────────────────────
 
 const CONVERGENCE_MSG =
@@ -560,3 +672,23 @@ export function withheldReasonHint(reason) {
   if (r === 'resolve-dropped') return "the browser could not resolve the canvas's GPU resource (a browser-side issue)";
   return 'see docs/woven-canvas-rules.md §3';
 }
+
+// The optional depth primitives (glass distance, object test, eye watch, surface depth, labels, the
+// rig morph) live in ./inline3d-depth-prims.js and are re-exported here, so './depth' carries them.
+export {
+  GLASS_DEFAULTS,
+  OBJECT_TEST_DEFAULTS,
+  SURFACE_DEFAULTS,
+  LABEL_DEFAULTS,
+  sampleSurfaceByArea,
+  glassDistance,
+  suggestRig,
+  settleWatch,
+  onEyesMoved,
+  depthUnder,
+  placeLabel,
+  rigCameraForm,
+  rigTransition,
+  pageCameraRig,
+  viewProjectionOf,
+} from './inline3d-depth-prims.js';

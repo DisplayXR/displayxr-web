@@ -258,3 +258,79 @@ export class DepthCursor {
   /** Remove listeners, restore the CSS cursor, free the sprite's GPU resources. */
   dispose(): void;
 }
+
+// ── optional depth primitives: three.js conveniences (nothing is applied behind the page's back) ──
+
+export { groundLockedRig, groundLockProjection, glassDistance, suggestRig, settleWatch, onEyesMoved, depthUnder, placeLabel, rigTransition, pageCameraRig } from './depth.js';
+import type { SurfacePart, RigSuggestion, SurfaceDepth, LabelPlacement, GlassDistance, Vec3Like } from './depth.js';
+
+/** {@link sampleSurface}'s result: usable wherever ./depth takes a surface. */
+export interface SurfaceSample {
+  parts: SurfacePart[];
+  points: number;
+  /** Meshes sampled through their bounding box (skinned, instanced, unreadable vertex data). */
+  boxed: number;
+  note: string;
+  /** Re-read the object on the next call (its meshes changed in a way the cache cannot see). */
+  refresh(): void;
+}
+
+/**
+ * The surface of a three.js object, sampled by AREA (12 000 points, fixed seed), each mesh's points in
+ * its local space with its live `matrixWorld.elements` (moves need no resample). Cached per object;
+ * re-read at most every 500 ms and only when its meshes or vertex counts change. Skinned / instanced
+ * meshes and freed vertex data: bounding-box points. Call after `updateMatrixWorld()`.
+ */
+export function sampleSurface(object: any, opts?: { budget?: number; maxTris?: number; cache?: boolean }): SurfaceSample;
+
+/** The controller {@link orbitDisplayRig} returns. */
+export interface OrbitDisplayRig {
+  /** The descriptor update() fills (the same object every frame). */
+  readonly rig: XRViewRigInit;
+  /** Live glass distance / the distance the delivered views were located against. */
+  eyeScale: number;
+  /** Live glass distance, world units. */
+  distance: number;
+  glass: GlassDistance | null;
+  /** Once per frame, before rendering: returns the display rig for `handle.setViewRig()`. */
+  update(): XRViewRigInit;
+  /** A copy of a view's transform with its translation × eyeScale: `eye.setLocalFromMatrices(view.projectionMatrix, orbit.eyeMatrix(view))`. */
+  eyeMatrix(view: XRView | { transform: { matrix: ArrayLike<number> } } | ArrayLike<number>, out?: Float32Array): Float32Array;
+  /** The rig as drawn, at the live distance: the `from` of a rigTransition. */
+  shownRig(): XRViewRigInit;
+  /** Re-freeze the pushed distance at the live one on the next update(). */
+  reset(): void;
+}
+
+/**
+ * A display rig for a page that already has an orbit camera: the portal faces the camera (posed in
+ * the camera's own space: parent the EyeCameras under it), at the subject's glass distance, as tall as
+ * the camera's view there, factors 1. Zoom in step: the rig is pushed at a frozen distance and the
+ * located eyes are scaled by `eyeScale` in the frame the camera moved (`eyeMatrix`). Never calls
+ * setViewRig itself.
+ */
+export function orbitDisplayRig(
+  camera: any,
+  target: Vec3Like,
+  subject: any,
+  opts?: { front?: number; trim?: number; ipdFactor?: number; parallaxFactor?: number; perspectiveFactor?: number; locateLagFrames?: number; budget?: number; maxTris?: number },
+): OrbitDisplayRig;
+
+/** suggestRig() for a three.js scene (visible meshes and points on the camera's layers). Advice only. */
+export function suggestSceneRig(
+  scene: any,
+  camera: any,
+  target: Vec3Like,
+  opts?: { aspect?: number; settled?: boolean; targetAtRest?: boolean; overlay?: boolean | (() => boolean); budget?: number },
+): RigSuggestion;
+
+/** depthUnder() with a three.js camera (and optionally the two eye cameras, for the disparity). */
+export function depthUnderPoint(surface: SurfaceSample | SurfacePart[], camera: any, u: number, v: number, opts?: { eyes?: any[]; radius?: number; aspect?: number }): SurfaceDepth | null;
+
+/** placeLabel() with a three.js camera: where an in-scene label naming `anchor` goes. */
+export function placeSceneLabel(
+  surface: SurfaceSample | SurfacePart[],
+  camera: any,
+  anchor: Vec3Like,
+  opts?: { halfWidth?: number; below?: number; above?: number; margin?: number; softX?: number; softY?: number },
+): LabelPlacement | null;
