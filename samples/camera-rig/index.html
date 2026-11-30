@@ -21,11 +21,16 @@
      the four corners, stretched 2x by the un-squeeze. */
   .stagewrap{position:relative;max-width:800px;margin:0 auto}
   #stage{display:block;width:100%;aspect-ratio:16/9;cursor:grab;touch-action:none}
-  .cover{position:absolute;inset:0;background:#0f1014}
+  /* Just short of opaque, on purpose: under a fully opaque cover the browser's compositor drops the
+     canvas from the frame, reports it withheld (no-quad), and the weave cannot start until the
+     cover goes (measured: woven 4 s after load with opacity 1, 0.06 s with 0.996). */
+  .cover{position:absolute;inset:0;background:#0f1014;opacity:.996}
   #stage.dragging{cursor:grabbing}
-  .panel{max-width:800px;margin:14px auto 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+  .panel{box-sizing:border-box;max-width:800px;margin:14px auto 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));
          gap:10px 20px;background:#ffffff08;border:1px solid #ffffff14;border-radius:10px;padding:14px 16px}
-  .panel label{display:grid;grid-template-columns:92px 1fr 54px;gap:8px;align-items:center;font-size:13px}
+  /* minmax(0,1fr) + min-width:0: a range input's intrinsic width must not push the value out of its column */
+  .panel label{display:grid;grid-template-columns:92px minmax(0,1fr) 54px;gap:8px;align-items:center;font-size:13px}
+  .panel label input[type=range]{min-width:0;width:100%}
   .panel label span:last-child{text-align:right;font-variant-numeric:tabular-nums;opacity:.75}
   .panel .check{grid-template-columns:auto 1fr;font-size:13px}
   .readout{max-width:800px;margin:10px auto 0;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;opacity:.75}
