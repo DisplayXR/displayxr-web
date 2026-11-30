@@ -484,24 +484,65 @@ correctly and still looks flat.
   editor, a ported VR app. **Camera rig.** The viewpoint is state the app owns, and a portal has
   no camera to follow you.
 
-**An orbit viewer you already wrote keeps its camera: pose the portal from it.** The portal sits
-at the orbit target, faces the camera and is exactly as tall as the camera's view at that
-distance, so the framing matches the 2D view and orbiting turns the subject behind a fixed window:
+**An orbit viewer you already wrote keeps its camera: pose the portal from it.** The portal faces
+the camera, sits on its view axis at the distance you choose for the glass, and is exactly as tall
+as the camera's view at that distance, so the framing matches the 2D view and orbiting turns the
+subject behind a fixed window. The choice is the glass distance:
+
+- **The orbit target is the simple answer, and it fails on long subjects.** Seen on real panels: a
+  long subject seen end-on with its pivot on the glass has half its length in front of the glass,
+  and a fixed offset back from the pivot, which fixes that, recesses the same subject seen side-on.
+- **What held at every angle: the glass a third of the way into the subject's range of distances
+  from the camera**, the range taken between the 5th and 95th percentiles of its surface so a thin
+  tail or antenna does not stretch it, and re-read whenever the camera or the subject moves. A zoom
+  (the camera moving in) then gives a smaller virtual display, and the subject stays on the glass.
+- **Distance from the camera, not depth along its view axis.** Then turning the camera in place
+  never moves the glass (a rotation must not rescale the scene), and the rule still has an answer
+  when the camera is inside the subject or looking away from it.
 
 ```js
 import * as THREE from 'three';
 import { displayRig } from '@displayxr/inline3d/three';
-// An orbit viewer (OrbitControls): pose the portal at the orbit target, facing the camera, as
-// tall as the camera's view there. The target sits on the glass at any window size and zoom.
-const rig = {};
+// Once, when the subject has loaded: about 4096 of its vertices, in world space. The simple
+// version: a subject that does not move, vertices rather than area (dense detail counts more),
+// no skinning or instancing.
+let total = 0, k = 0;
+subject.updateMatrixWorld(true);
+subject.traverse((o) => { if (o.isMesh) total += o.geometry.attributes.position.count; });
+const step = Math.max(1, Math.ceil(total / 4096)), sample = [];
+subject.traverse((o) => {
+  if (!o.isMesh) return;
+  const pos = o.geometry.attributes.position;
+  for (let i = 0; i < pos.count; i++, k++) {
+    if (k % step === 0) sample.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld));
+  }
+});
+const dist = new Float32Array(sample.length);
+
+// The glass a third of the way into the subject's distance range from the camera (5th-95th pct).
+function glassDistance() {
+  for (let i = 0; i < sample.length; i++) dist[i] = camera.position.distanceTo(sample[i]);
+  dist.sort();
+  const lo = dist[Math.floor(0.05 * (dist.length - 1))], hi = dist[Math.floor(0.95 * (dist.length - 1))];
+  return lo + (hi - lo) / 3;
+}
+
+// The portal on the camera's view axis at that distance, facing the camera, as tall as its view.
+const rig = {}, fwd = new THREE.Vector3(), at = new THREE.Vector3();
 function orbitRig() {
-  const d = camera.position.distanceTo(controls.target);
+  const d = glassDistance();
+  at.copy(camera.position).addScaledVector(camera.getWorldDirection(fwd), d);
   const vH = 2 * d * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
-  return displayRig({ position: controls.target, orientation: camera.quaternion, virtualDisplayHeight: vH, out: rig });
+  return displayRig({ position: at, orientation: camera.quaternion, virtualDisplayHeight: vH, out: rig });
 }
 const handle = wall.addScene(canvas, onFrame, { viewRig: orbitRig() });
 // in onFrame, before rendering the eyes: handle.setViewRig(orbitRig());
+// (on a wheel zoom, see "The latency caveat" below)
 ```
+
+This is a different measure from `addModel`'s screen plane
+([How addModel frames a model](#how-addmodel-frames-a-model)): a share of the distance range, read
+again at every angle, where `addModel` takes a share of the surface area once, at load.
 
 What this buys over a camera rig for the same orbit: there is no convergence distance to keep in
 sync. A camera rig's glass sits wherever `convergenceDiopters` says, so a page that eases
@@ -510,6 +551,17 @@ the camera (a resize refit, a layout breakpoint that makes the canvas taller, a 
 scene recedes until it catches up. The SDK logs a one-time `console.info` when a camera rig
 orbits a fixed point. A real-world report: an orbit-camera physics course whose scene sank into
 the screen as the window was widened, fixed by this switch.
+
+**Decide once, for the whole experience.** The test above picks a rig for the page, not for the
+current mode: an object page keeps its display rig in orbit, fly and zoom, and a world keeps its
+camera rig, an orbit mode included. Switching rig when the user changes mode (orbit out to fly and
+back) was tried on real panels and dropped: every switch read as the scene leaving and coming back.
+If a change cannot be avoided, do not cut or fade through flat. The two rigs correspond: a display
+rig is a camera at the viewer's distance from the glass, with the field of view the display has from
+there and its convergence on the glass, so a change can run as one camera whose field of view moves
+while its position follows, keeping the size of the plane both rigs frame alike (a dolly zoom).
+Moving the field of view and the position independently shrank the subject by about a fifth half
+way through.
 
 **On a display rig the eye is wherever the viewer's head is.** The eye poses are the tracked
 head, scaled into scene units by `virtualDisplayHeight / the element's physical height`, so the
@@ -875,6 +927,12 @@ zoom.minHeight = g.minHeight;                  // your decision, not the SDK's
   `report.comfortProduct` the runtime's `ipdFactor × metersToVirtual × convergenceDiopters × N`
   rule (keep ≤ 1).
 
+**Labels on a map with relief.** Labels drawn at the glass sit inside the buildings and hills that
+come out of it. What worked on a 3D map: each label drawn in the scene takes the disparity of the
+nearest surface in its screen region, a little nearer still, with one shift for the whole label so it
+stays one flat object. The cost: a label beside a much nearer building floats at that building's
+depth. Rule 6 of [making-3d-look-right.md](making-3d-look-right.md) has the general form.
+
 It suggests a plain camera rig: the ground is tilted in depth, as rule 2 of
 [making-3d-look-right.md](making-3d-look-right.md) asks. A different mode, the ground locked to the
 glass through a sheared projection, is not built.
@@ -1003,7 +1061,16 @@ addModel(wall, canvas, 'dino.glb', { frame: savedFrame }); // your own frame; ov
 
 `frame` takes the same shape as `handle.frame`, so a page can load once, copy `handle.frame`, and
 pin it; give `screenPlaneZ` to choose the depth on the glass, or leave it out to put `center` there.
-A clip that moves the subject far from its rest pose is not followed: pass a `frame` for it. A page
+A clip that moves the subject far from its rest pose is not followed: pass a `frame` for it.
+
+Two limits of this rule. The screen plane is measured once, in the rest pose as first drawn, and
+kept as a fixed slide of the pivot along the display's depth, so "about a quarter in front" holds at
+the starting turn and changes with the turn (a long model shown side-on at load has much more of
+itself in front once turned end-on). And a percentile of
+surface area follows where the area is, not where the depth is: an area cut tried on a watch, whose
+area is mostly in its case, put the glass on the dial. A page that frames its own subject can read
+the glass again at every angle from the distance range instead
+([Which rig](#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)). A page
 that sizes something from the subject's depth (a backdrop's rear reach, a pop-out readout) measures
 from this screen plane: `getSubjectBounds()` below already includes it.
 
@@ -1109,6 +1176,38 @@ Two things that bite: `renderer.render(scene, camera)` only auto-updates a camer
 app camera in the scene. And the parenting and the setter are one decision: `setLocalFromView` with
 an unparented eye renders from the origin, `setFromView` with a parented one applies the camera's
 transform twice.
+
+**The same lag on a display rig's zoom.** A display rig posed from the page camera (the orbit viewer
+in [Which rig](#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)) has it
+too, and a wheel zoom shows it: on real panels each wheel step was drawn as two jumps, the picture
+moving with the camera and then the window catching up with the zoom. What worked: with the angle
+of view fixed, every located eye of a display rig is linear in the portal's distance (the portal sits
+at `d`, is `2·d·tan(fov/2)` tall, and the eyes sit at the viewer's offset scaled by that height). So
+pose the rig once in the page camera's own frame at a frozen distance `d0`, parent the eyes under
+the camera as above, and in the frame being drawn scale each eye's position by `d / d0`, where `d`
+is this frame's glass distance. The projections do not depend on `d`, so they stay as delivered.
+
+```js
+// Once (eyes parented under `camera`, as above). glassDistance(): see "Which rig".
+const d0 = glassDistance(), tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+handle.setViewRig(displayRig({ position: { z: -d0 }, virtualDisplayHeight: 2 * d0 * tanHalf, out: rig }));
+
+// In onFrame, after the page's controls have moved the camera:
+const s = glassDistance() / d0;
+for (let i = 0; i < 2; i++) {
+  eyes[i].setLocalFromView(views[i]);
+  const m = eyes[i].camera.matrix.elements;
+  m[12] *= s; m[13] *= s; m[14] *= s;      // this frame's portal distance; same projection
+  // ... render eye i ...
+}
+```
+
+This holds for a zoom that moves the camera; a zoom that changes the camera's field of view needs
+the rig pushed again. The general rule behind both fixes: **every stereo value derived from the
+page camera (the glass distance, a focus, a scale, the rig's pose) comes from the camera of the
+frame being drawn.** A value computed at the end of frame N and used in frame N+1 draws that frame
+with the previous camera: on a 3D map whose focus was read from each frame's geometry after it was
+drawn, every frame of a wheel zoom was one camera step late, then caught up.
 
 ### Detecting support, and what happens without it
 
@@ -1516,6 +1615,16 @@ The runtime's eye-tracking contract (`displayxr-runtime`:
   Use the state for hints only.
 - **MANUAL**: **the app owns it.** The vendor does nothing, so an untracked viewer sees the woven
   pair as a soft double image unless the page goes flat. That is what `untrackedFallback` is for.
+
+**When the page does the switch, flat is the page's own picture.** That covers MANUAL, a 2D toggle,
+and the fade a page runs where the mode switch is refused. The flat end should be the page as its
+author drew it: no depth, and the page camera's perspective. On a camera rig, fading `ipdFactor` and
+`parallaxFactor` to 0 gives both (each eye on the page camera). On a display rig it does not: with
+the factors at 0 it is the portal seen from the nominal viewer, with the display's field of view,
+which agrees with the page's camera only on the glass, so everything off the glass changes size
+when the 2D page comes back. What worked: in the same fade, move the rig to the page camera through
+the rig correspondence ([Which rig](#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera),
+*Decide once*), and back the same way on the way into 3D.
 
 ### The tracking ease (on by default)
 

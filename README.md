@@ -12,7 +12,7 @@ them in 3D; in any other browser the pages render as a normal 2D fallback, so th
 anywhere.
 
 > **New here, or an AI coding agent? Read [Depth and comfort on a 3D display](docs/making-3d-look-right.md)
-> first:** ten rules from real panels; the SDK's defaults do the rest.
+> first:** twelve rules from real panels; the SDK's defaults do the rest.
 
 ## Install
 
@@ -154,7 +154,8 @@ already has an orbit camera, keep it and pose the portal from it:
 import * as THREE from 'three';
 import { displayRig } from '@displayxr/inline3d/three';
 // An orbit viewer (OrbitControls): pose the portal at the orbit target, facing the camera, as
-// tall as the camera's view there. The target sits on the glass at any window size and zoom.
+// tall as the camera's view there. The simple version: on a long subject, put the glass a third of
+// the way into its distance range from the camera instead (docs/authoring-inline-3d.md, Which rig).
 const rig = {};
 function orbitRig() {
   const d = camera.position.distanceTo(controls.target);

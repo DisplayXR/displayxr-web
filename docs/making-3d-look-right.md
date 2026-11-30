@@ -11,7 +11,12 @@ on real panels; everything else about how your scene looks is your call.
    surface's median and fits it from trimmed extents, so a thin tail or antenna moves neither its
    size nor its depth ([authoring-inline-3d.md § How addModel frames a model](authoring-inline-3d.md#how-addmodel-frames-a-model)).
    `addSplat` and `SceneViewer.fitTo(center, extent)` centre the subject's robust centre on the
-   glass. A scene you build yourself follows the same rule. Don't push it back, shrink it or
+   glass. A scene you build yourself follows the same rule; an orbit viewer that moves its own
+   camera puts the glass a third of the way into the subject's range of distances from the camera,
+   read again as the camera moves ([authoring-inline-3d.md § Which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)),
+   a different measure from `addModel`'s quarter of the surface area, taken once at load
+   ([§ How addModel frames a model](authoring-inline-3d.md#how-addmodel-frames-a-model)).
+   Don't push it back, shrink it or
    flatten it to make it "more comfortable": recession costs disparity and crosstalk like pop-out
    does, and only buys softness. **Too little depth is a failure too**: near-zero disparity reads
    as a flat picture on these displays. A display rig's `ipdFactor: 1` is the natural depth; don't
@@ -55,7 +60,11 @@ on real panels; everything else about how your scene looks is your call.
    subject goes in the scene, behind it (rule 10).
 6. **Text: flat HTML near the glass, at a readable size.** Text drawn in the 3D scene, especially
    white on dark, ghosts. Put titles, labels and values in HTML, or keep in-scene labels close to
-   the glass, facing the viewer, and show them on hover. Never shrink text to hide ghosting.
+   the glass, facing the viewer, and show them on hover. Never shrink text to hide ghosting. Over a
+   deep scene that comes out of the glass (a 3D map with buildings, a world), a label at the glass
+   sits inside what it names: there, give each label drawn in the scene the disparity of the nearest
+   surface in its screen region, a little nearer still, the same shift for the whole label. HTML is
+   always on the glass, so this is for labels drawn per eye.
 7. **No coplanar surfaces.** Z-fighting (two faces at the same depth flickering through each
    other) is the most common defect seen on panels, and in 3D it reads as shimmer at one depth.
    Offset decals, shadows, shelf faces and picture frames from the surface they sit on. Keep
@@ -88,6 +97,22 @@ on real panels; everything else about how your scene looks is your call.
    map as a backdrop: infinity is far past the rear comfort zone on a display rig, and an
    environment turns with the subject. A plain colour or a soft gradient needs none of this: it
    carries no disparity cue to conflict with.
+
+11. **Once in 3D, stay in the same 3D.** Decide the rig once, before any depth is shown, and keep
+   it: an object page keeps its display rig through orbit, fly and zoom, and a world keeps its camera
+   rig, an orbit mode included. Switching rig when the user changes mode, or dropping back to 2D when
+   the frame rate dips and trying again a few seconds later, read on real panels as the scene leaving
+   and coming back, which was worse than a slow 3D picture. Log a low frame rate rather than leave
+   3D for it. If a rig change cannot be avoided, run it as a dolly zoom with no flat phase
+   ([authoring-inline-3d.md § Which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)).
+
+12. **Flat means the page as its author drew it.** A switch to 2D that your page drives ends on the
+   page's own picture: the depth faded out and the page camera's perspective back. On a camera rig,
+   fading `ipdFactor` and `parallaxFactor` to 0 does both. On a display rig it does not: at 0 it
+   shows the portal from the nominal viewer with the display's field of view, which matches the page
+   camera only on the glass, so everything off the glass changes size when the 2D page returns. Move
+   the rig to the page camera within the same fade
+   ([authoring-inline-3d.md § Whose job the flat switch is](authoring-inline-3d.md#whose-job-the-flat-switch-is)).
 
 The mechanics (one view per eye, CSS that breaks the weave, the 2D/3D switch) are in
 [woven-canvas-rules.md](woven-canvas-rules.md) and [authoring-inline-3d.md](authoring-inline-3d.md),

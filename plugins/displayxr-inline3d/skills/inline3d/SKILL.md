@@ -38,7 +38,12 @@ such as a jump for "say hi", and say so). `addModel` does not drive clips.
 
 - The user turns a **subject** (model, product, diorama, chart, avatar), even with an orbit control:
   **display rig** (the default). Keep an existing orbit camera and pose the portal from it:
-  `displayRig({ position: target, orientation: camera.quaternion, virtualDisplayHeight: 2*d*tan(fov/2) })`.
+  `displayRig({ position: <on the view axis at d>, orientation: camera.quaternion, virtualDisplayHeight: 2*d*tan(fov/2) })`,
+  `d` = a third of the way into the subject's range of DISTANCES from the camera (5th–95th
+  percentile of its surface), re-read as the camera moves; the orbit target distance is the simple
+  version and puts half of a long subject out of the glass end-on (`docs/authoring-inline-3d.md` § Which rig).
+  Keep the rig you picked for the whole page (orbit, fly and zoom alike): switching rig per mode
+  reads as the scene leaving and coming back.
 - The user moves **through a world** (first person, game, map, walkthrough, ported VR): **camera rig**,
   `cameraRigFromCamera(THREE, cam, { convergence })`, set per frame with `handle.setViewRig`.
   A game is a world even when it is seen from above (an RTS, a board, a top-down map the user pans
@@ -63,7 +68,7 @@ such as a jump for "say hi", and say so). `addModel` does not drive clips.
 - Budgets are reports, not limits to stay far inside: never lower depth as the user zooms.
   Details: `docs/authoring-inline-3d.md` § Aim for real depth.
 
-## 3. Depth and comfort (`docs/making-3d-look-right.md`, ten rules)
+## 3. Depth and comfort (`docs/making-3d-look-right.md`, twelve rules)
 
 The subject straddles the glass (z = 0): about a quarter in front, the rest just behind, at real
 proportions; don't push it back, shrink it or flatten it. `addModel` does this by default (SDK
@@ -84,9 +89,14 @@ farthest point at any turn and the largest zoom you allow (cap the zoom so this 
 `backdropPlacement({ backH, tileHeightM })` from `@displayxr/inline3d/depth` returns its depth
 (`depthH`) and size (`widthH` × `heightH`), tile heights. Pre-blurred, mid-tone; no skybox or
 environment map as a backdrop. A plain colour or soft gradient needs none of this.
-Text as HTML near the glass, not in the scene. No coplanar faces (z-fighting), no
-sub-pixel detail. Scene units: metres for a `virtualDisplayHeight` (0.24 by default); never scale the
-world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
+Text as HTML near the glass, not in the scene (over a deep map or world, a label drawn in the
+scene takes the disparity of the nearest surface in its screen region, a little nearer). No
+coplanar faces (z-fighting), no sub-pixel detail. Once in 3D, stay in the same 3D: one rig for the
+whole experience, and no drop to 2D when the frame rate dips (log it). A 2D switch the page drives
+ends on the page's own picture: on a display rig, fade the depth AND move the rig to the page
+camera (rule 12). Never take the glass, a focus or a scale from the camera's clip planes, and take
+every stereo value derived from the camera from the frame being drawn. Scene units: metres for a
+`virtualDisplayHeight` (0.24 by default); never scale the world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
 
 ## 4. Woven-canvas checklist (`docs/woven-canvas-rules.md`)
 
@@ -97,9 +107,12 @@ world per frame. Shrinking depth: rotate or scale uniformly, never squash z.
 - [ ] **No CSS effects on the canvas or any ancestor**: `filter`, `opacity < 1`, `mask`, `clip-path`,
       `mix-blend-mode`, `backdrop-filter`, scale/rotate transforms. No `border`, `border-radius`,
       `box-shadow` on the canvas (use `cornerRadius` / `feather`). Never animate the tile's box.
-- [ ] **Cover a new canvas** with an opaque element on top until `await handle.firstWoven`, then remove
+- [ ] **Cover a new canvas** with an element on top until `await handle.firstWoven`, then remove
       it with a hard cut, and ALSO on a timeout (~4 s) and in `catch`, so it always comes off. A
       `firstWoven` with `woven: false` still means "drop the cover and keep drawing both eyes".
+      If `handle.withheldReason` reads `no-quad` while a fully opaque cover of your own is up, the
+      cover is what holds the join back (the compositor culls the canvas it occludes): hold it at
+      an opacity just under 1 (0.996 worked) instead (`woven-canvas-rules.md` rule 5).
       **Video and players too:** `loadeddata`, `canplay`, a player's `'ready'` and the first decoded
       frame all fire BEFORE the join, so a cover released there shows the raw pair for up to ~1.2 s.
       Release on `handle.firstWoven` (`addVideo`), `player.firstWoven` (`addPlayer`, SDK 1.53+; on an

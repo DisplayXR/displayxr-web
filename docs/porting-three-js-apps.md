@@ -323,6 +323,15 @@ one-frame-stale eye pose is imperceptible; a black frame and a smear are not. Th
 from must be a **copy** of the two matrices per eye — hold the `XRView` and the replay reads
 whatever the next frame wrote into that memory, which is a worse bug than the blink.
 
+**A render-on-demand app draws when the eyes move, too.** An app that draws only when its
+controls or its scene change (most viewers and maps) has one more input in 3D: the viewer's head.
+In `onFrame`, a frame whose views are good is drawn with **those** views even when nothing in the
+scene changed, and so is the first stereo frame. `replayLastGood()` is for frames whose views
+cannot be used: a page that replays the stored pair, or draws nothing, while it is idle shows the
+pair frozen at the eye position it was drawn for (flat, if that was before the eyes were located),
+and it seems to "get 3D" only while the user drags. If a frame is too expensive to draw every
+time, draw when the eye pair has moved past a small threshold.
+
 Note the two halves of the validation are different in kind: `views.length < 2` is the session's
 per-frame **mono fallback** under load, `getViewport()` returning null is a layer that is not
 currently weaving. Both mean *this frame cannot fill the buffer*, so neither may empty it.
@@ -625,8 +634,8 @@ Browser, verify:
    display, drag to a different-DPI monitor. Any black flash is the no-op-resize clear from §4.
    Then widen and narrow the window across every layout breakpoint and enter full screen: the
    subject must stay on the glass, not sink or pop. A scene that recedes after a resize is a camera
-   rig's convergence lagging the camera; an orbit viewer belongs on a display rig posed at the
-   target ([which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)).
+   rig's convergence lagging the camera; an orbit viewer belongs on a display rig posed from its
+   camera ([which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)).
 8. **No raw pair when the canvas first appears.** Navigate into the screen, several times, with
    the asset already cached (the fast case is the bad one). Two squeezed halves for up to a second
    means the canvas was revealed before the browser joined it. Keep a cover over it until
@@ -635,7 +644,17 @@ Browser, verify:
    browser's `withheld` log line.
 9. **Frame rate at your `renderScale`.** Two renders per frame is roughly twice the fragment cost of
    the flat page. Measure it woven, on the target machine, and tune the backing store — not the
-   pixel ratio.
+   pixel ratio. A slow page still stays in 3D: dropping to 2D and retrying read as the scene leaving
+   and coming back ([rule 11](making-3d-look-right.md)).
+10. **Someone seated, at several positions.** With nobody seated a tracked panel can hand the page
+   two identical views, so a capture taken then shows no depth at all and proves nothing. Measure
+   the pair (an atlas capture, or `inline3d-tools check`) with a viewer seated, then judge by eye at
+   several positions, including well above the panel's centre: a laptop seen from above is the
+   normal case, and a build that looked right straight on lost the subject for a viewer above the
+   centre.
+11. **A fresh browser launch, not only a reload.** Some faults show only on the first page of a
+   freshly launched browser (a canvas joined wrongly at that first page showed each eye the whole
+   side-by-side store), and a reload hides them. Quit the browser, launch it, open the page.
 
 ## 9. Pitfalls register
 
@@ -759,3 +778,14 @@ Consolidated, in the order they tend to bite:
     the join has happened. Never remount the canvas, cover it until `handle.firstWoven` resolves
     (a hard cut, never a fade), and keep CSS effects off it and its ancestors. The full rules and
     the reasons for them: [Woven canvas rules](woven-canvas-rules.md).
+
+29. **The glass, a focus or a scale derived from the camera's clip planes.** `near` and `far` are
+    rendering settings the page may move at any moment: a splat viewer sets `far` to 0.01 for
+    moments in its fly mode, and a glass clamped by it dragged the scene into the distance and back.
+    What held: stereo values from the scene's geometry and the camera's position, and the clip
+    planes used for rendering only (`updateRenderState`).
+30. **Temporal accumulation with one history for both eyes.** TAA, an after-image, a temporal
+    denoiser or any pass that blends the previous frame's output now reads the other eye's image,
+    because the eyes are drawn one after the other. Keep one history per eye, or leave the pass off
+    in 3D. An accumulation that stops drawing once it has converged also freezes the eyes while the
+    head moves (the render-on-demand case in [§4](#4-the-render-loop)).
