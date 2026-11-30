@@ -263,10 +263,19 @@ async function viewerSweep(page, layers) {
   const snapAt = async (v) => {
     await ev(page, `__dxrCheck.setViewer(${v ? JSON.stringify(v) : 'null'})`);
     await sleep(160); // a few frames: the views are re-located, a render-on-demand page redraws
-    const s = await ev(page, `__dxrCheck.snap(${l.index}, 320)`).catch(() => null);
-    if (!s || !s.sw) return null;
-    const [L, R] = halves(fromBase64Rgba(s.rgba, s.sw, s.sh));
-    const sl = contentStats(L), sr = contentStats(R), cmp = compareEyes(L, R);
+    // A read can land before an eye is drawn on a slower GPU (#400: blank eyes at different
+    // positions run to run on the hosted worker, a clean sweep locally). Re-read a blank eye a
+    // few times, as the main snapshot does; an eye that is really blank stays blank and is reported.
+    let s, L, R, sl, sr;
+    for (let tries = 0; ; tries++) {
+      s = await ev(page, `__dxrCheck.snap(${l.index}, 320)`).catch(() => null);
+      if (!s || !s.sw) return null;
+      [L, R] = halves(fromBase64Rgba(s.rgba, s.sw, s.sh));
+      sl = contentStats(L); sr = contentStats(R);
+      if (!(sl.blank || sr.blank) || tries + 1 >= SNAP_TRIES) break;
+      await sleep(SNAP_RETRY_MS);
+    }
+    const cmp = compareEyes(L, R);
     const ds = !sl.blank && !sr.blank && !cmp.identical ? blockDisparity(L, R).map((b) => b.d) : [];
     return { contentL: sl.contentFraction, contentR: sr.contentFraction, identical: cmp.identical, blankL: sl.blank, blankR: sr.blank, eyeW: L.width,
       dLo: ds.length >= 3 ? quantile(ds, 0.05) : null, dHi: ds.length >= 3 ? quantile(ds, 0.95) : null, blocks: ds.length };
