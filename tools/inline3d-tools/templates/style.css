@@ -14,8 +14,8 @@ h1 { font-size: 28px; margin: 0 0 6px; }
    It is held just short of opaque, never at 1: a fully opaque cover over the whole canvas can let
    the compositor cull the canvas, which is then withheld (`no-quad`) and cannot join the weave until
    the cover goes, so handle.firstWoven only settles on the 4 s timeout. With the "loading…" text in
-   it this cover did not block at opacity 1, but emptied (or given a background image) it did; at
-   0.996 it hides the scene from the eye either way and the join runs underneath
+   it this cover did not block at opacity 1, but emptied it did; at 0.996 it hides the scene from
+   the eye either way and the join runs underneath
    (woven-canvas-rules.md rule 5). The cover is a sibling of the canvas, not an ancestor, so the
    "no opacity < 1" rule above does not apply to it. */
 #cover { position: absolute; inset: 0; background: var(--bg); display: grid; place-items: center; font-size: 14px; opacity: 0.996; }

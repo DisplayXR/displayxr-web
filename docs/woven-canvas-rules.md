@@ -124,8 +124,7 @@ below on opacity).
   line of text, was seen *not* to block (woven 0.04 to 0.17 s after load, four runs), and the same
   cover emptied did block until the timeout (woven at 4.07 s, one run). So text inside the cover
   may stop the browser treating it as an opaque occluder. Do not count on that: emptying the
-  cover or swapping its text for a background image brings the 4 s wait back, and 0.996 is safe
-  either way.
+  cover brings the 4 s wait back, other contents were not tried, and 0.996 is safe either way.
   Declaring a cover as an overlay is no help here: on a draw-order browser the declaration is a
   no-op. The SDK's own move/resize cover (`rectCover`) is a different case: while it is up
   `handle.withheldReason` can read `no-quad` in place of the real reason, but in the one run
