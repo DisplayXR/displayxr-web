@@ -43,14 +43,15 @@
 import { looksNativeSbs } from './geometry.js';
 import { isHalfSbsCamera, unsqueezeHalfSbs } from './half-sbs.js';
 import { isAppShareDevice, isAppShareHint } from './app-share.js';
+import { CAMERA_FRAME_RATE } from './frame-rate.js';
 
-const MONO_CONSTRAINTS = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+const MONO_CONSTRAINTS = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: CAMERA_FRAME_RATE } };
 // Ask a candidate stereo device for its widest mode; a 2560x720 or 3840x1080 pair comes back as
 // itself, a 1280x480 one as 1280x480. `ideal`, never `min`: a smaller real pair is still a pair.
 // `resizeMode: 'none'` (ideal, not required, so an engine that ignores it still opens): without it
 // Chromium and WebKit may CROP a plain 16:9 camera to exactly 3840x1080 to meet the ideal, and the
 // crop looks like a pair by shape. isPair also refuses a shape the track reports as a crop.
-const PROBE_CONSTRAINTS = { width: { ideal: 3840 }, height: { ideal: 1080 }, frameRate: { ideal: 30 }, resizeMode: { ideal: 'none' } };
+const PROBE_CONSTRAINTS = { width: { ideal: 3840 }, height: { ideal: 1080 }, frameRate: { ideal: CAMERA_FRAME_RATE }, resizeMode: { ideal: 'none' } };
 export const AUDIO_CONSTRAINTS = Object.freeze({ echoCancellation: true, noiseSuppression: true, autoGainControl: true });
 
 // How long `'auto'` / `'stereo'` waits, in a DisplayXR Browser with labels visible, for the
