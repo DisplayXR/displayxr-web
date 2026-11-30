@@ -110,17 +110,20 @@ below on opacity).
   the flash: a partial-opacity plate the size of the tile is exactly what rule 7 forbids. (A cover
   held still at an opacity just under 1 is not a fade: see the last point.)
 - **Released on `handle.firstWoven`, not on first paint, and not on your own timer.**
-- **A cover of your own: consider just short of opaque.** The browser joins a canvas through the
-  quad it draws, and a canvas that draws no quad in a frame is withheld (`no-quad`, §3). One way to
-  get there is an element with an opaque background lying over the whole canvas: the compositor
-  culls the canvas it fully occludes (the browser's own diagnosis of an opaque sticky header over a
-  tile), so there is nothing to join while it is up. Seen with a page-level cover not declared to
-  the SDK (the auto-3D script's go-live cover): at opacity 1 the join did not start until the
-  cover went; at `0.996` the cover still hid the pair from the eye, the join ran underneath, and
-  `firstWoven` settled on the browser's `woven` report. Declaring a cover as an overlay is no help
-  here: on a draw-order browser the declaration is a no-op. This has not been measured for the
-  SDK's own move/resize cover or for every page cover, so if you keep an opaque one, read
-  `handle.withheldReason` while it is up: `no-quad` there means the cover is holding the join back.
+- **A cover of your own: just short of opaque, never opacity 1.** The browser joins a canvas
+  through the quad it draws, and a canvas that draws no quad in a frame is withheld (`no-quad`,
+  §3). An element with an opaque background lying over the whole canvas does exactly that: the
+  compositor culls the canvas it fully occludes (the browser's own diagnosis of an opaque sticky
+  header over a tile), so there is nothing to join while it is up, and `firstWoven` cannot settle
+  under it. Measured on a panel with an SDK canvas (`samples/camera-rig`, a `position:absolute`
+  cover over the stage): at opacity 1 the canvas read `withheld` / `no-quad` until the sample's
+  4 s timeout removed the cover, and was woven 4.2 to 4.9 s after load; at `0.996` the cover
+  still hid the pair from the eye, the join ran underneath, and the canvas was woven about 0.1 s
+  after load, the same as with no cover. The auto-3D script's go-live cover behaved the same way.
+  Declaring a cover as an overlay is no help here: on a draw-order browser the declaration is a
+  no-op. The SDK's own move/resize cover (`rectCover`) is a different case: while it is up
+  `handle.withheldReason` can read `no-quad` in place of the real reason, but in the one run
+  measured the rejoin was not delayed.
   A loading overlay over the whole canvas is the same case.
 
 ```js

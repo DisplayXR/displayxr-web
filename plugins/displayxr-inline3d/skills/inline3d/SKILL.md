@@ -110,9 +110,10 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
 - [ ] **Cover a new canvas** with an element on top until `await handle.firstWoven`, then remove
       it with a hard cut, and ALSO on a timeout (~4 s) and in `catch`, so it always comes off. A
       `firstWoven` with `woven: false` still means "drop the cover and keep drawing both eyes".
-      If `handle.withheldReason` reads `no-quad` while a fully opaque cover of your own is up, the
-      cover is what holds the join back (the compositor culls the canvas it occludes): hold it at
-      an opacity just under 1 (0.996 worked) instead (`woven-canvas-rules.md` rule 5).
+      Give that cover an opacity just under 1 (`0.996`), never 1: the compositor culls a canvas a
+      fully opaque element occludes, the browser then withholds it (`no-quad`) and `firstWoven`
+      waits for your timeout (measured: woven after 4 s, against 0.1 s; `woven-canvas-rules.md`
+      rule 5).
       **Video and players too:** `loadeddata`, `canplay`, a player's `'ready'` and the first decoded
       frame all fire BEFORE the join, so a cover released there shows the raw pair for up to ~1.2 s.
       Release on `handle.firstWoven` (`addVideo`), `player.firstWoven` (`addPlayer`, SDK 1.53+; on an
