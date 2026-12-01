@@ -81,9 +81,9 @@ export default function cases({ P, NEW }) {
     // convergence keeps following the estimate. The viewer's head sits 0.61 m off (fake headM, scaled by
     // m2v as the runtime does): the eyes sit head × m2v from the page camera (0.61 × 7 ≈ 4.3 units here),
     // and stay there when a 3-unit box appears 3 ahead and pulls the estimate in.
-    { id: 'spark-est-head', name: 'Spark splats, object viewer (estimator): m2v set once (7) and frozen while the estimate moves; eyes stay at head × m2v from the page camera',
+    { id: 'spark-est-head-live', name: 'Spark splats, object viewer (estimator), convFreeze false (0.9.2): m2v set once (7) and frozen while the convergence follows the estimate; eyes stay at head × m2v from the page camera',
       url: P + 'three-spark.html?at=7', shim: NEW, expect: 'convert', fovDeg: 40, ready: 'window.__splatReady',
-      fake: { eyeX: 0.032, headM: [0, 0.1, 0.6], noRest: true }, cfg: { eyeAnchor: false }, // the pre-0.7.12 head model (eye = head × m2v, no nominal): the scale-once semantics alone; the anchor is cases/walk.mjs
+      fake: { eyeX: 0.032, headM: [0, 0.1, 0.6], noRest: true }, cfg: { eyeAnchor: false, convFreeze: false }, // the pre-0.7.12 head model (eye = head × m2v, no nominal): the scale-once semantics alone; the anchor is cases/walk.mjs
       probe: async () => {
         const read = () => { const R = window.__dxrAuto3D.state().renderers.find((x) => x.active), c = window.__camWorld(), e = R.eyeAt;
           return { src: R.convergenceSource, d: R.convergence, m2v: window.__fakeXR.lastRig.metersToVirtual, scale: R.rigScale, eyeFromCam: e ? Math.hypot(e[0] - c[12], e[1] - c[13], e[2] - c[14]) : null }; };
@@ -104,6 +104,46 @@ export default function cases({ P, NEW }) {
         t('the box pulls the estimate in (convergence moves > 5 %), m2v does NOT move (one value over 4 s)', Math.abs(a.d - b.d) / b.d > 0.05 && p.m2vs.length === 1 && p.m2vs[0] === b.m2v,
           `d ${b.d.toFixed(2)} -> ${a.d.toFixed(2)}; m2v seen ${p.m2vs.join(', ')}`);
         t('the eyes never moved farther than head × the frozen m2v from the page camera', p.maxEye <= head * b.m2v * 1.01, `max ${p.maxEye.toFixed(3)} vs ${(head * b.m2v).toFixed(3)}`);
+      } },
+    // v0.9.3 (T.convFreeze, T.convRetake): ONE focus and ONE scale for a scene with no target. The same page: the
+    // box that appears 3 ahead moves the estimate from 7 to about 5 (more than convRetake away). Nothing moves
+    // while that is younger than convRetakeMs (a noisy measure would move nothing at all); then the focus and the
+    // scale GLIDE there together (their ratio, the depth budget, is the same on every frame), with no step, and
+    // stay. The eyes never go farther from the page camera than head x the first scale.
+    { id: 'spark-est-head', name: 'Spark splats, object viewer (estimator): focus and scale decided once (7), held while a new subject is young, then re-taken as one glide (no step); eyes within head × m2v',
+      url: P + 'three-spark.html?at=7', shim: NEW, expect: 'convert', fovDeg: 40, ready: 'window.__splatReady',
+      fake: { eyeX: 0.032, headM: [0, 0.1, 0.6], noRest: true }, cfg: { eyeAnchor: false },
+      probe: async () => {
+        const read = () => { const R = window.__dxrAuto3D.state().renderers.find((x) => x.active), c = window.__camWorld(), e = R.eyeAt;
+          return { src: R.convergenceSource, d: R.convergence, m2v: window.__fakeXR.lastRig.metersToVirtual, scale: R.rigScale, eyeFromCam: e ? Math.hypot(e[0] - c[12], e[1] - c[13], e[2] - c[14]) : null }; };
+        const before = read();
+        window.__addSubject(3); // a 3-unit box 3 ahead: the estimate moves in from 7
+        const t0 = performance.now(), S = [];
+        let maxEye = 0;
+        for (let i = 0; i < 160; i++) { await new Promise((r) => setTimeout(r, 50)); const x = read(); S.push({ t: performance.now() - t0, d: x.d, m2v: x.m2v }); if (x.eyeFromCam > maxEye) maxEye = x.eyeFromCam; }
+        return { before, after: read(), maxEye, S };
+      },
+      check(r, t) {
+        t('converted within 60 s', r.ok, `${r.ms} ms`);
+        const p = r.probe, head = Math.hypot(0.032, 0.1, 0.6);
+        if (!p) { t('probe read', false, 'no probe'); return; }
+        const b = p.before, a = p.after, S = p.S;
+        t('scale set once by the estimator at the lattice (7 ± 5 %), m2v = d, logged once', b.src === 'estimator' && b.scale && Math.abs(b.scale.d - 7) / 7 < 0.05 && Math.abs(b.m2v - b.scale.d) < 1e-3 * b.scale.d &&
+          r.log.filter((l) => /scale set: m2v/.test(l)).length === 1, `before ${JSON.stringify(b)}; ${r.log.filter((l) => /scale set/.test(l)).join(' | ')}`);
+        t('eye 0 at head × m2v from the page camera (±5 %)', Math.abs(b.eyeFromCam - head * b.m2v) < 0.05 * head * b.m2v, `eye ${b.eyeFromCam.toFixed(2)}, head × m2v ${(head * b.m2v).toFixed(2)}`);
+        const young = S.filter((x) => x.t < 2500);
+        t('a new subject younger than convRetakeMs moves nothing: one focus, one scale for 2.5 s', young.length > 20 && young.every((x) => x.m2v === b.m2v && x.d === b.d),
+          `${young.length} reads; d ${[...new Set(young.map((x) => x.d.toFixed(3)))].join(', ')}; m2v ${[...new Set(young.map((x) => x.m2v.toFixed(3)))].join(', ')}`);
+        const retaken = r.log.filter((l) => /focus re-taken for a change of scene/.test(l));
+        t('then re-taken ONCE for the change of scene: focus and scale end more than 20 % nearer, at one value', retaken.length === 1 && a.d < b.d * 0.8 && Math.abs(a.m2v - a.d) < 1e-3 * a.d && S.slice(-10).every((x) => x.d === a.d && x.m2v === a.m2v),
+          `d ${b.d.toFixed(2)} -> ${a.d.toFixed(2)}, m2v ${b.m2v.toFixed(2)} -> ${a.m2v.toFixed(2)}; ${retaken.join(' | ')}`);
+        // (the rig is pushed a frame after the state is read: the ratio is taken with that much slack)
+        let maxStep = 0, back = 0, maxRatio = 0;
+        for (let i = 1; i < S.length; i++) { const k = S[i].m2v / S[i - 1].m2v; if (1 - k > maxStep) maxStep = 1 - k; if (k - 1 > back) back = k - 1; }
+        for (const x of S) { const q = Math.abs(x.m2v / x.d - 1); if (q > maxRatio) maxRatio = q; }
+        t('as a glide: the scale never steps (< 6 % between two reads 50 ms apart) and never goes back', maxStep < 0.06 && back < 1e-6, `largest step ${(maxStep * 100).toFixed(2)} %, largest step back ${(back * 100).toFixed(4)} %`);
+        t('focus and scale together on every read (the depth budget is the same before, during and after; within 3 %)', maxRatio < 0.03, `largest |m2v / d - 1| ${(maxRatio * 100).toFixed(2)} %`);
+        t('the eyes never moved farther than head × the first m2v from the page camera', p.maxEye <= head * b.m2v * 1.01, `max ${p.maxEye.toFixed(3)} vs ${(head * b.m2v).toFixed(3)}`);
       } },
     { id: 'spark-est', name: 'Spark splats, no lookAt: estimator converges on the SplatMesh centre (7)', url: P + 'three-spark.html?at=7', shim: NEW, expect: 'convert', fovDeg: 40, ready: 'window.__splatReady' },
     // No lookAt, the camera inside the splat mesh (lattice at 8 + a 15-unit shell around the camera):
