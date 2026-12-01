@@ -1369,14 +1369,15 @@ function dxrCore(cfg, cap, S) {
       return rig;
     }
     rig.metersToVirtual = (depthOf('camera') * ds) / 0.5;
-    rig.ipdFactor = k;
-    rig.parallaxFactor = k;
+    const g = nearGuardK(st, rig.metersToVirtual, rig.convergenceDiopters);
+    rig.ipdFactor = k * g;
+    rig.parallaxFactor = k * g;
     st.rig = rig;
     return rig;
   }
   function nearGuardK(st, f0, diopters) {
     const L = +T.nearGuard, N = st.ng || (st.ng = { k: 1, to: 1, z: 0, at: 0, n: 0 });
-    if (!(L > 0) || typeof st.ad.nearSet !== 'function') { N.k = N.to = 1; return 1; }
+    if (!(L > 0) || (typeof st.ad.nearSet !== 'function' && typeof st.ad.coreSet !== 'function')) { N.k = N.to = 1; return 1; }
     if (N.n++ % Math.max(1, T.nearGuardEveryFrames | 0) === 0) {
       const z = nearInFrame(st);
       N.z = z;
@@ -1393,7 +1394,11 @@ function dxrCore(cfg, cap, S) {
   }
   function nearInFrame(st) {
     let s = null, set = null;
-    try { s = st.ad.sampler(st); set = s ? st.ad.nearSet(st, s) : null; } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
+    try {
+      s = st.ad.sampler(st);
+      set = s && typeof st.ad.nearSet === 'function' ? st.ad.nearSet(st, s) : null;
+      if (s && (!set || !set.parts || !set.parts.length) && typeof st.ad.coreSet === 'function') set = st.ad.coreSet(st, s, { d: st.conv.d || 0, F: st.verdict && st.verdict.done ? st.verdict.F : null });
+    } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
     if (!set || !set.parts || !set.parts.length) return 0;
     const vm = s.viewMatrix || invert4(s.cameraPose);
     const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1), near = s.near > 0 ? s.near : 0;
@@ -6471,6 +6476,7 @@ function dxrBabylon(core) {
     if (pick.cam !== st.rigOn) moveRig(st, pick.cam);
     applySize(st);
     syncRig(st);
+    hookSkies(st, scene);
     if (st.haveViews) st.stats.stereo++;
     else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
   }
@@ -6867,6 +6873,47 @@ function dxrBabylon(core) {
       ev.x = i * 0.5 + v.x * 0.5; ev.y = v.y; ev.width = v.w * 0.5; ev.height = v.h;
     }
     syncEyeTargets(st);
+  }
+
+  const skyMeshes = new WeakSet();
+  function hookSkies(st, scene) {
+    if ((st.skyScan = (st.skyScan | 0) + 1) % 60 !== 1) return;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      if (!m || !m.infiniteDistance || skyMeshes.has(m) || !m.onBeforeRenderObservable || !m.onAfterRenderObservable) continue;
+      skyMeshes.add(m);
+      const was = new Float64Array(16);
+      let on = false;
+      const back = () => { if (on) { on = false; try { writeMat(m.getWorldMatrix(), was); } catch (e) { /* recomputed next frame */ } } };
+      m.onBeforeRenderObservable.add(() => { back(); try { on = skyTurn(m, was); } catch (e) { on = false; } });
+      m.onAfterRenderObservable.add(back);
+    }
+  }
+  function skyTurn(m, was) {
+    const scene = m.getScene(), st = stateFor(m.getEngine());
+    if (!st || !st.active || !st.haveViews || st.scene !== scene || !m.infiniteDistance || m.parent) return false;
+    const cam = scene.activeCamera, i = cam ? cam.__dxrEye : undefined;
+    if (i !== 0 && i !== 1) return false;
+    const a = core.backdropShift(st, i);
+    if (!a) return false;
+    const W = m.getWorldMatrix(), w = W.m, C = cameraRH(st, st.tmp.mrh);
+    const c = st.tmp.sky || (st.tmp.sky = { c: new Float64Array(9), r: new Float64Array(9), t: new Float64Array(9), m: new Float64Array(9), o: new Float64Array(16) });
+    for (let j = 0; j < 3; j++) { const l = Math.hypot(C[4 * j], C[4 * j + 1], C[4 * j + 2]) || 1; for (let k = 0; k < 3; k++) c.c[3 * j + k] = C[4 * j + k] / l; }
+    const cy = Math.cos(a[0]), sy = Math.sin(a[0]), cx = Math.cos(a[1]), sx = Math.sin(a[1]), R = c.r;
+    R[0] = cy; R[1] = 0; R[2] = -sy; R[3] = sy * sx; R[4] = cx; R[5] = cy * sx; R[6] = sy * cx; R[7] = -sx; R[8] = cy * cx;
+    const mul3 = (A, B, o) => { for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) o[3 * col + row] = A[row] * B[3 * col] + A[3 + row] * B[3 * col + 1] + A[6 + row] * B[3 * col + 2]; return o; };
+    mul3(c.c, R, c.t);
+    const Ct = c.r; // R is consumed: reuse it for C^T
+    const cc = c.c, t0 = [cc[0], cc[3], cc[6], cc[1], cc[4], cc[7], cc[2], cc[5], cc[8]];
+    for (let k = 0; k < 9; k++) Ct[k] = t0[k];
+    mul3(c.t, Ct, c.m);
+    for (let k = 0; k < 16; k++) { was[k] = w[k]; c.o[k] = w[k]; }
+    const M = c.m;
+    for (let col = 0; col < 3; col++) { const x = w[4 * col], y = w[4 * col + 1], z = w[4 * col + 2]; c.o[4 * col] = M[0] * x + M[3] * y + M[6] * z; c.o[4 * col + 1] = M[1] * x + M[4] * y + M[7] * z; c.o[4 * col + 2] = M[2] * x + M[5] * y + M[8] * z; }
+    writeMat(W, c.o);
+    st.stats.skyTurns = (st.stats.skyTurns | 0) + 1;
+    return true;
   }
 
   function cameraRH(st, out) {
