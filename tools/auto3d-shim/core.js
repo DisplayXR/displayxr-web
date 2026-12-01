@@ -136,6 +136,13 @@ function dxrCore(cfg, cap, S) {
     globeLabels: true,   // globe: screen-space labels / icons drawn after the world are raised to the nearest surface in their screen band (gl-tap.js labels); false: at the glass (the route's first cut; A/B)
     glassMetric: 'radial', morphMs: 700,        // a rig change after go-live is a MORPH of this length (rigMorph); 0: a cut
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
+    // THE FOCUS AT THE LABELS (v0.9.3, a tester on an annotated model, 2026-11-30: "the labels do not sit on their
+    // points"). A page element is drawn by the browser ON the glass, whatever it is pinned to: it can only meet its
+    // 3D point where that point is on the glass too. On a page whose overlays follow the scene the focus is therefore
+    // the surface under the labels that show (each weighed by its opacity and by how near the middle of the picture
+    // it is; the weighted median), kept inside the subject's own depth range, and reached over overlayGlassMs. Held
+    // as a RATIO of the core glass, so a zoom still moves it in the frame the camera moved. false: the core glass.
+    overlayGlass: true, overlayGlassMs: 600, overlayGlassRadius: 0.04,
     glassFront: 1 / 3,   // the share of the core's DEPTH RANGE in front of the glass ...
     glassTrim: 0.05,     // ... the range taken between this percentile of the surface (by area) and its complement: a thin tail falls
                          // outside it. (Panel 2026-11-27, a watch: a third of the surface AREA put the glass on the dial, the
@@ -1071,7 +1078,7 @@ function dxrCore(cfg, cap, S) {
     const k = st.rigScale ? rampK(st) : 0;
     // The core glass: on the display rig always; on the camera rig for an object-like page (objectVerdict)
     // whose convergence is the page's target, so its focus is placed by the same rule.
-    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * site.convScale : (st.glass = null, 0);
+    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * overlayRatio(st) * site.convScale : (st.glass = null, 0);
     if (mode === 'display') {
       // DISPLAY rig, for object-centric scenes (the P key of legacy WebXR apps): the canvas is a
       // portal onto a virtual display. Framing: the portal sits on the convergence plane, square to
@@ -1470,11 +1477,12 @@ function dxrCore(cfg, cap, S) {
   // did not. Two such looks -> st.overlayTracked (never unset: the page has them). An automatic display
   // rig then goes back to the camera rig, through a fade.
   function overlayTick(st) {
-    if (st.overlayTracked || !st.canvas || !st.canvas.isConnected) return;
+    if (!st.canvas || !st.canvas.isConnected) return;
+    if (st.overlayTracked && T.overlayGlass === false) return;
     let s = null;
     try { s = st.ad.sampler(st); } catch (e) { s = null; }
     if (!s) return;
-    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0 });
+    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0, pinned: new Set(), r: 1, rTo: 1, rAt: 0 });
     O.looks++;
     const cr = st.canvas.getBoundingClientRect(), t = now();
     if (!(cr.width > 0 && cr.height > 0)) return;
@@ -1488,17 +1496,20 @@ function dxrCore(cfg, cap, S) {
       // such a page never starts on the display rig (modelviewer.dev/examples/annotations, panel 2026-11-27).
       let host = null;
       try { const rn = st.canvas.getRootNode(); host = rn && rn.host ? rn.host : null; } catch (e) { host = null; }
-      if (host && !O.declared) {
-        O.declared = true;
+      if (host) {
         let hs = null;
-        try { hs = host.querySelector('[slot^="hotspot"]'); } catch (e) { hs = null; }
-        if (hs) {
-          st.overlayTracked = true;
-          info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs)})`);
-          if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
-          return;
+        try { hs = host.querySelectorAll('[slot^="hotspot"]'); } catch (e) { hs = null; }
+        if (hs && hs.length) {
+          for (let i = 0; i < hs.length && i < 80; i++) O.pinned.add(hs[i]);
+          if (!O.declared) {
+            O.declared = true;
+            st.overlayTracked = true;
+            info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs[0])})`);
+            if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
+          }
         }
       }
+      for (const el of O.pinned) if (!el.isConnected) O.pinned.delete(el);
       const lists = [];
       if (root) lists.push(root.querySelectorAll('*'));
       if (host) { try { lists.push(host.querySelectorAll('*')); } catch (e) { /* ignore */ } }
@@ -1529,7 +1540,7 @@ function dxrCore(cfg, cap, S) {
       const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2, was = O.pos.get(el);
       const mv = was && Math.hypot(x - was[0], y - was[1]) > 2;
       O.pos.set(el, [x, y]);
-      if (!was || !still) continue;
+      if (!was || !still || O.pinned.has(el)) continue;
       if (mv && !camMoved) { O.self.add(el); O.obs.delete(el); continue; }   // moves on its own: a spinner, a CSS animation
       if (!camMoved || O.self.has(el)) continue;
       if (!mv) { O.obs.delete(el); continue; }                               // the camera moved, it did not: fixed UI
@@ -1542,14 +1553,74 @@ function dxrCore(cfg, cap, S) {
       if (!L) O.obs.set(el, (L = []));
       L.push([cp[12], cp[13], cp[14], dx, dy, dz]);
       if (L.length > 16) L.shift();
-      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { hit = el; break; }
+      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { O.pinned.add(el); O.obs.delete(el); if (!hit) hit = el; }
     }
     O.cam = Float64Array.from(cp); O.cr = { left: cr.left, top: cr.top, width: cr.width };
-    if (hit) {
+    if (hit && !st.overlayTracked) {
       st.overlayTracked = true;
       info(`page overlays: an element over the canvas is pinned to a point of the 3D scene (${desc(hit)})`);
       if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
     }
+    if (st.overlayTracked) overlayFocus(st, s, cr, tanV, tanH);
+  }
+  // The focus at the labels (T.overlayGlass): where is the subject's surface under each label that shows? Read from
+  // the core set the glass was read from (coreGlass), in the page camera's frame: the nearest surface point within
+  // T.overlayGlassRadius (of the half height of the picture) of the label's centre. O.rTo: that depth as a ratio of
+  // the core glass, 1 when no label shows or none is over the subject.
+  function overlayFocus(st, s, cr, tanV, tanH) {
+    const O = st.ovl, G = st.glass;
+    if (!O) return;
+    O.n = 0;
+    if (T.overlayGlass === false || !O.pinned.size || !G || !G.set || !(G.d > 0) || !(G.lo > 0)) { O.rTo = 1; return; }
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const H = [];
+    for (const el of O.pinned) {
+      if (!el.isConnected) continue;
+      const b = el.getBoundingClientRect();
+      if (!(b.width > 0 && b.height > 0)) continue;
+      const u = ((b.left + b.width / 2 - cr.left) / cr.width) * 2 - 1, v = 1 - ((b.top + b.height / 2 - cr.top) / cr.height) * 2;
+      if (Math.abs(u) > 1 || Math.abs(v) > 1) continue;
+      let op = 1;
+      try { const cs = getComputedStyle(el); op = cs.visibility === 'hidden' || cs.display === 'none' ? 0 : +cs.opacity; } catch (e) { op = 1; }
+      if (!(op > 0.05)) continue;
+      H.push({ u: u * tanH, v: v * tanV, w: op * Math.exp(-(u * u + v * v) / 0.72), d: Infinity });
+    }
+    if (!H.length) { O.rTo = 1; return; }
+    const rad = (+T.overlayGlassRadius || 0.04) * tanV, radial = T.glassMetric !== 'axial';
+    for (const p of G.set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > 0)) continue;
+        const vx = vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12], vy = vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13];
+        const tx = vx / vz, ty = vy / vz;
+        for (let j = 0; j < H.length; j++) {
+          const h = H[j];
+          if (Math.abs(tx - h.u) < rad && Math.abs(ty - h.v) < rad) { const d = radial ? Math.hypot(vx, vy, vz) : vz; if (d < h.d) h.d = d; }
+        }
+      }
+    }
+    const L = H.filter((h) => isFinite(h.d)).sort((a, b) => a.d - b.d);
+    if (!L.length) { O.rTo = 1; return; }
+    let tot = 0, acc = 0, med = L[L.length - 1].d;
+    for (const h of L) tot += h.w;
+    for (const h of L) { acc += h.w; if (acc >= tot / 2) { med = h.d; break; } }
+    O.n = L.length;
+    O.rTo = clamp(med, G.lo, G.hi > G.lo ? G.hi : G.lo) / G.d;
+    if (!O.noted) { O.noted = true; info(`focus at the labels: the surface under ${L.length} label(s) that show, ${med.toPrecision(3)} units (the core glass is at ${G.d.toPrecision(3)}, the subject from ${G.lo.toPrecision(3)} to ${(+G.hi).toPrecision(3)})`); }
+  }
+  // (every frame: the ratio eased to its target)
+  function overlayRatio(st) {
+    const O = st.ovl;
+    if (!O || !st.overlayTracked || T.overlayGlass === false) return 1;
+    const t = now(), dt = O.rAt ? t - O.rAt : 0;
+    O.rAt = t;
+    const tau = Math.max(1, (+T.overlayGlassMs || 0) / 3);
+    O.r += (O.rTo - O.r) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 0);
+    if (Math.abs(O.rTo - O.r) < 1e-4) O.r = O.rTo;
+    return O.r > 0 ? O.r : 1;
   }
   // Do these rays (origin + unit direction, from different camera positions) meet at ONE point in front
   // of the cameras? Least squares: p minimises the sum of squared distances to the rays. A hotspot
