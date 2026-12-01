@@ -255,6 +255,15 @@ export interface CallOptions {
    * `<dxr-call cursor="depth">`.
    */
   cursor?: 'depth' | PairCursorOptions;
+  /**
+   * Which codec your video senders ENCODE (each direction picks its own; receiving is unaffected).
+   * `'auto'` (default): VP9, except on an Android device where H.264 is a hardware encoder and VP9
+   * is not (VP8 / VP9 there are software) and the far end can decode H.264 — then H.264, per sender
+   * and re-checked when the send size changes. A sender that encodes no frame on H.264 falls back to
+   * VP9 within ~3 s and H.264 is not tried again in that call. `'vp9'` · `'h264'` · `'vp8'` force
+   * that codec wherever it was negotiated (for testing); otherwise VP9.
+   */
+  videoCodec?: 'auto' | 'vp9' | 'h264' | 'vp8';
   /** Participants INCLUDING you. Default 4, clamped to 2..4 (full mesh). */
   maxPeers?: number;
   /**
@@ -312,7 +321,12 @@ export type LiftFunction = ((element: HTMLVideoElement, opts: Record<string, unk
 /** The documented shape of the `quality` event's `in` / `out` (values informative, shape stable). */
 export interface CallQuality {
   in: { width: number; height: number; fps: number; codec: string | null; kbps: number | null; dropped: number; decoder: string | null } | null;
-  out: { width: number; height: number; fps: number; codec: string | null; kbps: number | null; limitation: string | null; encoder: string | null } | null;
+  /**
+   * Your camera's outgoing stream to this peer. `encoder` is the encoder implementation the
+   * browser reports (e.g. a hardware MediaCodec encoder vs `libvpx`), `powerEfficient` whether the
+   * browser calls it power-efficient (hardware); both null where the browser does not say.
+   */
+  out: { width: number; height: number; fps: number; codec: string | null; kbps: number | null; limitation: string | null; encoder: string | null; powerEfficient: boolean | null } | null;
   /**
    * The network path of the selected ICE candidate pair: `'relay'` (through TURN, either end),
    * else the local candidate's type — `'host'` (direct, same network), `'srflx'` / `'prflx'`

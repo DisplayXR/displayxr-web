@@ -6,6 +6,7 @@
 import { isValidRoomId, parseInviteLink, DEFAULT_MAX_PEERS, sanitizeName } from './wire.js';
 import { clampMaxPeers } from './transport.js';
 import { normalizeMono3D } from './lift.js';
+import { normalizeVideoCodec } from './codec.js';
 import { dxrSignaling } from './signaling.js';
 import { resolveCallAccent, THEME_VARS } from './ui.js';
 import { resolvePairCursorOption } from '../inline3d-cursor-option.js';
@@ -82,6 +83,10 @@ export function normalizeCallOptions(opts = {}) {
     // publishable key (RFC 0003 §5a) rides along on connect; the server may ignore it today.
     signaling: opts.signaling || dxrSignaling(undefined, typeof opts.key === 'string' && opts.key ? { key: opts.key } : {}),
     iceServers: Array.isArray(opts.iceServers) ? opts.iceServers : undefined,
+    // Which codec each video sender encodes (call/codec.js): 'auto' = H.264 where that is the
+    // hardware encoder and VP9 is not (an Android sender) and the far end decodes it, else the
+    // negotiated default (VP9); 'vp9' | 'h264' | 'vp8' force it where negotiated (testing).
+    videoCodec: normalizeVideoCodec(opts.videoCodec),
     // 'auto' | 'stereo' | 'mono' | deviceId | MediaStream | a StereoCamera from /camera.
     camera: opts.camera === undefined ? 'auto' : opts.camera,
     format: opts.format === 'sbs' ? 'sbs' : opts.format === 'mono' ? 'mono' : undefined,

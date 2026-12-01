@@ -93,7 +93,7 @@
 
 import { sharedInline3D } from './inline3d.js';
 import * as wire from './call/wire.js';
-import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEARTBEAT_MS, CONV_FRESH_MS, APP_MAX_PER_SEC, APP_RECV_MAX_PER_SEC, newPeerId, parseInviteLink, normalizeHint, normalizeState, normalizeConv, makeConv, makeAppMessage, normalizeApp, windowGate, selectedPath, sanitizeName, rateGate, createConvergence, eyeOutputSize, backoffMs } from './call/wire.js';
+import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEARTBEAT_MS, CONV_FRESH_MS, APP_MAX_PER_SEC, APP_RECV_MAX_PER_SEC, newPeerId, parseInviteLink, normalizeHint, normalizeState, normalizeConv, makeConv, makeAppMessage, normalizeApp, windowGate, selectedPath, outboundVideoQuality, sanitizeName, rateGate, createConvergence, eyeOutputSize, backoffMs } from './call/wire.js';
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
 import { openMic } from './camera/capture.js';
 import { openCamera, addCameraView, isStereoCamera } from './inline3d-camera.js';
@@ -397,6 +397,7 @@ class Call {
       id: this.id,
       maxPeers: this.o.maxPeers,
       iceServers: this.o.iceServers,
+      videoCodec: this.o.videoCodec,
       log: (tag, obj) => this.log(tag, obj),
     });
     this.transport = t;
@@ -1286,20 +1287,15 @@ class Call {
             decoder: s.decoderImplementation || null,
           };
           tile._prevIn = { bytes: s.bytesReceived, t: s.timestamp };
-        } else if (s.type === 'outbound-rtp' && s.kind === 'video') {
-          const prev = tile._prevOut;
-          q.out = {
-            width: s.frameWidth || 0,
-            height: s.frameHeight || 0,
-            fps: s.framesPerSecond || 0,
-            codec: codecs[s.codecId] || null,
-            kbps: prev ? Math.round(((s.bytesSent - prev.bytes) * 8) / (s.timestamp - prev.t)) : null,
-            limitation: s.qualityLimitationReason || null,
-            encoder: s.encoderImplementation || null,
-          };
-          tile._prevOut = { bytes: s.bytesSent, t: s.timestamp };
         }
       });
+      if (withQuality) {
+        // The camera's outbound stream, told from the content sender's by mid (wire.js).
+        const mids = typeof this.transport.videoMids === 'function' ? this.transport.videoMids(id) : { camera: null };
+        const r = outboundVideoQuality(report, { mid: mids.camera, excludeTrackIds: contentIds, prev: tile._prevOut || null });
+        q.out = r.out;
+        tile._prevOut = r.prev;
+      }
       if (withQuality && (q.in || q.out || q.path)) {
         tile.quality = q;
         this.emit('quality', { id, ...q });

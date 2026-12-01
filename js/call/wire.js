@@ -407,6 +407,56 @@ export function selectedPath(report) {
   return { path, rttMs: rtt };
 }
 
+/**
+ * The camera's outbound video quality from one getStats() report (`quality.out`). A pair can carry
+ * TWO outbound video streams — the camera and the content sender (3D app share), which exists on
+ * every pair that negotiated it and sits idle with no track until someone shares — so "the"
+ * outbound-rtp is chosen, not taken as whichever comes last (taking the last one is what reported
+ * 0×0 at 0 fps with no encoder while the camera was sending):
+ *  1. the report whose `mid` is the camera transceiver's (`mid`), when known;
+ *  2. never one whose media source (`mediaSourceId` → media-source `trackIdentifier`; outbound-rtp
+ *     itself has no trackIdentifier in current engines) is in `excludeTrackIds` (the content track);
+ *  3. of what is left, the one that has encoded the most frames (then sent the most bytes).
+ * `prev` is the previous call's second return value (kbps needs two samples of the same stream).
+ * Pure: reads an RTCStatsReport (maplike).
+ * @param {any} report
+ * @param {{ mid?: string|null, excludeTrackIds?: Set<string>, prev?: {id: string, bytes: number, t: number}|null }} [o]
+ * @returns {{ out: { width: number, height: number, fps: number, codec: string|null, kbps: number|null, limitation: string|null, encoder: string|null, powerEfficient: boolean|null }|null, prev: {id: string, bytes: number, t: number}|null }}
+ */
+export function outboundVideoQuality(report, { mid = null, excludeTrackIds = null, prev = null } = {}) {
+  const all = [];
+  report.forEach((s) => all.push(s));
+  const byId = (id) => (id && typeof report.get === 'function' ? report.get(id) : all.find((s) => s.id === id)) || null;
+  let cands = all.filter((s) => s.type === 'outbound-rtp' && (s.kind || s.mediaType) === 'video');
+  if (mid !== null && mid !== undefined) {
+    const m = cands.filter((s) => s.mid !== undefined && String(s.mid) === String(mid));
+    if (m.length) cands = m;
+  }
+  if (excludeTrackIds && excludeTrackIds.size) {
+    cands = cands.filter((s) => {
+      const src = byId(s.mediaSourceId);
+      const tid = (src && src.trackIdentifier) || s.trackIdentifier;
+      return !(tid && excludeTrackIds.has(tid));
+    });
+  }
+  if (!cands.length) return { out: null, prev: null };
+  const s = cands.reduce((a, b) => ((b.framesEncoded || 0) > (a.framesEncoded || 0) || ((b.framesEncoded || 0) === (a.framesEncoded || 0) && (b.bytesSent || 0) > (a.bytesSent || 0)) ? b : a));
+  const src = byId(s.mediaSourceId);
+  const codec = byId(s.codecId);
+  const same = prev && prev.id === s.id && s.timestamp > prev.t;
+  const out = {
+    width: s.frameWidth || 0,
+    height: s.frameHeight || 0,
+    fps: s.framesPerSecond || (src && src.framesPerSecond) || 0,
+    codec: (codec && codec.mimeType) || null,
+    kbps: same ? Math.round(((s.bytesSent - prev.bytes) * 8) / (s.timestamp - prev.t)) : null,
+    limitation: s.qualityLimitationReason || null,
+    encoder: s.encoderImplementation || null,
+    powerEfficient: typeof s.powerEfficientEncoder === 'boolean' ? s.powerEfficientEncoder : null,
+  };
+  return { out, prev: { id: s.id, bytes: s.bytesSent || 0, t: s.timestamp } };
+}
+
 // ── routing (RFC §3) ───────────────────────────────────────────────────────────────────────
 
 /**
