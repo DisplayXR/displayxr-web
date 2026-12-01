@@ -257,10 +257,11 @@ export interface CallOptions {
   cursor?: 'depth' | PairCursorOptions;
   /**
    * Which codec your video senders ENCODE (each direction picks its own; receiving is unaffected).
-   * `'auto'` (default): VP9, except where H.264 is a hardware encoder and VP9 is not (an Android
-   * device, whose VP8 / VP9 encoders are software) and the far end can decode H.264 — then H.264,
-   * per sender and re-checked when the send size changes. `'vp9'` · `'h264'` · `'vp8'` force that
-   * codec wherever it was negotiated (for testing); otherwise the default stays.
+   * `'auto'` (default): VP9, except on an Android device where H.264 is a hardware encoder and VP9
+   * is not (VP8 / VP9 there are software) and the far end can decode H.264 — then H.264, per sender
+   * and re-checked when the send size changes. A sender that encodes no frame on H.264 falls back to
+   * VP9 within ~3 s and H.264 is not tried again in that call. `'vp9'` · `'h264'` · `'vp8'` force
+   * that codec wherever it was negotiated (for testing); otherwise VP9.
    */
   videoCodec?: 'auto' | 'vp9' | 'h264' | 'vp8';
   /** Participants INCLUDING you. Default 4, clamped to 2..4 (full mesh). */

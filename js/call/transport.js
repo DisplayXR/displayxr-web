@@ -45,7 +45,7 @@
 
 import { preferVideoCodecs, sortCodecCapabilities } from './sdp.js';
 import { backoffMs, maxBitrateKbps, DEFAULT_MAX_PEERS, MESH_HARD_CAP } from './wire.js';
-import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding } from './codec.js';
+import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding, watchEncode, canEncode, framesEncodedOf, isAndroid, ENCODE_CHECK_MS } from './codec.js';
 
 export const DEFAULT_ICE_SERVERS = Object.freeze([{ urls: 'stun:stun.l.google.com:19302' }]);
 const DISCONNECTED_GRACE_MS = 4000;
@@ -87,8 +87,9 @@ export class MeshTransport {
    * @param {(tag: string, obj: object) => void} [o.log]
    * @param {'auto'|'vp9'|'h264'|'vp8'} [o.videoCodec]  which codec each video sender encodes (call/codec.js)
    * @param {any} [o.mediaCapabilities]  injectable for tests (default navigator.mediaCapabilities)
+   * @param {boolean} [o.android]  injectable for tests (default: isAndroid(navigator))
    */
-  constructor({ signaling, id, maxPeers, iceServers, RTCPeerConnection: PC, log, unreachableMs, videoCodec, mediaCapabilities } = {}) {
+  constructor({ signaling, id, maxPeers, iceServers, RTCPeerConnection: PC, log, unreachableMs, videoCodec, mediaCapabilities, android } = {}) {
     this.unreachableMs = unreachableMs > 0 ? unreachableMs : UNREACHABLE_MS;
     this.signaling = signaling;
     this.id = id;
@@ -113,10 +114,19 @@ export class MeshTransport {
     // `encodings[0].codec` (pre-126 Chromium, other engines: then nothing is ever switched).
     this.videoCodec = normalizeVideoCodec(videoCodec);
     this.mediaCapabilities = mediaCapabilities !== undefined ? mediaCapabilities : globalThis.navigator?.mediaCapabilities || null;
+    this.android = android !== undefined ? !!android : isAndroid(globalThis.navigator);
     this._encInfo = new Map();
     this._codecUnsupported = false;
     /** @type {WeakMap<object, string|null>} the codec each sender was last set to (for the log) */
     this._sendCodec = new WeakMap();
+    // The encode watchdog (call/codec.js watchEncode): every sender switched to H.264, its peer,
+    // slot and progress; the sampling timer (runs only while something is watched); and whether
+    // H.264 already failed here (sticky for this transport: never switched to again).
+    /** @type {Map<object, {peer: string, slot: string, frames: number|null, progressAt: number}>} */
+    this._encWatch = new Map();
+    this._encTimer = null;
+    this._encChecking = false;
+    this._h264Failed = false;
   }
 
   /** Remote peers currently in the mesh (not counting this one). */
@@ -704,9 +714,10 @@ export class MeshTransport {
    * Hold resolution, drop frame rate under pressure (a halved SBS width halves each eye), and
    * share the uplink across the mesh: `maxBitrate` falls as peers join. Each video sender also
    * gets its encode codec (call/codec.js: H.264 where that is the hardware encoder and the far end
-   * can decode it, else the negotiated default), and an H.264 sender a larger budget
-   * (H264_BITRATE_FACTOR). Runs on connect, on every replaceTrack (a new camera or content size)
-   * and when peers come and go. Never throws.
+   * can decode it, else VP9 where negotiated, else the negotiated default), and an H.264 sender a
+   * larger budget (H264_BITRATE_FACTOR) and the encode watchdog (`_checkEncoders`). Runs on
+   * connect, on every replaceTrack (a new camera or content size) and when peers come and go.
+   * Never throws.
    */
   async tuneSenders() {
     const n = this.peers.size;
@@ -765,6 +776,11 @@ export class MeshTransport {
             this._sendCodec.set(s, now);
             if (was !== undefined || now) this.log('send-codec', { peer: rec.id, slot: isContent ? 'content' : 'camera', codec: now || 'default', pref: this.videoCodec });
           }
+          if (now === 'video/H264') {
+            if (!this._encWatch.has(s) || was !== now) this._watchEncoder(s, rec.id, isContent ? 'content' : 'camera');
+          } else {
+            this._encWatch.delete(s);
+          }
         } catch (err) {
           this.log('setParameters-error', { peer: rec.id, err: String(err) });
         }
@@ -782,13 +798,14 @@ export class MeshTransport {
    */
   async _pickSendCodec(sender, kbps) {
     if (this._codecUnsupported) return null;
+    const h264Failed = this._h264Failed;
     try {
       const params = sender.getParameters();
       const codecs = params && Array.isArray(params.codecs) ? params.codecs : [];
       if (!codecs.length) return null;
       let h264 = null;
       let vp9 = null;
-      if (this.videoCodec === 'auto' && findCodec(codecs, 'H264')) {
+      if (this.videoCodec === 'auto' && this.android && !h264Failed && findCodec(codecs, 'H264')) {
         const st = (sender.track && typeof sender.track.getSettings === 'function' && sender.track.getSettings()) || {};
         const size = { width: st.width | 0, height: st.height | 0, framerate: Math.round(st.frameRate || 30) };
         h264 = await this._encodingInfo(findCodec(codecs, 'H264'), { ...size, bitrate: bitrateForCodec(kbps, 'video/H264') * 1000 });
@@ -796,7 +813,7 @@ export class MeshTransport {
           vp9 = await this._encodingInfo(findCodec(codecs, 'VP9') || { mimeType: 'video/VP9' }, { ...size, bitrate: kbps * 1000 });
         }
       }
-      const name = decideSendCodec({ pref: this.videoCodec, codecs, h264, vp9 });
+      const name = decideSendCodec({ pref: this.videoCodec, codecs, h264, vp9, h264Failed, android: this.android });
       return name ? findCodec(codecs, name) : null;
     } catch (err) {
       this.log('send-codec-error', { err: String(err) });
@@ -810,12 +827,82 @@ export class MeshTransport {
     return this._encInfo.get(key);
   }
 
+  // ── the encode watchdog (call/codec.js) ─────────────────────────────────────────────────
+
+  /** Start watching a sender that was just switched to H.264 (baseline: its frames right now). */
+  _watchEncoder(sender, peer, slot) {
+    const w = { peer, slot, frames: null, progressAt: Date.now() };
+    this._encWatch.set(sender, w);
+    if (typeof sender.getStats === 'function') {
+      Promise.resolve()
+        .then(() => sender.getStats())
+        .then((r) => {
+          if (w.frames === null) w.frames = framesEncodedOf(r);
+        })
+        .catch(() => {});
+    }
+    if (!this._encTimer && !this.stopped) {
+      this._encTimer = setInterval(() => this._checkEncoders(), ENCODE_CHECK_MS);
+      this._encTimer?.unref?.(); // Node (tests): never keep the process alive
+    }
+  }
+
+  /**
+   * One watchdog pass over every H.264 sender: sample its outbound-rtp `framesEncoded` and step
+   * `watchEncode`. A sender that stopped producing frames while it could encode falls back: H.264
+   * is marked failed for this transport (sticky) and tuneSenders puts every sender on VP9. The
+   * timer stops when nothing is watched. Never throws.
+   * @param {number} [now]  injectable for tests
+   */
+  async _checkEncoders(now) {
+    if (this._encChecking) return;
+    this._encChecking = true;
+    let failed = false;
+    try {
+      for (const [s, w] of [...this._encWatch]) {
+        const rec = this.peers.get(w.peer);
+        if (this.stopped || !rec || !rec.pc || !rec.pc.getSenders().includes(s) || this._sendCodec.get(s) !== 'video/H264') {
+          this._encWatch.delete(s);
+          continue;
+        }
+        let framesEncoded = null;
+        try {
+          framesEncoded = framesEncodedOf(await s.getStats());
+        } catch {
+          /* unknown: counts as no progress */
+        }
+        const step = watchEncode(w, { now: now !== undefined ? now : Date.now(), framesEncoded, encodable: canEncode(s.track, rec.state === 'connected') });
+        w.frames = step.w.frames;
+        w.progressAt = step.w.progressAt;
+        if (step.fallback) {
+          failed = true;
+          this._h264Failed = true;
+          this._encWatch.delete(s);
+          this.log('send-codec-fallback', { peer: w.peer, slot: w.slot, from: 'video/H264', to: 'video/VP9', reason: step.fallback });
+        }
+      }
+    } finally {
+      this._encChecking = false;
+    }
+    if (failed) {
+      this._encWatch.clear();
+      await this.tuneSenders();
+    }
+    if (!this._encWatch.size && this._encTimer) {
+      clearInterval(this._encTimer);
+      this._encTimer = null;
+    }
+  }
+
   // ── teardown ────────────────────────────────────────────────────────────────────────────
 
   stop() {
     if (this.stopped) return;
     this.broadcast({ type: 'bye' });
     this.stopped = true;
+    if (this._encTimer) clearInterval(this._encTimer);
+    this._encTimer = null;
+    this._encWatch.clear();
     for (const rec of this.peers.values()) {
       this._clearTimers(rec);
       clearTimeout(rec.waitTimer);

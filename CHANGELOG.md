@@ -17,6 +17,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   the weave. Re-checked on `setCamera` and when a share starts or stops; an H.264 sender gets a
   larger bitrate budget. New option `videoCodec: 'auto' | 'vp9' | 'h264' | 'vp8'` (default
   `'auto'`; the others force a codec, for testing). See [docs/call.md § Video codecs](docs/call.md#video-codecs).
+- **Only Android switches, and an H.264 sender that encodes nothing falls back to VP9.** Chrome on
+  macOS reports H.264 as hardware (`powerEfficient`) and then encodes no frame — and the attempt
+  stops the camera delivering frames — so a desktop sender always sends VP9, set explicitly (never
+  left to the far end's answer order). An H.264 sender is watched: no new encoded frame for 2.5 s
+  while its track is live and the pair connected → back to VP9 (`send-codec-fallback`), and H.264 is
+  not retried in that call.
 - **Fix: `quality.out` reported 0×0 at 0 fps with no encoder while the camera was sending.** A pair
   that negotiated the content sender (3D app share) has a second, idle outbound video stream, and
   its report was the one read. The camera's stream is now picked by its transceiver's `mid`.

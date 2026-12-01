@@ -174,15 +174,26 @@ your camera, and your [shared app](#sharing-a-3d-app) — may switch its own enc
 
 With `videoCodec: 'auto'` (the default), a sender switches to **H.264** only when all of these hold:
 
+0. this is an Android device;
 1. H.264 was negotiated with that peer, so the far end can decode it;
 2. this device encodes H.264 at the sender's actual size in hardware
    (`navigator.mediaCapabilities.encodingInfo` says `supported` and `powerEfficient`);
 3. this device does **not** encode VP9 in hardware (a machine with a hardware VP9 encoder keeps VP9).
 
-In practice that is an Android sender: the DisplayXR Browser there encodes H.264 through the
-platform's hardware encoder, while VP8 and VP9 are software-only and compete with face tracking and
-the weave for the CPU. Desktop DisplayXR Browser builds have no H.264 encoder and keep sending VP9;
-H.264 is never *required*, so a peer that cannot decode it keeps receiving VP9. The choice is made
+That is an Android sender: the DisplayXR Browser there encodes H.264 through the platform's
+hardware encoder, while VP8 and VP9 are software-only and compete with face tracking and the weave
+for the CPU. Desktop senders always send VP9: `encodingInfo` is not proof there — Chrome on macOS
+reports H.264 `powerEfficient` (VideoToolbox), then its WebRTC encoder emits no frame and the camera
+stops delivering frames to the page, so the far end would see black for the whole call. H.264 is
+never *required*, so a peer that cannot decode it keeps receiving VP9. A sender that does not pick
+H.264 is set to VP9 explicitly (where VP9 was negotiated), never left to whatever the far end's
+answer listed first.
+
+**Encode watchdog.** After a sender switches to H.264 (on Android, or forced with
+`videoCodec: 'h264'`), its outbound `framesEncoded` is sampled every second. If no new frame is
+encoded for 2.5 s while its track is live, enabled and unmuted and the pair is connected, every
+sender goes back to VP9, `send-codec-fallback` is logged with the reason (with `debug: true`), and
+H.264 is not tried again for the rest of the call. The choice is made
 again whenever the send size changes (`setCamera`, starting or stopping a share). An H.264 sender
 gets a larger bitrate budget than VP9 (×1.4), since H.264 needs more bits for the same picture. Where
 the browser cannot select a sender codec (before Chromium 126, other engines), nothing changes.
