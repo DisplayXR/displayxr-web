@@ -7,6 +7,15 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fix: iPhone Safari stuck on "waiting for camera"
+
+- **`openCamera` no longer returns a camera that iOS has already ended.** iOS Safari runs one camera
+  at a time and ends the one in hand when another opens. With no 3D camera found, `'auto'` kept the
+  default lens and then test-opened every other lens for a side-by-side shape, ending the default
+  each time, and handed back a dead track; the call then never started (1.60.3, after the
+  cropped-pair fix stopped a "Dual" lens being taken as a pair). Probing now stops as soon as the
+  camera in hand is ended, and that camera is reopened in the usual mode.
+
 ### Camera: ask for 60 fps, not 30
 
 - **`openCamera` asks every camera for 60 fps** (`frameRate: { ideal: 60 }`: the mono open, the stereo

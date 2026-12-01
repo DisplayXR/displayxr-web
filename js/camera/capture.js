@@ -306,6 +306,19 @@ export async function openCamera(want = 'auto', o = {}) {
     }
     return r;
   };
+  // A camera in hand that the engine has ended since (iOS Safari ends it when another camera opens).
+  const ended = (r) => !!r && !!r.track && r.track.readyState === 'ended';
+  // Open the same device again in the usual mode; null if it no longer opens (the caller reports it).
+  const reopen = async (r) => {
+    stop(r);
+    try {
+      const again = await open({ ...(r.deviceId ? { deviceId: { exact: r.deviceId } } : {}), ...MONO_CONSTRAINTS });
+      return rejectOpened(again) ? null : again;
+    } catch (err) {
+      skip(r.label, err);
+      return null;
+    }
+  };
   // A track that declares itself a side-by-side pair IS one, whatever its aspect (a phone's portrait
   // eyes make a 1440x1280 pair). Shape is only the guess for an unknown device, e.g. a USB pair, and
   // only the camera's OWN shape: a 16:9 camera cropped to 3840x1080 by the engine is not a pair.
@@ -506,6 +519,14 @@ export async function openCamera(want = 'auto', o = {}) {
       log('camera-sbs', { label: r.label, width: r.width, height: r.height });
       return result(r, 'sbs');
     }
+    // An engine that runs one camera at a time (iOS Safari) ENDS the camera in hand when another
+    // opens. Probing further would only kill each lens in turn: stop here and reopen the fallback.
+    if (mono && ended(mono)) {
+      stop(r);
+      log('camera-probe-ended-fallback', { label: mono.label, by: r.label });
+      mono = await reopen(mono);
+      break;
+    }
     // No default could be used (excluded, busy): the first plain camera found is the fallback.
     if (!mono && !isPair(r)) {
       mono = await withMode(r, MONO_CONSTRAINTS);
@@ -514,6 +535,7 @@ export async function openCamera(want = 'auto', o = {}) {
     }
     stop(r);
   }
+  if (mono && ended(mono)) mono = await reopen(mono);
   if (mono) {
     if (want === 'stereo') log('camera-no-stereo', { fallback: mono.label });
     return result(mono, 'mono');
