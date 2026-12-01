@@ -5,6 +5,18 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Fix (call): a camera switch that fails no longer leaves the call without its camera
+
+- **`setCamera` now rejects when the camera cannot be opened** (`code` `camera-busy` / `no-camera`)
+  instead of resolving with a mono 0x0 result, so an app's picker can say so and keep its selection
+  on the camera that is really sending. `retryCamera` rejects the same way.
+- **The camera that was working is reopened if the attempt took it.** On a 3D phone the plain front
+  lenses are the 3D camera's pair and the head tracker holds them: opening one ended the 3D camera
+  and delivered no picture, and the call went audio-only. The previous choice is now opened again
+  (`camera-restore` in the log). `retryCamera` retries the last camera that opened.
+
 ## 1.62.0 — 2026-12-01
 
 ### Call: an Android sender encodes H.264 in hardware when the receiver can decode it (VP8/VP9 there are software-only)

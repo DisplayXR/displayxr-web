@@ -494,3 +494,21 @@ test('speaking events (a peer, and self) and quality.path / rttMs from the selec
     call.leave();
   }
 });
+
+test('setCamera: a camera that cannot be opened rejects and the working camera keeps sending', async () => {
+  const { call } = await headless({ supported: false });
+  try {
+    const a = call.localStream.getVideoTracks()[0];
+    assert.ok(a, 'starts with a camera');
+    await assert.rejects(call.setCamera(new FakeStream([])), (e) => e instanceof Error, 'a failed switch rejects (never resolves as a mono 0x0 "success")');
+    assert.equal(call.localStream.getVideoTracks()[0], a, 'the camera that worked is still the one sent');
+    assert.equal(a.readyState, 'live');
+    assert.equal(call.diagnostics().local.format, 'mono');
+    const b = new FakeStream([new FakeTrack('video')]);
+    const r = await call.setCamera(b, { format: 'mono' });
+    assert.equal(r.format, 'mono');
+    assert.equal(call.localStream.getVideoTracks()[0], b.getVideoTracks()[0], 'a camera that opens is switched to');
+  } finally {
+    call.leave();
+  }
+});
