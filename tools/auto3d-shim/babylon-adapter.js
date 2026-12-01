@@ -288,6 +288,7 @@ function dxrBabylon(core) {
         forEachBounds: (cb) => forEachBounds(st, cb),
       };
     },
+    coreSet: (st, s, ref) => coreSet(st, s, ref),
     fakeViewParams(st) { const r = rangeOf(st), v = rigFovOf(st); return { near: r.near, far: r.far, t: r.near * Math.tan(v / 2), aspect: st.L.w / (st.L.h || 1) }; },
     beforeActive(st) {
       st.L.w = realW(st.canvas); st.L.h = realH(st.canvas); st.L.pr = 1;
@@ -980,6 +981,61 @@ function dxrBabylon(core) {
         if (cb(c.x, c.y, c.z, r) === false) return;
       } catch (e) { /* a mesh mid-dispose */ }
     }
+  }
+
+  // ------------------------------------------------------------ the core surface (core.coreGlass; v0.9.3)
+  // As the three.js and PlayCanvas adapters': the subject's surface points by area, the stage left out
+  // (core.isStage), so a Babylon page gets the object test and, when it passes, the display rig. Positions and
+  // indices from the mesh's CPU copy (getVerticesData / getIndices); a skinned mesh, thin instances, or a mesh
+  // whose CPU copy was freed: its local box. World points are the scene's own (either handedness): the core
+  // measures distances from the camera position, which cameraRH leaves where it is.
+  const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
+  const coreCache = new WeakMap(); // state -> { at, key, set }
+  function coreSet(st, s, ref) {
+    const now = performance.now(), C = coreCache.get(st);
+    if (C && now - C.at < CORE_CHECK_MS) return C.set;
+    const scene = st.scene, mask = st.cam.layerMask;
+    if (!scene) return null;
+    const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    const found = [];
+    let key = '', skipped = 0, other = 0;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      try {
+        if (!m || !m.isVisible || m.visibility === 0 || m.infiniteDistance || !(m.layerMask & mask) || (typeof m.isEnabled === 'function' && !m.isEnabled())) continue;
+        if (typeof m.getTotalVertices !== 'function' || !(m.getTotalVertices() > 0) || !m.getBoundingInfo) continue;
+        const bi = m.getBoundingInfo(), bs = bi.boundingSphere, bb = bi.boundingBox;
+        if (!bs || !bb) continue;
+        const c = bs.centerWorld, r = bs.radiusWorld, ex = bb.extendSizeWorld;
+        if (!(r > 0) || !isFinite(r) || !isFinite(c.x)) continue;
+        const sg = core.isStage(c.x, c.y, c.z, r, ex.x, ex.y, ex.z, F);
+        if (sg) { skipped++; if (sg === 2 || sg === 4) other++; continue; }
+        found.push({ m, bb });
+        key += `${m.uniqueId}:${m.getTotalVertices()};`;
+      } catch (e) { /* a mesh mid-dispose */ }
+    }
+    if (C && C.key === key) { C.at = now; return C.set; }
+    const t0 = performance.now(), cands = [];
+    let boxed = 0;
+    for (const e of found) {
+      const m = e.m, wm = m.getWorldMatrix().m;
+      let P = null, I = null;
+      if (!m.skeleton && !m.hasThinInstances) {
+        try { P = m.getVerticesData('position'); I = m.getIndices(); } catch (er) { P = null; }
+      }
+      if (!P || P.length < 9) {
+        boxed++;
+        const a = e.bb.minimum, b = e.bb.maximum;
+        cands.push({ m: wm, min: [a.x, a.y, a.z], max: [b.x, b.y, b.z] });
+        continue;
+      }
+      cands.push({ m: wm, P, I: I && I.length >= 3 ? I : null, name: m.name || '' });
+    }
+    const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
+    const set = parts.length ? { parts, other, note: `${found.length} mesh(es) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
+    coreCache.set(st, { at: now, key, set });
+    return set;
   }
 
   // ------------------------------------------------------------ math

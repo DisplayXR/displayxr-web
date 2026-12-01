@@ -1,9 +1,9 @@
-// DisplayXR auto-3D 0.9.2 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.3 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap, S) {
 'use strict';
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.2'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.3'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -61,6 +61,11 @@ function dxrCore(cfg, cap, S) {
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
     glassFront: 1 / 3,   // the share of the core's DEPTH RANGE in front of the glass ...
     glassTrim: 0.05,     // ... the range taken between this percentile of the surface (by area) and its complement: a thin tail falls
+    glassInFrame: true,  // the range is taken over the part of the core that is IN THE PAGE CAMERA'S FRAME (all of it when the subject fits: no change there)
+    glassNearMax: 0.25,  // ... and the glass is never further than this x the nearest of it beyond it: that part's crossed disparity stays under this share of the viewer's IPD (0: no limit)
+    backdropDepth: 1,
+    depthBudget: 0.5,
+    glassEaseMs: 900, glassStillMs: 100,
     glassRule: 'range',  // 'surface' = the share of the surface area in front (the first cut; A/B)
     displayPivot: true, // display rig: the page's rotations pivot about the virtual display's centre (pivotOffset); false = the portal rides the page camera (0.5.4), harness A/B only
     convRoomPercentile: 0.7, // 'percentile' mode: converge at this percentile of the apparent-size-weighted in-view depths (0.5 = the median; see estimateSubjectDistance). 'fixed' mode reads it only for the scale-sanity note
@@ -508,6 +513,7 @@ function dxrCore(cfg, cap, S) {
   }
   function setEnabled(v, opts) {
     if (opts && opts.remember === false) once = !!v;
+    else if (opts && opts.host) { once = null; site.decision = v ? 'allow' : 'block'; } // the browser's own switch (hostEnabled): it has stored the choice already
     else { once = null; site.decision = v ? 'allow' : 'block'; save({ decision: site.decision }); }
     info('auto-3D', on() ? 'ON' : 'OFF', 'for', location.origin);
     if (!on() && owner) turnOff(owner, 'turned off for this site');
@@ -727,7 +733,11 @@ function dxrCore(cfg, cap, S) {
       r.position.x = r.position.y = 0; r.position.z = -dq;
       r.orientation.x = r.orientation.y = r.orientation.z = 0; r.orientation.w = 1;
       r.virtualDisplayHeight = 2 * dq * Math.tan(verticalFov / 2);
-      const dep = depthOf('display');
+      let dep = depthOf('display');
+      { const G = st.glass, B = +T.depthBudget;
+        const span = G && G.lo > 0 && G.hi > G.lo && dg > 0 ? dp * (1 / G.lo - 1 / G.hi) : 0; // the part in frame, nearest to furthest, as a share of the IPD
+        st.depthSpan = span;
+        if (B > 0 && span > B) dep *= B / span; }
       r.ipdFactor = dep * k;
       r.parallaxFactor = dep * k;
       r.perspectiveFactor = 1;
@@ -1167,17 +1177,25 @@ function dxrCore(cfg, cap, S) {
     if (!set || !set.parts || !set.parts.length) { st.glass = null; return 0; }
     const G = st.glass || (st.glass = { key: null, d: 0, buf: null, n: 0, logged: false });
     const kn = 16 * (set.parts.length + 1);
-    let same = G.set === set && G.key && G.key.length === kn;
+    let same = G.set === set && G.key && G.key.length === kn && !G.dirty, camSame = !!G.key && G.key.length === kn;
     if (!G.key || G.key.length !== kn) G.key = new Float64Array(kn);
     const K = G.key;
-    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; K[i] = vm[i]; } }
+    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; camSame = false; K[i] = vm[i]; } }
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1);
+    if (G.tv !== tanV || G.th !== tanH) { same = false; camSame = false; G.tv = tanV; G.th = tanH; }
     for (let j = 0; j < set.parts.length; j++) { const m = set.parts[j].m, o = 16 * (j + 1); for (let i = 0; i < 16; i++) { if (K[o + i] !== m[i]) { same = false; K[o + i] = m[i]; } } }
     if (same) return G.d;
+    if (G.set !== set || !(G.d > 0)) camSame = false;
+    const tNow = now();
+    if (camSame && tNow - (G.at || 0) < (+T.glassStillMs || 0)) { G.dirty = true; return G.d; }
+    const dt = tNow - (G.at || tNow); G.at = tNow; G.dirty = false;
     G.set = set;
     let total = 0;
     for (const p of set.parts) total += p.k;
     if (!G.buf || G.buf.length < total) G.buf = new Float32Array(total);
-    const z = G.buf, near = s.near || 0;
+    if (!G.bufF || G.bufF.length < total) G.bufF = new Float32Array(total);
+    const z = G.buf, zf = G.bufF, near = s.near || 0;
+    let nf = 0;
     const cp = s.cameraPose || invert4(vm), radial = T.glassMetric !== 'axial' && !!cp, cx = cp ? cp[12] : 0, cy = cp ? cp[13] : 0, cz = cp ? cp[14] : 0;
     let n = 0;
     for (const p of set.parts) {
@@ -1188,8 +1206,13 @@ function dxrCore(cfg, cap, S) {
       if (radial) {
         for (let i = 0, end = p.k * st4; i < end; i += st4) {
           const x = q[i], y = q[i + 1], w = q[i + 2];
-          const d = Math.hypot(m[0] * x + m[4] * y + m[8] * w + m[12] - cx, m[1] * x + m[5] * y + m[9] * w + m[13] - cy, m[2] * x + m[6] * y + m[10] * w + m[14] - cz);
-          if (isFinite(d)) { z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d; }
+          const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+          const d = Math.hypot(X - cx, Y - cy, Z - cz);
+          if (isFinite(d)) {
+            z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d;
+            const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+            if (vz > 0 && Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) <= vz * tanH && Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) <= vz * tanV) zf[nf++] = d;
+          }
         }
       } else
       for (let i = 0, end = p.k * st4; i < end; i += st4) {
@@ -1202,8 +1225,33 @@ function dxrCore(cfg, cap, S) {
     const gf = clamp(+T.glassFront || 1 / 3, 0.02, 0.98), tr = clamp(+T.glassTrim || 0, 0, 0.3);
     let dz;
     if (T.glassRule === 'surface') dz = selectKth(z, n, Math.min(n - 1, Math.floor(gf * (n - 1))));
-    else { const lo = selectKth(z, n, Math.floor(tr * (n - 1))), hi = selectKth(z, n, Math.floor((1 - tr) * (n - 1))); G.lo = lo; G.hi = hi; dz = lo + gf * (hi - lo); }
-    const d = Math.max(dz, 1e-6);
+    else {
+      const inF = T.glassInFrame !== false && radial && nf >= 24 && nf < n;
+      const a = inF ? zf : z, an = inF ? nf : n;
+      let lo, hi;
+      if (inF) {
+        const v = a.subarray(0, an); v.sort();
+        const pw = 2 * (1 - nf / n);
+        let tot = 0;
+        for (let i = 0; i < an; i++) tot += Math.pow(Math.max(v[i], 1e-9), -pw);
+        let acc = 0; lo = v[0]; hi = v[an - 1];
+        let gotLo = false;
+        const tl = tr * tot, th = (1 - tr) * tot;
+        for (let i = 0; i < an; i++) {
+          const wi = Math.pow(Math.max(v[i], 1e-9), -pw), nx = acc + wi;
+          if (!gotLo && nx >= tl) { lo = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((tl - acc) / wi) : v[0]; gotLo = true; }
+          if (nx >= th) { hi = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((th - acc) / wi) : v[0]; break; }
+          acc = nx;
+        }
+      } else { lo = selectKth(a, an, Math.floor(tr * (an - 1))); hi = selectKth(a, an, Math.floor((1 - tr) * (an - 1))); }
+      G.lo = lo; G.hi = hi; G.inFrame = inF ? nf / n : 1;
+      dz = lo + gf * (hi - lo);
+      const nm = +T.glassNearMax;
+      if (nm > 0 && radial && dz > lo * (1 + nm)) { dz = lo * (1 + nm); G.capped = true; } else G.capped = false;
+    }
+    let d = Math.max(dz, 1e-6);
+    const em = +T.glassEaseMs;
+    if (camSame && em > 0 && G.d > 0) d = G.d + (d - G.d) * (1 - Math.exp(-Math.max(dt, 0) / em));
     G.d = d; G.n = n;
     if (!G.logged) {
       G.logged = true;
@@ -1364,6 +1412,18 @@ function dxrCore(cfg, cap, S) {
     if (k !== 1) { o[i][12] *= k; o[i][13] *= k; o[i][14] *= k; }
     if (!none) { o[i][12] += t[0]; o[i][13] += t[1]; o[i][14] += t[2]; }
     return o[i];
+  }
+  function backdropShift(st, i) {
+    const bd = +T.backdropDepth;
+    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
+    const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
+    if (!(g > 0) || !(tv > 0)) return null;
+    const D = g + q[14] * k + bd * 2 * g * tv; // the eye to the wall
+    if (!(D > 0)) return null;
+    const o = st.bdA || (st.bdA = [0, 0]);
+    o[0] = Math.atan2(q[12] * k, D); o[1] = -Math.atan2(q[13] * k, D);
+    return o;
   }
   function eyeScale(st) {
     if (!(st.dp0 > 0) || st.morph || !st.rig || !(st.rig.type === 'display' || (st.rigs && st.rig === st.rigs.morph))) return (st.eyeK = 1);
@@ -1866,9 +1926,10 @@ function dxrCore(cfg, cap, S) {
     info, warnOnce, clamp, now, desc, realW, realH, CANVAS_W, CANVAS_H,
     newState, noteFlat, claims, considerActivation, canvasPlacement, cssEffect, flip, stand, monoDrawn, drew, yieldTo, notify, turnOff, save, standDownForGood, wake,
     realSizeFor, fitEyes, virtualizeCanvas, unvirtualizeCanvas,
-    buildRig, pivotOffset, eyePose, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
+    buildRig, pivotOffset, eyePose, backdropShift, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
     makeCover, dropCover, takeOutCover, surfaces, surfaceOf, readGlEye: surfaces.readGlEye,
     rigMode, depthOf, convSource, convText, rampK, flatNote, statusOf, setEnabled,
+    hostEnabled: (v) => { setEnabled(!!v, { host: true }); return true; },
   };
   const guard = dxrGuard(core);
   chip = dxrChip(ctl, S);
@@ -3503,7 +3564,8 @@ function dxrThree(core) {
         setEyeViewport(st, i);
         eyeBegin(st, i, cp);
         if (i === 1 && sm) sm.autoUpdate = false; // shadow maps are view-independent: render them once
-        st.call('render', scene, e);
+        const bd = backdropSet(st, scene, camera, i);
+        try { st.call('render', scene, e); } finally { backdropRestore(scene, bd); }
       }
     } finally {
       st.inEye = false;
@@ -3827,6 +3889,25 @@ function dxrThree(core) {
     tw.scissorTest = rt.scissorTest;
     return tw;
   }
+  function backdropSet(st, scene, camera, i) {
+    const br = scene.backgroundRotation, bg = scene.background;
+    if (!br || !bg || !bg.isTexture || typeof br.setFromQuaternion !== 'function' || !camera.quaternion || br.x !== 0 || br.z !== 0) return null;
+    const a = core.backdropShift(st, i);
+    if (!a) return null;
+    const Q = camera.quaternion.constructor, m = camera.matrixWorld.elements;
+    const q = st.bdQ || (st.bdQ = [new Q(), new Q(), new Q(), { x: 0, y: 1, z: 0 }]);
+    const ax = q[3], sg = core.T.backdropSign === -1 ? -1 : 1;
+    let l = Math.hypot(m[4], m[5], m[6]) || 1; ax.x = m[4] / l; ax.y = m[5] / l; ax.z = m[6] / l;
+    q[0].setFromAxisAngle(ax, sg * a[0]);
+    l = Math.hypot(m[0], m[1], m[2]) || 1; ax.x = m[0] / l; ax.y = m[1] / l; ax.z = m[2] / l;
+    q[1].setFromAxisAngle(ax, sg * a[1]);
+    q[2].setFromEuler(br);
+    const was = [br.x, br.y, br.z, br.order];
+    q[0].multiply(q[1]).multiply(q[2]);
+    br.setFromQuaternion(q[0], br.order);
+    return was;
+  }
+  function backdropRestore(scene, was) { if (was) scene.backgroundRotation.set(was[0], was[1], was[2], was[3]); }
   const mirroredPose = new Float32Array(16);
   const mirrorOf = (st) => (core.T.chainMirror === 'force' ? true : !!st.mirrorX);
   function aimEye(st, camera, eyes, i, rev) {
@@ -4472,6 +4553,39 @@ function dxrPlayCanvas(core) {
     st.clipProj = [new Float64Array(16), new Float64Array(16)]; // WebGPU: the eye projections in clip z 0..1
     updateViews(st); // before the first draw: never a frame with an unset view
     st.cam.camera.xrViews = st.views.slice();
+    hookSky(st);
+  }
+  const skyHooked = new WeakSet();
+  let skySt = null;
+  function hookSky(st) {
+    skySt = st;
+    const rd = st.app && st.app.renderer, id = rd && rd.projSkyboxId;
+    if (!id || typeof id.setValue !== 'function' || skyHooked.has(id)) return;
+    skyHooked.add(id);
+    const orig = id.setValue;
+    id.setValue = function (v) {
+      try { const m = skyProj(v); if (m) v = m; } catch (e) { /* the engine's own value */ }
+      return orig.call(this, v);
+    };
+  }
+  function skyProj(v) {
+    const st = skySt;
+    if (!st || !st.active || !st.views || !st.haveViews || !st.app) return null;
+    const i = st.views[0] && st.views[0].projMat.data === v ? 0 : st.views[1] && st.views[1].projMat.data === v ? 1 : -1;
+    if (i < 0) return null;
+    const sky = st.app.scene && st.app.scene.sky;
+    if (sky && sky.type && sky.type !== 'infinite') return null;
+    const a = core.backdropShift(st, i);
+    if (!a) return null;
+    const cy = Math.cos(a[0]), sy = Math.sin(a[0]), cx = Math.cos(a[1]), sx = Math.sin(a[1]);
+    const R = st.skyR || (st.skyR = new Float32Array(16));
+    R[0] = cy; R[1] = 0; R[2] = -sy; R[3] = 0;
+    R[4] = sy * sx; R[5] = cx; R[6] = cy * sx; R[7] = 0;
+    R[8] = sy * cx; R[9] = -sx; R[10] = cy * cx; R[11] = 0;
+    R[12] = 0; R[13] = 0; R[14] = 0; R[15] = 1;
+    const o = st.skyP || (st.skyP = [new Float32Array(16), new Float32Array(16)]);
+    mul4(v, R, o[i]);
+    return o[i];
   }
   function updateViews(st) {
     const R = st.R, local = st.cam.entity.getLocalTransform().data;
@@ -5460,6 +5574,7 @@ function dxrBabylon(core) {
         forEachBounds: (cb) => forEachBounds(st, cb),
       };
     },
+    coreSet: (st, s, ref) => coreSet(st, s, ref),
     fakeViewParams(st) { const r = rangeOf(st), v = rigFovOf(st); return { near: r.near, far: r.far, t: r.near * Math.tan(v / 2), aspect: st.L.w / (st.L.h || 1) }; },
     beforeActive(st) {
       st.L.w = realW(st.canvas); st.L.h = realH(st.canvas); st.L.pr = 1;
@@ -6024,6 +6139,55 @@ function dxrBabylon(core) {
         if (cb(c.x, c.y, c.z, r) === false) return;
       } catch (e) { /* a mesh mid-dispose */ }
     }
+  }
+
+  const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
+  const coreCache = new WeakMap(); // state -> { at, key, set }
+  function coreSet(st, s, ref) {
+    const now = performance.now(), C = coreCache.get(st);
+    if (C && now - C.at < CORE_CHECK_MS) return C.set;
+    const scene = st.scene, mask = st.cam.layerMask;
+    if (!scene) return null;
+    const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    const found = [];
+    let key = '', skipped = 0, other = 0;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      try {
+        if (!m || !m.isVisible || m.visibility === 0 || m.infiniteDistance || !(m.layerMask & mask) || (typeof m.isEnabled === 'function' && !m.isEnabled())) continue;
+        if (typeof m.getTotalVertices !== 'function' || !(m.getTotalVertices() > 0) || !m.getBoundingInfo) continue;
+        const bi = m.getBoundingInfo(), bs = bi.boundingSphere, bb = bi.boundingBox;
+        if (!bs || !bb) continue;
+        const c = bs.centerWorld, r = bs.radiusWorld, ex = bb.extendSizeWorld;
+        if (!(r > 0) || !isFinite(r) || !isFinite(c.x)) continue;
+        const sg = core.isStage(c.x, c.y, c.z, r, ex.x, ex.y, ex.z, F);
+        if (sg) { skipped++; if (sg === 2 || sg === 4) other++; continue; }
+        found.push({ m, bb });
+        key += `${m.uniqueId}:${m.getTotalVertices()};`;
+      } catch (e) { /* a mesh mid-dispose */ }
+    }
+    if (C && C.key === key) { C.at = now; return C.set; }
+    const t0 = performance.now(), cands = [];
+    let boxed = 0;
+    for (const e of found) {
+      const m = e.m, wm = m.getWorldMatrix().m;
+      let P = null, I = null;
+      if (!m.skeleton && !m.hasThinInstances) {
+        try { P = m.getVerticesData('position'); I = m.getIndices(); } catch (er) { P = null; }
+      }
+      if (!P || P.length < 9) {
+        boxed++;
+        const a = e.bb.minimum, b = e.bb.maximum;
+        cands.push({ m: wm, min: [a.x, a.y, a.z], max: [b.x, b.y, b.z] });
+        continue;
+      }
+      cands.push({ m: wm, P, I: I && I.length >= 3 ? I : null, name: m.name || '' });
+    }
+    const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
+    const set = parts.length ? { parts, other, note: `${found.length} mesh(es) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
+    coreCache.set(st, { at: now, key, set });
+    return set;
   }
 
   function mul4(a, b, o) {

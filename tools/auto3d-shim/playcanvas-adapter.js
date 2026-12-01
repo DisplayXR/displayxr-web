@@ -526,6 +526,45 @@ function dxrPlayCanvas(core) {
     st.clipProj = [new Float64Array(16), new Float64Array(16)]; // WebGPU: the eye projections in clip z 0..1
     updateViews(st); // before the first draw: never a frame with an unset view
     st.cam.camera.xrViews = st.views.slice();
+    hookSky(st);
+  }
+  // THE BACKDROP (core.backdropShift, v0.9.3): an infinite skybox is at infinity, the viewer's whole IPD behind an
+  // object on the glass. The engine draws the sky with its own projection uniform (matrix_projectionSkybox), set per
+  // view from the view's projMat (Renderer.setupViewUniforms, or inline in older 2.x): that one value is replaced,
+  // for our views only, by projection x a small rotation, the angles a wall a little behind the glass is seen at.
+  // The scene's own projection and view are untouched. A sky drawn as a mesh (dome / box) is a real place: left alone.
+  const skyHooked = new WeakSet();
+  let skySt = null;
+  function hookSky(st) {
+    skySt = st;
+    const rd = st.app && st.app.renderer, id = rd && rd.projSkyboxId;
+    if (!id || typeof id.setValue !== 'function' || skyHooked.has(id)) return;
+    skyHooked.add(id);
+    const orig = id.setValue;
+    id.setValue = function (v) {
+      try { const m = skyProj(v); if (m) v = m; } catch (e) { /* the engine's own value */ }
+      return orig.call(this, v);
+    };
+  }
+  function skyProj(v) {
+    const st = skySt;
+    if (!st || !st.active || !st.views || !st.haveViews || !st.app) return null;
+    const i = st.views[0] && st.views[0].projMat.data === v ? 0 : st.views[1] && st.views[1].projMat.data === v ? 1 : -1;
+    if (i < 0) return null;
+    const sky = st.app.scene && st.app.scene.sky;
+    if (sky && sky.type && sky.type !== 'infinite') return null;
+    const a = core.backdropShift(st, i);
+    if (!a) return null;
+    // R = Ry(a0) x Rx(a1), column-major; out = P x R
+    const cy = Math.cos(a[0]), sy = Math.sin(a[0]), cx = Math.cos(a[1]), sx = Math.sin(a[1]);
+    const R = st.skyR || (st.skyR = new Float32Array(16));
+    R[0] = cy; R[1] = 0; R[2] = -sy; R[3] = 0;
+    R[4] = sy * sx; R[5] = cx; R[6] = cy * sx; R[7] = 0;
+    R[8] = sy * cx; R[9] = -sx; R[10] = cy * cx; R[11] = 0;
+    R[12] = 0; R[13] = 0; R[14] = 0; R[15] = 1;
+    const o = st.skyP || (st.skyP = [new Float32Array(16), new Float32Array(16)]);
+    mul4(v, R, o[i]);
+    return o[i];
   }
   // Each render: the eyes from THIS frame's camera (prerender runs after the page's update, before
   // the engine syncs the hierarchy). A RenderView's pose is composed with the camera node's PARENT

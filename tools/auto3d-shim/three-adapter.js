@@ -1113,7 +1113,8 @@ function dxrThree(core) {
         setEyeViewport(st, i);
         eyeBegin(st, i, cp);
         if (i === 1 && sm) sm.autoUpdate = false; // shadow maps are view-independent: render them once
-        st.call('render', scene, e);
+        const bd = backdropSet(st, scene, camera, i);
+        try { st.call('render', scene, e); } finally { backdropRestore(scene, bd); }
       }
     } finally {
       st.inEye = false;
@@ -1548,6 +1549,28 @@ function dxrThree(core) {
     tw.scissorTest = rt.scissorTest;
     return tw;
   }
+  // THE BACKDROP (core.backdropShift): a scene.background texture is at infinity; for this eye's draw it is turned
+  // (scene.backgroundRotation, three r162+) by the angles a wall a little behind the glass would be seen at, and
+  // put back after the draw. A page whose own rotation is not about the vertical is left alone.
+  function backdropSet(st, scene, camera, i) {
+    const br = scene.backgroundRotation, bg = scene.background;
+    if (!br || !bg || !bg.isTexture || typeof br.setFromQuaternion !== 'function' || !camera.quaternion || br.x !== 0 || br.z !== 0) return null;
+    const a = core.backdropShift(st, i);
+    if (!a) return null;
+    const Q = camera.quaternion.constructor, m = camera.matrixWorld.elements;
+    const q = st.bdQ || (st.bdQ = [new Q(), new Q(), new Q(), { x: 0, y: 1, z: 0 }]);
+    const ax = q[3], sg = core.T.backdropSign === -1 ? -1 : 1;
+    let l = Math.hypot(m[4], m[5], m[6]) || 1; ax.x = m[4] / l; ax.y = m[5] / l; ax.z = m[6] / l;
+    q[0].setFromAxisAngle(ax, sg * a[0]);
+    l = Math.hypot(m[0], m[1], m[2]) || 1; ax.x = m[0] / l; ax.y = m[1] / l; ax.z = m[2] / l;
+    q[1].setFromAxisAngle(ax, sg * a[1]);
+    q[2].setFromEuler(br);
+    const was = [br.x, br.y, br.z, br.order];
+    q[0].multiply(q[1]).multiply(q[2]);
+    br.setFromQuaternion(q[0], br.order);
+    return was;
+  }
+  function backdropRestore(scene, was) { if (was) scene.backgroundRotation.set(was[0], was[1], was[2], was[3]); }
   // An eye camera aimed from the page camera, as renderStereo does it. A chain that mirrors its
   // picture (st.mirrorX) gets the eye S·E·S; the display rig's pivot offset (in the page camera's own
   // axes, which are not mirrored) is kept as it was.

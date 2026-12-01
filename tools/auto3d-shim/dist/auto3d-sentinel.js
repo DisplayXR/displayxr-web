@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.2 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.3 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap) {
 'use strict';
 function dxrSentinel(cfg, cap) {
@@ -55,6 +55,15 @@ function dxrSentinel(cfg, cap) {
   let core = null;     // what dxrCore returned, once loaded
   let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
+
+  function onHost(m) {
+    if (!m || typeof m.enabled !== 'boolean') return false;
+    if (core && typeof core.hostEnabled === 'function') { try { return !!core.hostEnabled(m.enabled); } catch (e) { return false; } }
+    if (m.enabled) return !blocked && !done;
+    if (!done) { done = true; disarm(); }
+    return true;
+  }
+  if (typeof cap.listen === 'function') { try { cap.listen(onHost); } catch (e) { /* an older browser: its switch reloads */ } }
 
   let opted = false;
   function optedOut() {

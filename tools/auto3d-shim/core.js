@@ -125,6 +125,26 @@ function dxrCore(cfg, cap, S) {
     glassTrim: 0.05,     // ... the range taken between this percentile of the surface (by area) and its complement: a thin tail falls
                          // outside it. (Panel 2026-11-27, a watch: a third of the surface AREA put the glass on the dial, the
                          // bracelet all behind, because most of its area is in the case, hidden movement included.)
+    // COMFORT WHEN THE PAGE CAMERA MOVES IN (v0.9.3, testers 2026-11-30: "zooming in gets uncomfortable because the
+    // convergence doesn't follow what you're looking at"). The third was taken over the WHOLE subject, wherever the
+    // camera stood: zoomed in on one part, the part in view could sit most of a screen height in front of the glass.
+    glassInFrame: true,  // the range is taken over the part of the core that is IN THE PAGE CAMERA'S FRAME (all of it when the subject fits: no change there)
+    glassNearMax: 0.25,  // ... and the glass is never further than this x the nearest of it beyond it: that part's crossed disparity stays under this share of the viewer's IPD (0: no limit)
+    // THE BACKDROP (v0.9.3, both testers on a helmet in a photographed hall: "the background has far too much depth").
+    // A scene.background texture is at infinity: on the display rig that is the viewer's whole IPD of disparity
+    // behind an object on the glass. It is drawn as a wall this many portal heights behind the glass instead
+    // (each eye's background turned by the angle that wall would be seen at). 0: at infinity, as before.
+    backdropDepth: 1,
+    // THE DEPTH BUDGET (v0.9.3). True perspective has no limit: with the page camera close to a deep subject, the part
+    // in frame spans more disparity than at the author's framing (a diorama at rest: 0.4 of the IPD; zoomed in: 0.7+).
+    // The stereo (and look-around, one joint factor) is scaled down only by what the part in frame exceeds this share
+    // of the IPD by, nearest to furthest; at or under it the portal is the true one. 0: no budget.
+    depthBudget: 0.5,
+    // THE GLASS MOVES WITH THE CAMERA, NOT WITH THE SUBJECT (v0.9.3, panel 2026-11-30, an animated diorama at full
+    // zoom: "the focus is hunting a bit"). When the page camera moves the glass follows in that frame. When only the
+    // subject moves (an animation, a part passing close to the camera) it is re-read at most every glassStillMs and
+    // eased to with this time constant: a moving part never jolts the picture's scale.
+    glassEaseMs: 900, glassStillMs: 100,
     glassRule: 'range',  // 'surface' = the share of the surface area in front (the first cut; A/B)
     displayPivot: true, // display rig: the page's rotations pivot about the virtual display's centre (pivotOffset); false = the portal rides the page camera (0.5.4), harness A/B only
     convRoomPercentile: 0.7, // 'percentile' mode: converge at this percentile of the apparent-size-weighted in-view depths (0.5 = the median; see estimateSubjectDistance). 'fixed' mode reads it only for the scale-sanity note
@@ -744,6 +764,7 @@ function dxrCore(cfg, cap, S) {
   // document only and saves nothing.
   function setEnabled(v, opts) {
     if (opts && opts.remember === false) once = !!v;
+    else if (opts && opts.host) { once = null; site.decision = v ? 'allow' : 'block'; } // the browser's own switch (hostEnabled): it has stored the choice already
     else { once = null; site.decision = v ? 'allow' : 'block'; save({ decision: site.decision }); }
     info('auto-3D', on() ? 'ON' : 'OFF', 'for', location.origin);
     if (!on() && owner) turnOff(owner, 'turned off for this site');
@@ -1076,7 +1097,11 @@ function dxrCore(cfg, cap, S) {
       r.position.x = r.position.y = 0; r.position.z = -dq;
       r.orientation.x = r.orientation.y = r.orientation.z = 0; r.orientation.w = 1;
       r.virtualDisplayHeight = 2 * dq * Math.tan(verticalFov / 2);
-      const dep = depthOf('display');
+      let dep = depthOf('display');
+      { const G = st.glass, B = +T.depthBudget;
+        const span = G && G.lo > 0 && G.hi > G.lo && dg > 0 ? dp * (1 / G.lo - 1 / G.hi) : 0; // the part in frame, nearest to furthest, as a share of the IPD
+        st.depthSpan = span;
+        if (B > 0 && span > B) dep *= B / span; }
       r.ipdFactor = dep * k;
       r.parallaxFactor = dep * k;
       r.perspectiveFactor = 1;
@@ -1684,17 +1709,26 @@ function dxrCore(cfg, cap, S) {
     // overflows to Infinity and then always matches: the glass froze under a zoom, panel 2026-11-27).
     const G = st.glass || (st.glass = { key: null, d: 0, buf: null, n: 0, logged: false });
     const kn = 16 * (set.parts.length + 1);
-    let same = G.set === set && G.key && G.key.length === kn;
+    let same = G.set === set && G.key && G.key.length === kn && !G.dirty, camSame = !!G.key && G.key.length === kn;
     if (!G.key || G.key.length !== kn) G.key = new Float64Array(kn);
     const K = G.key;
-    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; K[i] = vm[i]; } }
+    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; camSame = false; K[i] = vm[i]; } }
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1);
+    if (G.tv !== tanV || G.th !== tanH) { same = false; camSame = false; G.tv = tanV; G.th = tanH; }
     for (let j = 0; j < set.parts.length; j++) { const m = set.parts[j].m, o = 16 * (j + 1); for (let i = 0; i < 16; i++) { if (K[o + i] !== m[i]) { same = false; K[o + i] = m[i]; } } }
     if (same) return G.d;
+    if (G.set !== set || !(G.d > 0)) camSame = false;
+    // only the subject moved: not more often than glassStillMs
+    const tNow = now();
+    if (camSame && tNow - (G.at || 0) < (+T.glassStillMs || 0)) { G.dirty = true; return G.d; }
+    const dt = tNow - (G.at || tNow); G.at = tNow; G.dirty = false;
     G.set = set;
     let total = 0;
     for (const p of set.parts) total += p.k;
     if (!G.buf || G.buf.length < total) G.buf = new Float32Array(total);
-    const z = G.buf, near = s.near || 0;
+    if (!G.bufF || G.bufF.length < total) G.bufF = new Float32Array(total);
+    const z = G.buf, zf = G.bufF, near = s.near || 0;
+    let nf = 0;
     const cp = s.cameraPose || invert4(vm), radial = T.glassMetric !== 'axial' && !!cp, cx = cp ? cp[12] : 0, cy = cp ? cp[13] : 0, cz = cp ? cp[14] : 0;
     let n = 0;
     for (const p of set.parts) {
@@ -1709,8 +1743,14 @@ function dxrCore(cfg, cap, S) {
         // camera stands or looks (inside the subject, past it, away from it).
         for (let i = 0, end = p.k * st4; i < end; i += st4) {
           const x = q[i], y = q[i + 1], w = q[i + 2];
-          const d = Math.hypot(m[0] * x + m[4] * y + m[8] * w + m[12] - cx, m[1] * x + m[5] * y + m[9] * w + m[13] - cy, m[2] * x + m[6] * y + m[10] * w + m[14] - cz);
-          if (isFinite(d)) { z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d; }
+          const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+          const d = Math.hypot(X - cx, Y - cy, Z - cz);
+          if (isFinite(d)) {
+            z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d;
+            // in the page camera's frame?
+            const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+            if (vz > 0 && Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) <= vz * tanH && Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) <= vz * tanV) zf[nf++] = d;
+          }
         }
       } else
       for (let i = 0, end = p.k * st4; i < end; i += st4) {
@@ -1723,11 +1763,42 @@ function dxrCore(cfg, cap, S) {
     const gf = clamp(+T.glassFront || 1 / 3, 0.02, 0.98), tr = clamp(+T.glassTrim || 0, 0, 0.3);
     let dz;
     if (T.glassRule === 'surface') dz = selectKth(z, n, Math.min(n - 1, Math.floor(gf * (n - 1))));
-    else { const lo = selectKth(z, n, Math.floor(tr * (n - 1))), hi = selectKth(z, n, Math.floor((1 - tr) * (n - 1))); G.lo = lo; G.hi = hi; dz = lo + gf * (hi - lo); }
+    else {
+      // The part in frame, when some of the subject is out of it (and enough of it is in to measure).
+      const inF = T.glassInFrame !== false && radial && nf >= 24 && nf < n;
+      const a = inF ? zf : z, an = inF ? nf : n;
+      let lo, hi;
+      if (inF) {
+        // BY WHAT IS ON SCREEN: the points are spread by surface area, and a near part fills far more of the frame
+        // than its area says (a wall the camera stands against is a handful of points and half the picture). Each
+        // point weighs 1 / d^2 (its apparent size), the more so the less of the subject is in frame: with all of it
+        // in frame the weights are equal, the rule as it was.
+        const v = a.subarray(0, an); v.sort();
+        const pw = 2 * (1 - nf / n);
+        let tot = 0;
+        for (let i = 0; i < an; i++) tot += Math.pow(Math.max(v[i], 1e-9), -pw);
+        // (between two points: in proportion, so the range does not step from one sample to the next)
+        let acc = 0; lo = v[0]; hi = v[an - 1];
+        let gotLo = false;
+        const tl = tr * tot, th = (1 - tr) * tot;
+        for (let i = 0; i < an; i++) {
+          const wi = Math.pow(Math.max(v[i], 1e-9), -pw), nx = acc + wi;
+          if (!gotLo && nx >= tl) { lo = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((tl - acc) / wi) : v[0]; gotLo = true; }
+          if (nx >= th) { hi = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((th - acc) / wi) : v[0]; break; }
+          acc = nx;
+        }
+      } else { lo = selectKth(a, an, Math.floor(tr * (an - 1))); hi = selectKth(a, an, Math.floor((1 - tr) * (an - 1))); }
+      G.lo = lo; G.hi = hi; G.inFrame = inF ? nf / n : 1;
+      dz = lo + gf * (hi - lo);
+      const nm = +T.glassNearMax;
+      if (nm > 0 && radial && dz > lo * (1 + nm)) { dz = lo * (1 + nm); G.capped = true; } else G.capped = false;
+    }
     // Not clamped by the page's clip planes: the glass is a place in the scene, and a page that moves
     // its far plane about (the supersplat viewer in fly mode sets far 0.01 for moments) dragged it to
     // 0.009 units: the whole scene shrank into the distance and came back (panel 2026-11-27).
-    const d = Math.max(dz, 1e-6);
+    let d = Math.max(dz, 1e-6);
+    const em = +T.glassEaseMs;
+    if (camSame && em > 0 && G.d > 0) d = G.d + (d - G.d) * (1 - Math.exp(-Math.max(dt, 0) / em));
     G.d = d; G.n = n;
     if (!G.logged) {
       G.logged = true;
@@ -1937,6 +2008,23 @@ function dxrCore(cfg, cap, S) {
     if (k !== 1) { o[i][12] *= k; o[i][13] *= k; o[i][14] *= k; }
     if (!none) { o[i][12] += t[0]; o[i][13] += t[1]; o[i][14] += t[2]; }
     return o[i];
+  }
+  // THE BACKDROP (T.backdropDepth): the angles [about the page camera's up, about its right] by which eye i's
+  // background at infinity is turned so that it is seen as a wall T.backdropDepth portal heights behind the
+  // glass. The eye's own place (stereo AND look-around), so the wall behaves as a real one; null: leave it.
+  // Display rig only, and as the depth fade brings the eyes onto the page camera the angles go to that
+  // camera's own (the nominal viewer's), the same for both eyes.
+  function backdropShift(st, i) {
+    const bd = +T.backdropDepth;
+    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
+    const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
+    if (!(g > 0) || !(tv > 0)) return null;
+    const D = g + q[14] * k + bd * 2 * g * tv; // the eye to the wall
+    if (!(D > 0)) return null;
+    const o = st.bdA || (st.bdA = [0, 0]);
+    o[0] = Math.atan2(q[12] * k, D); o[1] = -Math.atan2(q[13] * k, D);
+    return o;
   }
   // The live portal distance over the one the rig was pushed at (buildRigMode, T.zoomLocal): read from
   // the page camera AS IT IS NOW (the adapters call eyePose while they compose a frame, after the
@@ -2647,9 +2735,13 @@ function dxrCore(cfg, cap, S) {
     info, warnOnce, clamp, now, desc, realW, realH, CANVAS_W, CANVAS_H,
     newState, noteFlat, claims, considerActivation, canvasPlacement, cssEffect, flip, stand, monoDrawn, drew, yieldTo, notify, turnOff, save, standDownForGood, wake,
     realSizeFor, fitEyes, virtualizeCanvas, unvirtualizeCanvas,
-    buildRig, pivotOffset, eyePose, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
+    buildRig, pivotOffset, eyePose, backdropShift, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
     makeCover, dropCover, takeOutCover, surfaces, surfaceOf, readGlEye: surfaces.readGlEye,
     rigMode, depthOf, convSource, convText, rampK, flatNote, statusOf, setEnabled,
+    // THE BROWSER'S SWITCH, LIVE (v0.9.3; cap.listen, sentinel.js): 3D on / off for this site from the browser's
+    // shortcut, bubble or menu, applied to the document as it stands (the depth fades to the page's own picture,
+    // or back) instead of a reload. On while already on = look again (setEnabled wakes every canvas).
+    hostEnabled: (v) => { setEnabled(!!v, { host: true }); return true; },
   };
   const guard = dxrGuard(core);
   chip = dxrChip(ctl, S);
