@@ -176,7 +176,8 @@ export default function cases({ P, NEW, hasSog, SOG_DIR }) {
       async run(page, h) {
         const q = `(() => { const A = window.__dxrAuto3D; if (!A) return null; const S = A.state(), R = S.renderers.find((x) => x.active); return R ? { mode: S.rigMode, src: R.convergenceSource, ng: R.nearGuard, rig: R.rigNow, scale: R.rigScale } : null; })()`;
         await page.waitForFunction(`(() => { const A = window.__dxrAuto3D; if (!A) return false; const S = A.state(), R = S.renderers.find((x) => x.active); return !!(R && R.rigScale && S.rigMode === 'camera' && R.rigNow && R.rigNow.ipd > 0.99); })()`, { timeout: 30000, polling: 100 });
-        const rest = await page.evaluate(q);
+        let rest = null; // settled: the full separation on two reads (a fade may start again right after the scale is decided)
+        for (let i = 0, ok = 0; i < 20 && ok < 2; i++) { await h.sleep(200); rest = await page.evaluate(q); ok = rest && rest.rig && rest.rig.ipd > 0.99 ? ok + 1 : 0; }
         await page.waitForFunction('window.__zoomed', { timeout: 30000, polling: 100 });
         let r = null;
         for (let i = 0; i < 40; i++) { await h.sleep(250); r = await page.evaluate(q); if (i > 8 && r && r.rig && (L === 0 || (r.ng && Math.abs(r.ng.k - r.ng.to) < 1e-3 && Math.abs(r.rig.ipd - r.ng.k) < 1e-3))) break; }
