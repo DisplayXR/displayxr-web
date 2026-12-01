@@ -24,7 +24,7 @@ const page = await (await browser.createBrowserContext()).newPage();
 await page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1 });
 const log = [];
 page.on('console', (m) => { const t = m.text(); if (/dxr-auto3d|gsplat surface/.test(t)) log.push(t.slice(0, 400)); });
-await page.evaluateOnNewDocument(`window.__dxrAuto3DTestCfg = { rig: 'auto', coreGlass: true, guardFps: 0 }; window.__fakeXROpts = {};`);
+await page.evaluateOnNewDocument(`window.__dxrAuto3DTestCfg = { rig: 'auto', coreGlass: true, guardFps: 0 }; window.__fakeXROpts = {}; window.__dxrDbgNear = 1;`);
 await page.evaluateOnNewDocument(FAKE);
 await page.evaluateOnNewDocument(DEV);
 try { await page.goto(url, { waitUntil: 'load', timeout: 60000 }); } catch (e) { console.log('goto:', String(e.message).slice(0, 200)); }
@@ -35,7 +35,7 @@ for (const f of page.frames()) {
     const s = await f.evaluate(() => {
       const A = window.__dxrAuto3D; if (!A) return null;
       const S = A.state();
-      return { url: location.href.slice(0, 120), rigMode: S.rigMode, engines: S.engines, renderers: S.renderers.map((r) => ({ active: r.active, engine: r.engine, src: r.convergenceSource, via: r.convergenceVia, conv: r.convergence, open: r.openLatched, openWhy: r.openWhy, verdict: r.verdict, overlay: r.overlayTracked, glass: r.glass, scale: r.rigScale, flat: r.flatReason, real: r.real, eye: r.eye, stats: r.stats, renderer: r.renderer, clearPath: r.clearPath, gpuChain: r.gpuChain, ppSubs: r.ppSubs, ppTarget: r.ppTarget, gpuUnsplit: r.gpuUnsplit })) };
+      return { url: location.href.slice(0, 120), rigMode: S.rigMode, engines: S.engines, renderers: S.renderers.map((r) => ({ nearGuard: r.nearGuard, active: r.active, engine: r.engine, src: r.convergenceSource, via: r.convergenceVia, conv: r.convergence, open: r.openLatched, openWhy: r.openWhy, verdict: r.verdict, overlay: r.overlayTracked, glass: r.glass, scale: r.rigScale, flat: r.flatReason, real: r.real, eye: r.eye, stats: r.stats, renderer: r.renderer, clearPath: r.clearPath, gpuChain: r.gpuChain, ppSubs: r.ppSubs, ppTarget: r.ppTarget, gpuUnsplit: r.gpuUnsplit })) };
     });
     if (s && (s.renderers.length || s.engines.length)) states.push(s);
   } catch (e) { /* cross-origin frame gone */ }

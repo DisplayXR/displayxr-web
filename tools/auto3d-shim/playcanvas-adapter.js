@@ -301,6 +301,7 @@ function dxrPlayCanvas(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    nearSet: (st) => nearSet(st),
     fakeViewParams(st) { const p = pageCam(st); return { near: p.near, far: p.far, t: p.near * Math.tan(p.vfov / 2), aspect: p.aspect }; },
     beforeActive(st) {
       // The canvas still holds the page's mono store here: a page that sizes it by writing
@@ -1382,6 +1383,68 @@ function dxrPlayCanvas(core) {
   }
   function st0AssetResource(g) {
     try { const a = typeof g.asset === 'object' ? g.asset : null; return a && a.resource ? a.resource : null; } catch (e) { return null; }
+  }
+  // Real points of a world (core.nearGuardK): the centres of the splats the camera draws. Listed again every
+  // second; the world matrices are the live ones.
+  //   - kept on the CPU by the engine: read in place (splatCentres);
+  //   - a COMPRESSED splat (SOG), alone or as the files of a streamed octree (levels of detail): the engine frees the
+  //     centres once its sorter has them. Its own generateCenters() (one quad draw and a read-back of the positions)
+  //     is asked again, OUTSIDE the frame, one file at a time and only for a file that has been loaded for two
+  //     seconds (the engine's own call is long done); a thinned copy is kept and the engine's field is put back
+  //     as it was.
+  const nearCache = new WeakMap(), nearPts = new WeakMap(), nearSeen = new WeakMap();
+  let nearBusy = false;
+  function sogCentres(R, now) {
+    const got = nearPts.get(R);
+    if (got) return got.pts;
+    const d = R && R.gsplatData;
+    if (!d || d.destroyed || typeof d.generateCenters !== 'function' || !('_centers' in d)) return null;
+    const t0 = nearSeen.get(R);
+    if (!t0) { nearSeen.set(R, now); return null; }
+    if (now - t0 < 2000 || nearBusy) return null;
+    nearBusy = true;
+    const slot = { pts: null };
+    nearPts.set(R, slot);
+    setTimeout(async () => {
+      try {
+        const prev = d._centers;
+        if (!prev) await d.generateCenters();
+        const c = d._centers;
+        if (!prev) d._centers = null;
+        if (c && c.length >= 48 && !d.destroyed) {
+          const n = Math.floor(c.length / 3), step = Math.max(1, Math.ceil(n / 60000)), k = Math.floor(n / step), out = new Float32Array(k * 3);
+          for (let a = 0; a < k; a++) { const b = a * step * 3; out[a * 3] = c[b]; out[a * 3 + 1] = c[b + 1]; out[a * 3 + 2] = c[b + 2]; }
+          slot.pts = out;
+        }
+      } catch (e) { warnOnce('near-sog', 'near guard: the engine could not give the splat centres again', e); }
+      nearBusy = false;
+    }, 0);
+    return null;
+  }
+  function nearSet(st) {
+    const now = performance.now();
+    let C = nearCache.get(st);
+    if (!C || now - C.at > 1000) {
+      C = { at: now, list: [] };
+      const camLayers = st.cam.layers;
+      for (const g of st.app.root.findComponents('gsplat')) {
+        if (!g.enabled || !g.entity.enabled || !layersMeet(g.layers, camLayers)) continue;
+        const ctr = splatCentres(g);
+        if (ctr) { C.list.push({ g, pts: ctr, k: Math.floor(ctr.length / 3), stride: 3 }); continue; }
+        let R = null, files = null;
+        try { R = g.resource || g._resource || null; const o = R && R.octree; files = o && o.fileResources && typeof o.fileResources.values === 'function' ? Array.from(o.fileResources.values()) : null; } catch (e) { R = null; files = null; }
+        for (const fr of files || (R ? [R] : [])) {
+          if (!fr) continue;
+          let c = null;
+          try { c = sogCentres(fr, now); } catch (e) { c = null; }
+          if (c) C.list.push({ g, pts: c, k: Math.floor(c.length / 3), stride: 3 });
+        }
+      }
+      nearCache.set(st, C);
+    }
+    if (!C.list.length) return null;
+    for (const p of C.list) p.m = p.g.entity.getWorldTransform().data;
+    return { parts: C.list };
   }
   function coreSet(st, s, ref) {
     const now = performance.now(), C = coreCache.get(st);

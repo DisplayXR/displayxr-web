@@ -32,6 +32,8 @@ asset.ready(() => {
   const c = new pc.Vec3(); m.transformPoint(bb.center, c);
   const r = bb.halfExtents.length();
   const d = 2.5 * r;
+  // ?inside=1: the camera stands at the middle of the splat (a world walked through: cases/comfort.mjs)
+  if (new URLSearchParams(location.search).get('inside')) { camera.setPosition(c.x, c.y, c.z); camera.camera.nearClip = 0.01; camera.camera.farClip = 1000; window.__splatReady = true; return; }
   camera.setPosition(c.x, c.y, c.z + d);
   camera.lookAt(c);
   camera.camera.nearClip = d * 0.01; camera.camera.farClip = d * 10;

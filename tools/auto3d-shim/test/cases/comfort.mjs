@@ -13,7 +13,7 @@ const CFG = { rig: 'auto', coreGlass: true, eyeScale: 1 };
 const snap = `(() => { const S = window.__dxrAuto3D.state(), R = S.renderers.find((x) => x.active) || {}; return { mode: S.rigMode, glass: R.glass, rigNow: R.rigNow, span: R.depthSpan, verdict: R.verdict }; })()`;
 const waitRig = (mode) => `(() => { const A = window.__dxrAuto3D; if (!A) return false; const S = A.state(), R = S.renderers.find((x) => x.active); return !!(R && R.rigScale && R.verdict && S.rigMode === ${JSON.stringify(mode)} && R.rigNow && R.rigNow.ipd > 0.99); })()`;
 
-export default function cases({ P, NEW }) {
+export default function cases({ P, NEW, hasSog, SOG_DIR }) {
   const TT = P + 'three-turntable.html?still=1';
   const base = { shim: NEW, expect: 'convert', fovDeg: 30, cfg: CFG, fake: FAKE };
   return [
@@ -123,5 +123,27 @@ export default function cases({ P, NEW }) {
         t('the glass is a third into the subject, nearer than the target', s && s.glass && s.glass.d < 8 && s.glass.d > 5.5, JSON.stringify(s && s.glass && { d: s.glass.d, lo: s.glass.lo, hi: s.glass.hi }));
       },
     },
+    // THE NEAR GUARD OF A WORLD: the camera inside a compressed splat (the engine frees its centres; they are asked
+    // again, nearSet). The focus is set far and the limit low, so that the test does not depend on the scene's size.
+    ...[[0.005, 'comfort-near-guard', 'a world (camera inside a splat), content in frame nearer than the limit: the eye separation is scaled to hold it at the limit'], [0, 'comfort-near-guard-off', 'the same, nearGuard 0: the full separation']].map(([L, id, name]) => ({
+      shim: NEW, expect: 'convert', fovDeg: 50, id, name, url: P + 'pc-gsplat.html?inside=1', ready: 'window.__splatReady', cfg: { rig: 'auto', nearGuard: L, openSceneConvM: 1000 }, fake: FAKE,
+      skip: hasSog ? null : `no ports_25.sog in ${SOG_DIR}`,
+      async run(page, h) {
+        const q = `(() => { const A = window.__dxrAuto3D; if (!A) return null; const R = A.state().renderers.find((x) => x.active); return R ? { src: R.convergenceSource, ng: R.nearGuard, rig: R.rigNow } : null; })()`;
+        let r = null;
+        for (let i = 0; i < 80; i++) { r = await page.evaluate(q); if (r && r.src === 'fixed' && r.rig && r.rig.ipd > 0 && (L === 0 ? i > 30 : r.ng && r.ng.z > 0 && Math.abs(r.ng.k - r.ng.to) < 1e-3 && Math.abs(r.rig.ipd - r.ng.k) < 1e-3)) break; await h.sleep(250); }
+        return r;
+      },
+      check(r, t) {
+        t('converted', r.ok, `${r.ms} ms`);
+        const p = { src: r.src, ng: r.ng, rig: r.rig };
+        t('a world: fixed focus', p && p.src === 'fixed', JSON.stringify(p));
+        if (!p || !p.rig || (L > 0 && !p.ng)) { t("state read", false, JSON.stringify(p)); return; }
+        if (L === 0) { t('guard off: the full eye separation', Math.abs(p.rig.ipd - 1) < 1e-3, JSON.stringify(p)); return; }
+        const dv = 0.5 * (1 / p.ng.z - p.rig.diopters), want = dv > L ? L / dv : 1;
+        t('the splat centres were read (thousands of points in frame)', p.ng.inFrame > 1000 && p.ng.z > 0, JSON.stringify(p.ng));
+        t('content nearer than the limit: the separation is scaled so that it stands at the limit', want < 0.95 && Math.abs(p.rig.ipd - want) < 0.02 && Math.abs(p.rig.ipd * dv - L) < 0.01, JSON.stringify({ ...p, dv, want }));
+      },
+    })),
   ];
 }

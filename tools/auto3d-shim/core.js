@@ -135,6 +135,14 @@ function dxrCore(cfg, cap, S) {
     globeFocusFollow: true, // globe: the focus is moved with the page camera before the frame's first sheared draw (globe-adapter.js onCamera); false: the previous frame's focus, one frame late (the route's first cut; A/B)
     globeLabels: true,   // globe: screen-space labels / icons drawn after the world are raised to the nearest surface in their screen band (gl-tap.js labels); false: at the glass (the route's first cut; A/B)
     glassMetric: 'radial', morphMs: 700,        // a rig change after go-live is a MORPH of this length (rigMorph); 0: a cut
+    // THE NEAR GUARD OF A WORLD (v0.9.3, a tester walking through scanned places, 2026-11-30: "things I pass close
+    // to come out too far, it is hard to look at"). A world keeps one focus (T.openSceneConvM) and never hunts; what
+    // comes nearer than it is in FRONT of the glass, by depth x 0.5 x (1/z - 1/focus) of the viewer's IPD. When the
+    // nearest content in frame (the adapter's nearSet: real points, the low T.nearGuardPct of their depths) would
+    // pass nearGuard of the IPD, the eye separation and the look-around are scaled down together so that it sits AT
+    // that limit: fast (nearGuardDropMs), and back slowly once it is gone (nearGuardRiseMs). The focus, the scale
+    // and the page's controls are untouched. 0: off. An engine with no points to read is left as it was.
+    nearGuard: 0.5, nearGuardPct: 0.02, nearGuardDropMs: 150, nearGuardRiseMs: 1500, nearGuardEveryFrames: 6,
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
     // THE FOCUS AT THE LABELS (v0.9.3, a tester on an annotated model, 2026-11-30: "the labels do not sit on their
     // points"). A page element is drawn by the browser ON the glass, whatever it is pinned to: it can only meet its
@@ -362,6 +370,7 @@ function dxrCore(cfg, cap, S) {
   //                               The open scene then latches at once with that reason (fixed focus, real
   //                               scale, camera rig: one rig per page), with no estimator and no object test
   //   coreSet(s, ref)?         -> OPTIONAL: the subject's surface points (objectVerdict, coreGlass), or null
+  //   nearSet(st, s)?          -> OPTIONAL: real points of a WORLD (nearGuardK), { parts: [{ pts, k, stride, m }] } or null
   //   surfacePending()?        -> OPTIONAL (v0.9.2): true while that surface read is still under way; the
   //                               strict object test then holds its verdict past T.settleMaxMs (T.settleHoldMs)
   //   cameraStillMs()?         -> OPTIONAL (v0.9.2): how long the page camera has been still; the object test waits
@@ -1148,7 +1157,7 @@ function dxrCore(cfg, cap, S) {
       // diopters × 0.5 = 1 × 1 × 0.5 × 0.5 = 0.25 at the defaults: the level legacy WebXR had
       // (content at infinity reads a quarter of the viewer's IPD of disparity, whatever the room).
       rig.metersToVirtual = 1;
-      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1);
+      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1) * nearGuardK(st, clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1), rig.convergenceDiopters);
       rig.ipdFactor = f;
       rig.parallaxFactor = f;
       st.rig = rig;
@@ -1165,6 +1174,55 @@ function dxrCore(cfg, cap, S) {
     rig.parallaxFactor = k;
     st.rig = rig;
     return rig;
+  }
+  // The near guard (T.nearGuard): the factor on a world's eye separation, eased every frame; its target is re-read
+  // every T.nearGuardEveryFrames from the nearest content in frame. f0: the separation asked for (1 = the real IPD).
+  function nearGuardK(st, f0, diopters) {
+    const L = +T.nearGuard, N = st.ng || (st.ng = { k: 1, to: 1, z: 0, at: 0, n: 0 });
+    if (!(L > 0) || typeof st.ad.nearSet !== 'function') { N.k = N.to = 1; return 1; }
+    if (N.n++ % Math.max(1, T.nearGuardEveryFrames | 0) === 0) {
+      const z = nearInFrame(st);
+      N.z = z;
+      const dv = z > 0 ? f0 * 0.5 * (1 / z - (+diopters || 0)) : 0; // in front of the glass, as a share of the IPD
+      N.to = dv > L ? L / dv : 1;
+      if (N.to < 0.98 && !N.noted) { N.noted = true; info(`near guard: content in frame at ${z.toPrecision(3)} units would stand ${dv.toFixed(2)} x the IPD in front of the glass (limit ${L}); the eye separation is scaled by ${N.to.toFixed(2)} while it is there`); }
+    }
+    const t = now(), dt = N.at ? t - N.at : 0;
+    N.at = t;
+    const tau = Math.max(1, (N.to < N.k ? +T.nearGuardDropMs || 0 : +T.nearGuardRiseMs || 0) / 3);
+    N.k += (N.to - N.k) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 1);
+    if (Math.abs(N.to - N.k) < 1e-3) N.k = N.to;
+    return clamp(N.k, 0, 1);
+  }
+  // The nearest content in the page camera's frame: the low T.nearGuardPct of the view depths of the adapter's
+  // points (nearSet: parts as coreSet's, thinned to ~60000 here). 0: nothing to read, or too little in frame.
+  function nearInFrame(st) {
+    let s = null, set = null;
+    try { s = st.ad.sampler(st); set = s ? st.ad.nearSet(st, s) : null; } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
+    if (!set || !set.parts || !set.parts.length) return 0;
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1), near = s.near > 0 ? s.near : 0;
+    let total = 0;
+    for (const p of set.parts) total += p.k;
+    const step = Math.max(1, Math.ceil(total / 60000));
+    const N = st.ng;
+    if (!N.buf || N.buf.length < Math.ceil(total / step) + set.parts.length) N.buf = new Float32Array(Math.ceil(total / step) + set.parts.length);
+    const z = N.buf;
+    let n = 0;
+    for (const p of set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4 * step) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > near) || !isFinite(vz)) continue;
+        if (Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) > vz * tanH || Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) > vz * tanV) continue;
+        z[n++] = vz;
+      }
+    }
+    N.inFrame = n;
+    if (n < 50) return 0;
+    return selectKth(z, n, Math.min(n - 1, Math.floor(clamp(+T.nearGuardPct || 0.02, 0, 0.5) * (n - 1))));
   }
   // The camera rig's convergence plane (live: it follows the estimate / target).
   const rigDistance = (st) => Math.max(1e-6, (st.conv.d || 1) * site.convScale);
