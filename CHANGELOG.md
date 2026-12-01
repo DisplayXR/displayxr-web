@@ -5,6 +5,16 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Fix: iPhone Safari stuck on "waiting for camera" on a first visit
+
+- **The first-visit path no longer waits on a camera iOS has ended.** Before any camera opens, iOS
+  lists cameras without names, so `'auto'` primes the default camera, re-reads the list and tries
+  the named lenses ("Back Dual Camera"), which ends the primed one; asking that dead track for the
+  usual mode (`applyConstraints`) never settles on iOS. The primed camera is now reopened when it
+  was ended, and a mode change is skipped on an ended track and bounded to 3 s on a live one.
+
 ## 1.61.1 — 2026-11-30
 
 ### Fix: iPhone Safari stuck on "waiting for camera"

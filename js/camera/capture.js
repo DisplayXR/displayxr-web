@@ -59,6 +59,8 @@ export const AUDIO_CONSTRAINTS = Object.freeze({ echoCancellation: true, noiseSu
 // it re-reads the list meanwhile (a `devicechange` re-reads at once).
 export const STEREO_WAIT_MS = 2500;
 const STEREO_WAIT_STEP_MS = 500;
+// The longest a camera start waits for an open camera to change mode (applyConstraints).
+const MODE_CHANGE_MS = 3000;
 
 /**
  * The default `stereoWaitMs`: STEREO_WAIT_MS in a DisplayXR Browser (the same test as
@@ -295,17 +297,6 @@ export async function openCamera(want = 'auto', o = {}) {
     }
     return r;
   };
-  // Ask an open camera for another mode without a second start; keep it as it is if it refuses.
-  const withMode = async (r, constraints) => {
-    try {
-      await r.track.applyConstraints(constraints);
-      const st = r.track.getSettings();
-      if (st.width > 0 && st.height > 0) return { ...r, width: st.width, height: st.height, resizeMode: st.resizeMode };
-    } catch {
-      /* keep the mode it opened in */
-    }
-    return r;
-  };
   // A camera in hand that the engine has ended since (iOS Safari ends it when another camera opens).
   const ended = (r) => !!r && !!r.track && r.track.readyState === 'ended';
   // Open the same device again in the usual mode; null if it no longer opens (the caller reports it).
@@ -318,6 +309,25 @@ export async function openCamera(want = 'auto', o = {}) {
       skip(r.label, err);
       return null;
     }
+  };
+  // Ask an open camera for another mode without a second start; keep it as it is if it refuses.
+  // Bounded: an engine may never settle applyConstraints (on an ended track, iOS Safari), and a
+  // camera start must not hang on a mode change it can do without.
+  const withMode = async (r, constraints) => {
+    if (ended(r)) return r;
+    try {
+      let timer = 0;
+      try {
+        await Promise.race([r.track.applyConstraints(constraints), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('applyConstraints timed out')), MODE_CHANGE_MS)))]);
+      } finally {
+        clearTimeout(timer);
+      }
+      const st = r.track.getSettings();
+      if (st.width > 0 && st.height > 0) return { ...r, width: st.width, height: st.height, resizeMode: st.resizeMode };
+    } catch {
+      /* keep the mode it opened in */
+    }
+    return r;
   };
   // A track that declares itself a side-by-side pair IS one, whatever its aspect (a phone's portrait
   // eyes make a 1440x1280 pair). Shape is only the guess for an unknown device, e.g. a USB pair, and
@@ -454,9 +464,14 @@ export async function openCamera(want = 'auto', o = {}) {
         stop(primed);
         return result(named, 'sbs');
       }
-      if (primed && isPair(primed)) return result(primed, 'sbs');
+      // iOS Safari ends the primed default when a named lens opens: reopen it, never ask a dead
+      // track for a mode (applyConstraints on it may never settle).
+      if (primed && ended(primed)) {
+        log('camera-primed-ended-reopen', { label: primed.label });
+        mono = await reopen(primed);
+      } else if (primed && isPair(primed)) return result(primed, 'sbs');
       // The primed default is the fallback as is (one camera start); ask it for the usual mode.
-      if (primed) mono = await withMode(primed, MONO_CONSTRAINTS);
+      else if (primed) mono = await withMode(primed, MONO_CONSTRAINTS);
     }
   }
 

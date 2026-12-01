@@ -867,3 +867,40 @@ test('openCamera: an engine that ends the camera in hand when another opens (iOS
   assert.equal(t.getSettings().deviceId, 'front', 'the fallback is the default camera, reopened');
   assert.ok(opens.length <= 4, `probing stops once the engine ends the camera in hand (opened ${opens.join(', ')})`);
 });
+
+test('openCamera: first visit on iOS (labels hidden until a camera opens) never asks the ended primed camera for a mode', async () => {
+  // iOS: before the first camera opens, enumerateDevices lists entries with no ids or labels; one
+  // camera at a time (opening another ENDS the one in hand); applyConstraints on an ended track
+  // never settles.
+  const devices = [
+    { kind: 'videoinput', deviceId: 'front', label: 'Front Camera' },
+    { kind: 'videoinput', deviceId: 'dual', label: 'Back Dual Camera' },
+    { kind: 'videoinput', deviceId: 'back', label: 'Back Camera' },
+  ];
+  let opened = false;
+  const live = [];
+  const md = {
+    async getUserMedia({ video }) {
+      const id = (video && video.deviceId && video.deviceId.exact) || 'front';
+      for (const t of live.splice(0)) t.stop();
+      opened = true;
+      const wide = video && video.width && video.width.ideal === 3840;
+      const track = Object.assign(new FakeTrack('video'), {
+        label: devices.find((d) => d.deviceId === id).label,
+        getSettings: () => ({ width: wide ? 3840 : 1280, height: wide ? 1080 : 720, deviceId: id }),
+        getCapabilities: () => ({ width: { max: 4032 }, height: { max: 4032 } }),
+      });
+      track.applyConstraints = () => (track.readyState === 'ended' ? new Promise(() => {}) : Promise.resolve());
+      live.push(track);
+      return new FakeStream([track]);
+    },
+    async enumerateDevices() {
+      return opened ? devices : devices.map((d) => ({ kind: d.kind, deviceId: '', label: '' }));
+    },
+  };
+  const cam = await Promise.race([openCamera({ prefer: 'auto', mediaDevices: md }), new Promise((_, reject) => setTimeout(() => reject(new Error('openCamera hung')), 2000))]);
+  assert.equal(cam.format, 'mono');
+  const t = cam.stream.getVideoTracks()[0];
+  assert.equal(t.readyState, 'live', 'the camera handed back is running');
+  assert.equal(t.getSettings().deviceId, 'front');
+});
