@@ -407,6 +407,7 @@ function dxrBabylon(core) {
     if (pick.cam !== st.rigOn) moveRig(st, pick.cam);
     applySize(st);
     syncRig(st);
+    hookSkies(st, scene);
     if (st.haveViews) st.stats.stereo++;
     else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
   }
@@ -909,6 +910,55 @@ function dxrBabylon(core) {
       ev.x = i * 0.5 + v.x * 0.5; ev.y = v.y; ev.width = v.w * 0.5; ev.height = v.h;
     }
     syncEyeTargets(st);
+  }
+
+  // THE BACKDROP (core.backdropShift, v0.9.3): a mesh the page declares at infinity (infiniteDistance: a skybox,
+  // createDefaultSkybox) follows each eye, so it is the viewer's whole IPD behind an object on the glass. For each
+  // eye's draw of it, its world matrix is turned about its own centre (the eye) by the angles a wall a little behind
+  // the glass is seen at, and put back after the draw. A sky that is a big box or dome with a place of its own is
+  // a real place: left alone.
+  const skyMeshes = new WeakSet();
+  function hookSkies(st, scene) {
+    if ((st.skyScan = (st.skyScan | 0) + 1) % 60 !== 1) return;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      if (!m || !m.infiniteDistance || skyMeshes.has(m) || !m.onBeforeRenderObservable || !m.onAfterRenderObservable) continue;
+      skyMeshes.add(m);
+      const was = new Float64Array(16);
+      let on = false;
+      const back = () => { if (on) { on = false; try { writeMat(m.getWorldMatrix(), was); } catch (e) { /* recomputed next frame */ } } };
+      m.onBeforeRenderObservable.add(() => { back(); try { on = skyTurn(m, was); } catch (e) { on = false; } });
+      m.onAfterRenderObservable.add(back);
+    }
+  }
+  function skyTurn(m, was) {
+    const scene = m.getScene(), st = stateFor(m.getEngine());
+    if (!st || !st.active || !st.haveViews || st.scene !== scene || !m.infiniteDistance || m.parent) return false;
+    const cam = scene.activeCamera, i = cam ? cam.__dxrEye : undefined;
+    if (i !== 0 && i !== 1) return false;
+    const a = core.backdropShift(st, i);
+    if (!a) return false;
+    const W = m.getWorldMatrix(), w = W.m, C = cameraRH(st, st.tmp.mrh);
+    // the page camera's axes (right, up, back), unit
+    const c = st.tmp.sky || (st.tmp.sky = { c: new Float64Array(9), r: new Float64Array(9), t: new Float64Array(9), m: new Float64Array(9), o: new Float64Array(16) });
+    for (let j = 0; j < 3; j++) { const l = Math.hypot(C[4 * j], C[4 * j + 1], C[4 * j + 2]) || 1; for (let k = 0; k < 3; k++) c.c[3 * j + k] = C[4 * j + k] / l; }
+    // R = Ry(a0) x Rx(a1) on a direction in the camera's space (column-major 3x3), as the PlayCanvas adapter's
+    const cy = Math.cos(a[0]), sy = Math.sin(a[0]), cx = Math.cos(a[1]), sx = Math.sin(a[1]), R = c.r;
+    R[0] = cy; R[1] = 0; R[2] = -sy; R[3] = sy * sx; R[4] = cx; R[5] = cy * sx; R[6] = sy * cx; R[7] = -sx; R[8] = cy * cx;
+    // M = C x R x C^T, in the world
+    const mul3 = (A, B, o) => { for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) o[3 * col + row] = A[row] * B[3 * col] + A[3 + row] * B[3 * col + 1] + A[6 + row] * B[3 * col + 2]; return o; };
+    mul3(c.c, R, c.t);
+    const Ct = c.r; // R is consumed: reuse it for C^T
+    const cc = c.c, t0 = [cc[0], cc[3], cc[6], cc[1], cc[4], cc[7], cc[2], cc[5], cc[8]];
+    for (let k = 0; k < 9; k++) Ct[k] = t0[k];
+    mul3(c.t, Ct, c.m);
+    for (let k = 0; k < 16; k++) { was[k] = w[k]; c.o[k] = w[k]; }
+    const M = c.m;
+    for (let col = 0; col < 3; col++) { const x = w[4 * col], y = w[4 * col + 1], z = w[4 * col + 2]; c.o[4 * col] = M[0] * x + M[3] * y + M[6] * z; c.o[4 * col + 1] = M[1] * x + M[4] * y + M[7] * z; c.o[4 * col + 2] = M[2] * x + M[5] * y + M[8] * z; }
+    writeMat(W, c.o);
+    st.stats.skyTurns = (st.stats.skyTurns | 0) + 1;
+    return true;
   }
 
   // The page camera's world matrix with the RUNTIME's camera convention (the eye looks down -Z):

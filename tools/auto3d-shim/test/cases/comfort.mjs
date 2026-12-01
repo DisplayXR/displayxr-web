@@ -145,5 +145,55 @@ export default function cases({ P, NEW, hasSog, SOG_DIR }) {
         t('content nearer than the limit: the separation is scaled so that it stands at the limit', want < 0.95 && Math.abs(p.rig.ipd - want) < 0.02 && Math.abs(p.rig.ipd * dv - L) < 0.01, JSON.stringify({ ...p, dv, want }));
       },
     })),
+    // THE BACKDROP, Babylon.js: a sky mesh declared at infinity is turned for each eye's draw, and put back.
+    ...[[1, 'comfort-backdrop-bjs', 'Babylon.js object in front of a sky box at infinity: each eye draw turns the sky (a wall behind the glass), and it is put back'], [0, 'comfort-backdrop-bjs-off', 'the same, backdropDepth 0: the sky is left at infinity']].map(([bd, id, name]) => ({
+      ...base, id, name, url: P + 'bjs-scene.html?cam=arc&tz=0&sky=1', fovDeg: 40, ready: 'window.__ready || window.__frozen', cfg: { ...CFG, backdropDepth: bd },
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(1500);
+        return { s: await page.evaluate(snap), sky: await page.evaluate('({ at: window.__skyAt, rest: window.__skyRest, cam: window.__skyCam })') };
+      },
+      check(r, t) {
+        const k = r.sky, L = k && k.at && k.at['dxr-auto3d-eye-0'], R = k && k.at && k.at['dxr-auto3d-eye-1'], Z = k && k.rest;
+        t('display rig, the sky drawn for both eyes', r.ok && r.s && r.s.mode === 'display' && !!L && !!R && !!Z, r.error || JSON.stringify({ mode: r.s && r.s.mode, at: k && k.at && Object.keys(k.at) }));
+        if (!L || !R || !Z) return;
+        // the turn about the vertical of the sky's x axis, from the sky as the page left it
+        const ang = (m) => Math.atan2(m[0] * Z[2] - m[2] * Z[0], m[0] * Z[0] + m[2] * Z[2]);
+        const a0 = ang(L), a1 = ang(R);
+        t('after the frame the sky is the page\'s own (no turn left in it)', Math.abs(Z[1]) < 1e-9 && Math.abs(Z[2]) < 1e-9 && Z[0] > 0, JSON.stringify(Z.slice(0, 12)));
+        if (bd === 0) { t('cap off: the sky is drawn as the page set it, in both eyes', Math.abs(a0) < 1e-7 && Math.abs(a1) < 1e-7, JSON.stringify({ a0, a1 })); return; }
+        // the wall: T.backdropDepth portal heights behind the glass, on the page camera's axis (at x 0, looking down -z from z 8)
+        const g = r.s.glass.d, want = (e) => Math.atan2(e[0], e[2] - (8 - g) + bd * r.s.rigNow.vdh), E0 = k.cam['dxr-auto3d-eye-0'], E1 = k.cam['dxr-auto3d-eye-1'];
+        t('each eye draws the sky turned by the angle the wall behind the glass is seen at from that eye', Math.abs(a0) > 1e-4 && Math.abs(a0 - want(E0)) < 2e-3 && Math.abs(a1 - want(E1)) < 2e-3 && Math.abs(a0 - a1) > 1e-4, JSON.stringify({ a0, a1, want: [want(E0), want(E1)], E0, E1, g, vdh: r.s.rigNow.vdh }));
+        t('the turn is about the eye: the sky stays centred on it, at its size', [0, 1, 2].every((i) => Math.abs(L[12 + i] - E0[i]) < 1e-4 && Math.abs(R[12 + i] - E1[i]) < 1e-4) && Math.abs(Math.hypot(L[0], L[1], L[2]) - Math.hypot(Z[0], Z[1], Z[2])) < 1e-5, JSON.stringify({ L: L.slice(12, 15), E0 }));
+      },
+    })),
+    // THE NEAR GUARD ON A SCALED CAMERA RIG: a product viewer kept on the camera rig, the camera dollies in to a
+    // tenth of its distance. The scale stays (decided once), the focus follows the page's target, and the near side
+    // of the subject comes in front of the glass: held at the limit. The points are the subject's surface (coreSet).
+    ...[[0.5, 'comfort-near-guard-camera', 'camera rig with a page target, a deep zoom: the near side of the subject is held at the limit in front of the glass'], [0, 'comfort-near-guard-camera-off', 'the same, nearGuard 0: the full separation']].map(([L, id, name]) => ({
+      ...base, id, name, url: TT + '&zoomAt=6000&zoomK=0.1', ready: 'window.__ready', cfg: { ...CFG, rig: 'camera', nearGuard: L },
+      async run(page, h) {
+        const q = `(() => { const A = window.__dxrAuto3D; if (!A) return null; const S = A.state(), R = S.renderers.find((x) => x.active); return R ? { mode: S.rigMode, src: R.convergenceSource, ng: R.nearGuard, rig: R.rigNow, scale: R.rigScale } : null; })()`;
+        await page.waitForFunction(`(() => { const A = window.__dxrAuto3D; if (!A) return false; const S = A.state(), R = S.renderers.find((x) => x.active); return !!(R && R.rigScale && S.rigMode === 'camera' && R.rigNow && R.rigNow.ipd > 0.99); })()`, { timeout: 30000, polling: 100 });
+        const rest = await page.evaluate(q);
+        await page.waitForFunction('window.__zoomed', { timeout: 30000, polling: 100 });
+        let r = null;
+        for (let i = 0; i < 40; i++) { await h.sleep(250); r = await page.evaluate(q); if (i > 8 && r && r.rig && (L === 0 || (r.ng && Math.abs(r.ng.k - r.ng.to) < 1e-3 && Math.abs(r.rig.ipd - r.ng.k) < 1e-3))) break; }
+        return { rest, zoom: r };
+      },
+      check(r, t) {
+        const a = r.rest, b = r.zoom;
+        t('converted, camera rig', r.ok && a && b && a.mode === 'camera' && b.mode === 'camera', r.error || JSON.stringify({ a, b }));
+        if (!a || !b || !a.rig || !b.rig) { t('state read', false, JSON.stringify({ a, b })); return; }
+        t('at rest: the full separation', Math.abs(a.rig.ipd - 1) < 1e-3 && (!a.ng || a.ng.k === 1), JSON.stringify({ rig: a.rig, ng: a.ng }));
+        t('the scale did not move with the zoom', Math.abs(b.rig.m2v - a.rig.m2v) < 1e-6 * a.rig.m2v && b.rig.diopters > a.rig.diopters * 5, JSON.stringify({ rest: a.rig, zoom: b.rig }));
+        if (L === 0) { t('guard off: the full eye separation', Math.abs(b.rig.ipd - 1) < 1e-3, JSON.stringify(b)); return; }
+        if (!b.ng) { t('near guard state', false, JSON.stringify(b)); return; }
+        const dv = b.rig.m2v * 0.5 * (1 / b.ng.z - b.rig.diopters), want = dv > L ? L / dv : 1;
+        t('the surface of the subject was read (points in frame)', b.ng.inFrame >= 50 && b.ng.z > 0 && b.ng.z < 1 / b.rig.diopters, JSON.stringify(b.ng));
+        t('the near side would stand past the limit: the separation and the look-around are scaled so that it stands at it', want < 0.95 && Math.abs(b.rig.ipd - want) < 0.02 && Math.abs(b.rig.par - b.rig.ipd) < 1e-6 && Math.abs(b.rig.ipd * dv - L) < 0.02, JSON.stringify({ ...b, dv, want }));
+      },
+    })),
   ];
 }

@@ -1596,7 +1596,9 @@ the picture; none is keyed to a site, and each has a tuning key that switches it
   heights behind the glass: each eye's background is turned by the angle that wall is seen at from
   that eye. three.js: `scene.backgroundRotation` (r162+), set per eye draw and put back. PlayCanvas:
   the sky's projection uniform (`matrix_projectionSkybox`) for an infinite skybox; a dome or box sky
-  mesh is a real place and is left alone. Babylon skyboxes are not capped yet.
+  mesh is a real place and is left alone. Babylon.js: a mesh the page declares at infinity
+  (`infiniteDistance`, as `createDefaultSkybox` makes) has its world matrix turned about the eye for
+  each eye's draw and put back after it; a sky box with a place of its own is left alone.
 - **Babylon.js `coreSet`.** The adapter reads mesh positions and indices (bounding box for skinned
   meshes, thin instances, or a freed CPU copy): a Babylon page gets the object test and, when it
   passes, the display rig. Before, every Babylon page stayed on the camera rig.
@@ -1609,13 +1611,17 @@ the picture; none is keyed to a site, and each has a tuning key that switches it
   overlays follow the scene, the focus is the surface under the labels that show (weighted median by
   opacity and nearness to the centre), inside the subject's depth range, held as a ratio of the core
   glass and reached over `overlayGlassMs`. One focus plane cannot meet labels at different depths.
-- **The near guard of a world (`nearGuard`, 0.5).** A world keeps its fixed focus. When the nearest
+- **The near guard (`nearGuard`, 0.5).** On every camera rig: a world keeps its fixed focus, and a scaled
+  camera rig (a page target or the estimate) keeps the scale it decided once. When the nearest
   content in frame (the low `nearGuardPct` of the depths of the adapter's points) would stand more than
   half the IPD in front of the glass, the eye separation and the look-around are scaled so that it
   stands at that limit: down in `nearGuardDropMs`, back in `nearGuardRiseMs`. Points come from the
   optional adapter call `nearSet`. PlayCanvas implements it for splats, including compressed (SOG) and
   streamed ones whose centres the engine frees: its own `generateCenters()` is asked again outside the
-  frame, one file at a time, and a thinned copy kept. Engines without `nearSet` are unchanged.
+  frame, one file at a time, and a thinned copy kept. Where there is no `nearSet`, or it has nothing,
+  the points are the subject's surface as the glass reads it (`coreSet`, the stage left out): a long
+  subject in a narrow window fails the object test, takes the camera rig, and a zoom then brings its
+  near side in front of the glass.
 - **The browser's switch, live (`cap.listen`, `hostEnabled`).** Where the host offers `cap.listen(fn)`,
   `fn({ enabled })` switches 3D for the document as it stands (the fade to the page's own picture and
   back) and returns whether it was taken live; a document loaded blocked returns false and the host

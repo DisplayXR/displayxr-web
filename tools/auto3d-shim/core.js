@@ -142,6 +142,8 @@ function dxrCore(cfg, cap, S) {
     // pass nearGuard of the IPD, the eye separation and the look-around are scaled down together so that it sits AT
     // that limit: fast (nearGuardDropMs), and back slowly once it is gone (nearGuardRiseMs). The focus, the scale
     // and the page's controls are untouched. 0: off. An engine with no points to read is left as it was.
+    // It holds on EVERY camera rig (a world at real scale, and a scaled one following the page's target or the
+    // estimate); where the adapter has no nearSet the points are the subject's surface (coreSet).
     nearGuard: 0.5, nearGuardPct: 0.02, nearGuardDropMs: 150, nearGuardRiseMs: 1500, nearGuardEveryFrames: 6,
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
     // THE FOCUS AT THE LABELS (v0.9.3, a tester on an annotated model, 2026-11-30: "the labels do not sit on their
@@ -1170,8 +1172,12 @@ function dxrCore(cfg, cap, S) {
     // (diopters, above) keeps following the estimate / target, m2v does not, so the eyes never move
     // relative to the page camera when the estimate does.
     rig.metersToVirtual = (depthOf('camera') * ds) / 0.5;
-    rig.ipdFactor = k;
-    rig.parallaxFactor = k;
+    // The near guard on a scaled camera rig (the sweep, 2026-12-01: a long subject in a narrow window fails the
+    // object test, takes this rig, and a zoom brings its near side in front of the glass with nothing holding it):
+    // the separation in scene units is m2v x the IPD, so the same rule with f0 = m2v.
+    const g = nearGuardK(st, rig.metersToVirtual, rig.convergenceDiopters);
+    rig.ipdFactor = k * g;
+    rig.parallaxFactor = k * g;
     st.rig = rig;
     return rig;
   }
@@ -1179,7 +1185,7 @@ function dxrCore(cfg, cap, S) {
   // every T.nearGuardEveryFrames from the nearest content in frame. f0: the separation asked for (1 = the real IPD).
   function nearGuardK(st, f0, diopters) {
     const L = +T.nearGuard, N = st.ng || (st.ng = { k: 1, to: 1, z: 0, at: 0, n: 0 });
-    if (!(L > 0) || typeof st.ad.nearSet !== 'function') { N.k = N.to = 1; return 1; }
+    if (!(L > 0) || (typeof st.ad.nearSet !== 'function' && typeof st.ad.coreSet !== 'function')) { N.k = N.to = 1; return 1; }
     if (N.n++ % Math.max(1, T.nearGuardEveryFrames | 0) === 0) {
       const z = nearInFrame(st);
       N.z = z;
@@ -1198,7 +1204,12 @@ function dxrCore(cfg, cap, S) {
   // points (nearSet: parts as coreSet's, thinned to ~60000 here). 0: nothing to read, or too little in frame.
   function nearInFrame(st) {
     let s = null, set = null;
-    try { s = st.ad.sampler(st); set = s ? st.ad.nearSet(st, s) : null; } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
+    try {
+      s = st.ad.sampler(st);
+      set = s && typeof st.ad.nearSet === 'function' ? st.ad.nearSet(st, s) : null;
+      // no points of a world: the subject's surface, as the glass reads it (coreSet; the stage is left out)
+      if (s && (!set || !set.parts || !set.parts.length) && typeof st.ad.coreSet === 'function') set = st.ad.coreSet(st, s, { d: st.conv.d || 0, F: st.verdict && st.verdict.done ? st.verdict.F : null });
+    } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
     if (!set || !set.parts || !set.parts.length) return 0;
     const vm = s.viewMatrix || invert4(s.cameraPose);
     const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1), near = s.near > 0 ? s.near : 0;
