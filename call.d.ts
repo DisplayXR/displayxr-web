@@ -567,9 +567,13 @@ export interface CallHandle {
   mute(on?: boolean): boolean;
   /** Camera off (true), on (false) or toggle. Returns the new state (`cameraOff` reads it). */
   setCameraOff(on?: boolean): boolean;
-  /** Switch cameras: a `deviceId`, a `MediaStream` (+ `format`), or a `StereoCamera`. Keeps the current one on failure. */
+  /**
+   * Switch cameras: a `deviceId`, a `MediaStream` (+ `format`), or a `StereoCamera`. Rejects when the
+   * camera cannot be opened (`code` `camera-busy` / `no-camera`); the camera that was working keeps
+   * sending, reopened if the attempt took it (a phone's plain front lenses are the 3D camera's pair).
+   */
   setCamera(src: string | MediaStream | StereoCamera, opts?: { format?: CallFormat }): Promise<{ format: CallFormat; width: number; height: number; label: string }>;
-  /** Try the configured camera again (e.g. after the eye tracker released it). */
+  /** Try the last camera that opened (else the configured one) again, e.g. after the eye tracker released it. Rejects if it still cannot open. */
   retryCamera(): Promise<{ format: CallFormat; width: number; height: number; label: string }>;
   /**
    * The ONE depth control, [-1, 1] (+ = push back). Stereo tiles: ± 5% of the eye width added to

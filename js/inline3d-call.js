@@ -293,6 +293,7 @@ class Call {
       if (given && given.state !== 'live') throw Object.assign(new Error('the camera given is not live'), { code: 'no-camera', skipped: [] });
     } catch (err) {
       camError = err;
+      this._lastCamError = err;
       // No camera is never fatal: the call goes on audio-only, the self view and every receiver
       // say why, and the user can retry (the tracker may let go) or pick another camera.
       const busy = err.code === 'camera-busy';
@@ -922,7 +923,28 @@ class Call {
 
   async setCamera(idOrStream, { format } = {}) {
     const before = this.local?.format;
-    const l = await this._openMedia(idOrStream, format, { keepOnFail: true });
+    const prev = this.local;
+    const hadVideo = !!prev?.videoTrack;
+    const prevWant = this._camWant !== undefined ? this._camWant : this.o.camera;
+    const prevFormat = this._camWant !== undefined ? this._camWantFormat : this.o.format;
+    this._lastCamError = null;
+    let l = await this._openMedia(idOrStream, format, { keepOnFail: true });
+    // Failed = the old camera was kept, or nothing opened. Opening a camera can take the one that
+    // was working (on a phone the plain front lenses ARE the 3D camera's pair, held by the head
+    // tracker): the old track ends and the new one delivers nothing. Then the previous choice is
+    // opened again, so a failed switch never leaves the call without the camera it had.
+    let failure = null;
+    if (l === prev || !l.videoTrack) {
+      failure = this._lastCamError || Object.assign(new Error('the camera could not be opened'), { code: 'no-camera', skipped: l?.skipped || [] });
+      const live = l.videoTrack && l.videoTrack.readyState !== 'ended';
+      if (hadVideo && !live && !isStereoCamera(prevWant)) {
+        this.log('camera-restore', { reason: failure.code || 'no-camera' });
+        l = await this._openMedia(prevWant, prevFormat, { keepOnFail: false });
+      }
+    } else {
+      this._camWant = idOrStream;
+      this._camWantFormat = format;
+    }
     this._resetConvSend(); // a new camera: measure afresh, before the hello that announces it
     if (this.transport) {
       await this.transport.replaceTrack('video', l.videoTrack, l.stream);
@@ -931,12 +953,13 @@ class Call {
       this.transport.broadcast(this.stateMsg());
     }
     if (before !== l.format) this.log('send-format', { format: l.format });
+    if (failure) throw failure;
     return { format: l.format, width: l.width, height: l.height, label: l.label };
   }
 
   /** Try the configured camera again (e.g. after the eye tracker released it). */
   retryCamera() {
-    return this.setCamera(this.o.camera, { format: this.o.format });
+    return this.setCamera(this._camWant !== undefined ? this._camWant : this.o.camera, { format: this._camWant !== undefined ? this._camWantFormat : this.o.format });
   }
 
   sendHint(subjectZmm) {
