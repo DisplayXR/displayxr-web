@@ -119,7 +119,13 @@
     put(B.MeshBuilder.CreateSphere('sphF', { diameter: 0.7 }, scene), mat(0.62, 1, 0.29), 0, 1, -1.8);
     if (q.get('sky') === '1') {
       const sky = B.MeshBuilder.CreateBox('skyBox', { size: 50, sideOrientation: B.Mesh.BACKSIDE }, scene);
-      const sm = new B.StandardMaterial('skyM', scene); sm.emissiveColor = new B.Color3(0.45, 0.5, 0.6); sm.disableLighting = true; sm.backFaceCulling = false;
+      const sm = new B.StandardMaterial('skyM', scene); sm.disableLighting = true; sm.backFaceCulling = false;
+      { // a grey sky with a grid (something to fuse on a panel)
+        const dt = new B.DynamicTexture('skyT', { width: 512, height: 512 }, scene, true), c = dt.getContext();
+        c.fillStyle = '#6c7686'; c.fillRect(0, 0, 512, 512); c.strokeStyle = '#aab4c4'; c.lineWidth = 3;
+        for (let i = 0; i <= 512; i += 64) { c.beginPath(); c.moveTo(i, 0); c.lineTo(i, 512); c.moveTo(0, i); c.lineTo(512, i); c.stroke(); }
+        dt.update(); sm.emissiveTexture = dt; sm.diffuseColor = new B.Color3(0, 0, 0); sm.specularColor = new B.Color3(0, 0, 0);
+      }
       sky.material = sm; sky.infiniteDistance = true;
       window.__skyAt = {};
       sky.onBeforeDrawObservable.add(() => { const c = scene.activeCamera; window.__skyAt[c && c.name] = Array.from(sky.getWorldMatrix().m); (window.__skyCam || (window.__skyCam = {}))[c && c.name] = c ? Array.from(c.getWorldMatrix().m).slice(12, 15) : null; });
