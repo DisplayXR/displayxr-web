@@ -830,3 +830,40 @@ test('openCamera asks every camera for 60 fps: the stereo probe and the mono ope
   assert.ok(rates.length >= 2, `constraints carried a frame rate: ${JSON.stringify(asked)}`);
   for (const r of rates) assert.deepEqual(r, { ideal: 60 }, 'ideal, never min: a 30 fps camera still opens');
 });
+
+test('openCamera: an engine that ends the camera in hand when another opens (iOS Safari) still returns a LIVE fallback', async () => {
+  // iOS: one camera at a time; every lens answers a 3840x1080 ask with a crop (no resizeMode
+  // reported) of a 4032x4032 sensor; a "Dual" lens is named like a pair but is not one.
+  const devices = [
+    { kind: 'videoinput', deviceId: 'front', label: 'Front Camera' },
+    { kind: 'videoinput', deviceId: 'dual', label: 'Back Dual Camera' },
+    { kind: 'videoinput', deviceId: 'back', label: 'Back Camera' },
+    { kind: 'videoinput', deviceId: 'tele', label: 'Back Telephoto Camera' },
+  ];
+  const live = [];
+  const opens = [];
+  const md = {
+    async getUserMedia({ video }) {
+      const id = (video && video.deviceId && video.deviceId.exact) || 'front';
+      for (const t of live.splice(0)) t.stop(); // the engine ends the camera already running
+      const wide = video && video.width && video.width.ideal === 3840;
+      const track = Object.assign(new FakeTrack('video'), {
+        label: devices.find((d) => d.deviceId === id).label,
+        getSettings: () => ({ width: wide ? 3840 : 1280, height: wide ? 1080 : 720, deviceId: id }),
+        getCapabilities: () => ({ width: { max: 4032 }, height: { max: 4032 } }),
+      });
+      live.push(track);
+      opens.push(id);
+      return new FakeStream([track]);
+    },
+    async enumerateDevices() {
+      return devices;
+    },
+  };
+  const cam = await openCamera({ prefer: 'auto', mediaDevices: md });
+  assert.equal(cam.format, 'mono', 'a cropped lens is never a pair');
+  const t = cam.stream.getVideoTracks()[0];
+  assert.equal(t.readyState, 'live', 'the camera handed back is running, not one a later probe ended');
+  assert.equal(t.getSettings().deviceId, 'front', 'the fallback is the default camera, reopened');
+  assert.ok(opens.length <= 4, `probing stops once the engine ends the camera in hand (opened ${opens.join(', ')})`);
+});
