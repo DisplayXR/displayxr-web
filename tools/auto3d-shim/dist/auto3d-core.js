@@ -60,7 +60,9 @@ function dxrCore(cfg, cap, S) {
     globeFocusFollow: true, // globe: the focus is moved with the page camera before the frame's first sheared draw (globe-adapter.js onCamera); false: the previous frame's focus, one frame late (the route's first cut; A/B)
     globeLabels: true,   // globe: screen-space labels / icons drawn after the world are raised to the nearest surface in their screen band (gl-tap.js labels); false: at the glass (the route's first cut; A/B)
     glassMetric: 'radial', morphMs: 700,        // a rig change after go-live is a MORPH of this length (rigMorph); 0: a cut
+    nearGuard: 0.5, nearGuardPct: 0.02, nearGuardDropMs: 150, nearGuardRiseMs: 1500, nearGuardEveryFrames: 6,
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
+    overlayGlass: true, overlayGlassMs: 600, overlayGlassRadius: 0.04,
     glassFront: 1 / 3,   // the share of the core's DEPTH RANGE in front of the glass ...
     glassTrim: 0.05,     // ... the range taken between this percentile of the surface (by area) and its complement: a thin tail falls
     glassInFrame: true,  // the range is taken over the part of the core that is IN THE PAGE CAMERA'S FRAME (all of it when the subject fits: no change there)
@@ -726,7 +728,7 @@ function dxrCore(cfg, cap, S) {
     }
     const d = rigDistance(st), ds = scaleDistance(st);
     const k = st.rigScale ? rampK(st) : 0;
-    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * site.convScale : (st.glass = null, 0);
+    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * overlayRatio(st) * site.convScale : (st.glass = null, 0);
     if (mode === 'display') {
       const r = st.rigs.display;
       const dp = dg > 0 ? dg : ds;
@@ -756,7 +758,7 @@ function dxrCore(cfg, cap, S) {
     rig.convergenceDiopters = 1 / (dg > 0 ? dg : d);
     if (st.conv.src === 'fixed') {
       rig.metersToVirtual = 1;
-      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1);
+      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1) * nearGuardK(st, clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1), rig.convergenceDiopters);
       rig.ipdFactor = f;
       rig.parallaxFactor = f;
       st.rig = rig;
@@ -767,6 +769,51 @@ function dxrCore(cfg, cap, S) {
     rig.parallaxFactor = k;
     st.rig = rig;
     return rig;
+  }
+  function nearGuardK(st, f0, diopters) {
+    const L = +T.nearGuard, N = st.ng || (st.ng = { k: 1, to: 1, z: 0, at: 0, n: 0 });
+    if (!(L > 0) || typeof st.ad.nearSet !== 'function') { N.k = N.to = 1; return 1; }
+    if (N.n++ % Math.max(1, T.nearGuardEveryFrames | 0) === 0) {
+      const z = nearInFrame(st);
+      N.z = z;
+      const dv = z > 0 ? f0 * 0.5 * (1 / z - (+diopters || 0)) : 0; // in front of the glass, as a share of the IPD
+      N.to = dv > L ? L / dv : 1;
+      if (N.to < 0.98 && !N.noted) { N.noted = true; info(`near guard: content in frame at ${z.toPrecision(3)} units would stand ${dv.toFixed(2)} x the IPD in front of the glass (limit ${L}); the eye separation is scaled by ${N.to.toFixed(2)} while it is there`); }
+    }
+    const t = now(), dt = N.at ? t - N.at : 0;
+    N.at = t;
+    const tau = Math.max(1, (N.to < N.k ? +T.nearGuardDropMs || 0 : +T.nearGuardRiseMs || 0) / 3);
+    N.k += (N.to - N.k) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 1);
+    if (Math.abs(N.to - N.k) < 1e-3) N.k = N.to;
+    return clamp(N.k, 0, 1);
+  }
+  function nearInFrame(st) {
+    let s = null, set = null;
+    try { s = st.ad.sampler(st); set = s ? st.ad.nearSet(st, s) : null; } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
+    if (!set || !set.parts || !set.parts.length) return 0;
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1), near = s.near > 0 ? s.near : 0;
+    let total = 0;
+    for (const p of set.parts) total += p.k;
+    const step = Math.max(1, Math.ceil(total / 60000));
+    const N = st.ng;
+    if (!N.buf || N.buf.length < Math.ceil(total / step) + set.parts.length) N.buf = new Float32Array(Math.ceil(total / step) + set.parts.length);
+    const z = N.buf;
+    let n = 0;
+    for (const p of set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4 * step) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > near) || !isFinite(vz)) continue;
+        if (Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) > vz * tanH || Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) > vz * tanV) continue;
+        z[n++] = vz;
+      }
+    }
+    N.inFrame = n;
+    if (n < 50) return 0;
+    return selectKth(z, n, Math.min(n - 1, Math.floor(clamp(+T.nearGuardPct || 0.02, 0, 0.5) * (n - 1))));
   }
   const rigDistance = (st) => Math.max(1e-6, (st.conv.d || 1) * site.convScale);
   const scaleDistance = (st) => Math.max(1e-6, ((st.rigScale && st.rigScale.d) || st.conv.d || 1) * site.convScale);
@@ -986,11 +1033,12 @@ function dxrCore(cfg, cap, S) {
     info(`object test: no longer an object (camera rig) — ${why}`);
   }
   function overlayTick(st) {
-    if (st.overlayTracked || !st.canvas || !st.canvas.isConnected) return;
+    if (!st.canvas || !st.canvas.isConnected) return;
+    if (st.overlayTracked && T.overlayGlass === false) return;
     let s = null;
     try { s = st.ad.sampler(st); } catch (e) { s = null; }
     if (!s) return;
-    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0 });
+    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0, pinned: new Set(), r: 1, rTo: 1, rAt: 0 });
     O.looks++;
     const cr = st.canvas.getBoundingClientRect(), t = now();
     if (!(cr.width > 0 && cr.height > 0)) return;
@@ -1000,17 +1048,20 @@ function dxrCore(cfg, cap, S) {
       for (let i = 0; i < 2 && root && root.parentElement && root !== document.body; i++) root = root.parentElement;
       let host = null;
       try { const rn = st.canvas.getRootNode(); host = rn && rn.host ? rn.host : null; } catch (e) { host = null; }
-      if (host && !O.declared) {
-        O.declared = true;
+      if (host) {
         let hs = null;
-        try { hs = host.querySelector('[slot^="hotspot"]'); } catch (e) { hs = null; }
-        if (hs) {
-          st.overlayTracked = true;
-          info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs)})`);
-          if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
-          return;
+        try { hs = host.querySelectorAll('[slot^="hotspot"]'); } catch (e) { hs = null; }
+        if (hs && hs.length) {
+          for (let i = 0; i < hs.length && i < 80; i++) O.pinned.add(hs[i]);
+          if (!O.declared) {
+            O.declared = true;
+            st.overlayTracked = true;
+            info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs[0])})`);
+            if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
+          }
         }
       }
+      for (const el of O.pinned) if (!el.isConnected) O.pinned.delete(el);
       const lists = [];
       if (root) lists.push(root.querySelectorAll('*'));
       if (host) { try { lists.push(host.querySelectorAll('*')); } catch (e) { /* ignore */ } }
@@ -1041,7 +1092,7 @@ function dxrCore(cfg, cap, S) {
       const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2, was = O.pos.get(el);
       const mv = was && Math.hypot(x - was[0], y - was[1]) > 2;
       O.pos.set(el, [x, y]);
-      if (!was || !still) continue;
+      if (!was || !still || O.pinned.has(el)) continue;
       if (mv && !camMoved) { O.self.add(el); O.obs.delete(el); continue; }   // moves on its own: a spinner, a CSS animation
       if (!camMoved || O.self.has(el)) continue;
       if (!mv) { O.obs.delete(el); continue; }                               // the camera moved, it did not: fixed UI
@@ -1053,14 +1104,69 @@ function dxrCore(cfg, cap, S) {
       if (!L) O.obs.set(el, (L = []));
       L.push([cp[12], cp[13], cp[14], dx, dy, dz]);
       if (L.length > 16) L.shift();
-      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { hit = el; break; }
+      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { O.pinned.add(el); O.obs.delete(el); if (!hit) hit = el; }
     }
     O.cam = Float64Array.from(cp); O.cr = { left: cr.left, top: cr.top, width: cr.width };
-    if (hit) {
+    if (hit && !st.overlayTracked) {
       st.overlayTracked = true;
       info(`page overlays: an element over the canvas is pinned to a point of the 3D scene (${desc(hit)})`);
       if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
     }
+    if (st.overlayTracked) overlayFocus(st, s, cr, tanV, tanH);
+  }
+  function overlayFocus(st, s, cr, tanV, tanH) {
+    const O = st.ovl, G = st.glass;
+    if (!O) return;
+    O.n = 0;
+    if (T.overlayGlass === false || !O.pinned.size || !G || !G.set || !(G.d > 0) || !(G.lo > 0)) { O.rTo = 1; return; }
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const H = [];
+    for (const el of O.pinned) {
+      if (!el.isConnected) continue;
+      const b = el.getBoundingClientRect();
+      if (!(b.width > 0 && b.height > 0)) continue;
+      const u = ((b.left + b.width / 2 - cr.left) / cr.width) * 2 - 1, v = 1 - ((b.top + b.height / 2 - cr.top) / cr.height) * 2;
+      if (Math.abs(u) > 1 || Math.abs(v) > 1) continue;
+      let op = 1;
+      try { const cs = getComputedStyle(el); op = cs.visibility === 'hidden' || cs.display === 'none' ? 0 : +cs.opacity; } catch (e) { op = 1; }
+      if (!(op > 0.05)) continue;
+      H.push({ u: u * tanH, v: v * tanV, w: op * Math.exp(-(u * u + v * v) / 0.72), d: Infinity });
+    }
+    if (!H.length) { O.rTo = 1; return; }
+    const rad = (+T.overlayGlassRadius || 0.04) * tanV, radial = T.glassMetric !== 'axial';
+    for (const p of G.set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > 0)) continue;
+        const vx = vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12], vy = vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13];
+        const tx = vx / vz, ty = vy / vz;
+        for (let j = 0; j < H.length; j++) {
+          const h = H[j];
+          if (Math.abs(tx - h.u) < rad && Math.abs(ty - h.v) < rad) { const d = radial ? Math.hypot(vx, vy, vz) : vz; if (d < h.d) h.d = d; }
+        }
+      }
+    }
+    const L = H.filter((h) => isFinite(h.d)).sort((a, b) => a.d - b.d);
+    if (!L.length) { O.rTo = 1; return; }
+    let tot = 0, acc = 0, med = L[L.length - 1].d;
+    for (const h of L) tot += h.w;
+    for (const h of L) { acc += h.w; if (acc >= tot / 2) { med = h.d; break; } }
+    O.n = L.length;
+    O.rTo = clamp(med, G.lo, G.hi > G.lo ? G.hi : G.lo) / G.d;
+    if (!O.noted) { O.noted = true; info(`focus at the labels: the surface under ${L.length} label(s) that show, ${med.toPrecision(3)} units (the core glass is at ${G.d.toPrecision(3)}, the subject from ${G.lo.toPrecision(3)} to ${(+G.hi).toPrecision(3)})`); }
+  }
+  function overlayRatio(st) {
+    const O = st.ovl;
+    if (!O || !st.overlayTracked || T.overlayGlass === false) return 1;
+    const t = now(), dt = O.rAt ? t - O.rAt : 0;
+    O.rAt = t;
+    const tau = Math.max(1, (+T.overlayGlassMs || 0) / 3);
+    O.r += (O.rTo - O.r) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 0);
+    if (Math.abs(O.rTo - O.r) < 1e-4) O.r = O.rTo;
+    return O.r > 0 ? O.r : 1;
   }
   function pinnedTo3D(L, scale) {
     let spread = 0;
@@ -2738,7 +2844,7 @@ function dxrDev(core, ctl) {
           real: [realW(st.canvas), realH(st.canvas)],
           eye: st.R ? [st.R.eyeW, st.R.eyeH] : null,
           active: st.active, pending: !!(st.pending || st.armed), haveViews: st.haveViews, eyesOn: !!st.eyesOn, noDisplay: !!(st.nd || st.noDisplay),
-          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
+          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, nearGuard: st.ng ? { k: st.ng.k, to: st.ng.to, z: st.ng.z, inFrame: st.ng.inFrame || 0 } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, focus: st.ovl && st.overlayTracked ? st.ovl.r : 1, labels: st.ovl ? st.ovl.n || 0 : 0, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
           rig: st.active ? JSON.parse(JSON.stringify(st.rig)) : null, releasing: !!st.releasing, lifted: st.lifted || null,
           pivot: st.piv ? { t: [...st.piv.t], c: [...st.piv.c], d: st.piv.d } : null,
           eyeAt: st.eyeAt ? Array.from(st.eyeAt) : null, // eye 0's world position, as last composed by the adapter
@@ -4385,6 +4491,7 @@ function dxrPlayCanvas(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    nearSet: (st) => nearSet(st),
     fakeViewParams(st) { const p = pageCam(st); return { near: p.near, far: p.far, t: p.near * Math.tan(p.vfov / 2), aspect: p.aspect }; },
     beforeActive(st) {
       st.L.w = realW(st.canvas); st.L.h = realH(st.canvas);
@@ -5256,6 +5363,60 @@ function dxrPlayCanvas(core) {
   }
   function st0AssetResource(g) {
     try { const a = typeof g.asset === 'object' ? g.asset : null; return a && a.resource ? a.resource : null; } catch (e) { return null; }
+  }
+  const nearCache = new WeakMap(), nearPts = new WeakMap(), nearSeen = new WeakMap();
+  let nearBusy = false;
+  function sogCentres(R, now) {
+    const got = nearPts.get(R);
+    if (got) return got.pts;
+    const d = R && R.gsplatData;
+    if (!d || d.destroyed || typeof d.generateCenters !== 'function' || !('_centers' in d)) return null;
+    const t0 = nearSeen.get(R);
+    if (!t0) { nearSeen.set(R, now); return null; }
+    if (now - t0 < 2000 || nearBusy) return null;
+    nearBusy = true;
+    const slot = { pts: null };
+    nearPts.set(R, slot);
+    setTimeout(async () => {
+      try {
+        const prev = d._centers;
+        if (!prev) await d.generateCenters();
+        const c = d._centers;
+        if (!prev) d._centers = null;
+        if (c && c.length >= 48 && !d.destroyed) {
+          const n = Math.floor(c.length / 3), step = Math.max(1, Math.ceil(n / 60000)), k = Math.floor(n / step), out = new Float32Array(k * 3);
+          for (let a = 0; a < k; a++) { const b = a * step * 3; out[a * 3] = c[b]; out[a * 3 + 1] = c[b + 1]; out[a * 3 + 2] = c[b + 2]; }
+          slot.pts = out;
+        }
+      } catch (e) { warnOnce('near-sog', 'near guard: the engine could not give the splat centres again', e); }
+      nearBusy = false;
+    }, 0);
+    return null;
+  }
+  function nearSet(st) {
+    const now = performance.now();
+    let C = nearCache.get(st);
+    if (!C || now - C.at > 1000) {
+      C = { at: now, list: [] };
+      const camLayers = st.cam.layers;
+      for (const g of st.app.root.findComponents('gsplat')) {
+        if (!g.enabled || !g.entity.enabled || !layersMeet(g.layers, camLayers)) continue;
+        const ctr = splatCentres(g);
+        if (ctr) { C.list.push({ g, pts: ctr, k: Math.floor(ctr.length / 3), stride: 3 }); continue; }
+        let R = null, files = null;
+        try { R = g.resource || g._resource || null; const o = R && R.octree; files = o && o.fileResources && typeof o.fileResources.values === 'function' ? Array.from(o.fileResources.values()) : null; } catch (e) { R = null; files = null; }
+        for (const fr of files || (R ? [R] : [])) {
+          if (!fr) continue;
+          let c = null;
+          try { c = sogCentres(fr, now); } catch (e) { c = null; }
+          if (c) C.list.push({ g, pts: c, k: Math.floor(c.length / 3), stride: 3 });
+        }
+      }
+      nearCache.set(st, C);
+    }
+    if (!C.list.length) return null;
+    for (const p of C.list) p.m = p.g.entity.getWorldTransform().data;
+    return { parts: C.list };
   }
   function coreSet(st, s, ref) {
     const now = performance.now(), C = coreCache.get(st);
