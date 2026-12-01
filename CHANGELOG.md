@@ -5,7 +5,7 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
-## Unreleased
+## 1.62.0 — 2026-12-01
 
 ### Call: an Android sender encodes H.264 in hardware when the receiver can decode it (VP8/VP9 there are software-only)
 
