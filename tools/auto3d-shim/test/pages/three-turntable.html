@@ -7,6 +7,8 @@
        ?follow=1   the orbit target drifts through the world (a follow camera): not an object
        ?late=1500  the subject is added after this many ms (a model that loads late)
        ?still=1    no autoRotate
+       ?zoomK=0.2  with zoomAt: the camera dollies to this share of its distance (default 0.5)
+       ?bg=1       a texture background (an equirectangular picture) and no dome: a backdrop at infinity
        ?panAt=ms&backAt=ms  the camera pans off the subject at panAt and comes back at backAt -->
 <html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>three turntable (test)</title>
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#8a8f98}canvas{display:block}
@@ -32,7 +34,17 @@ const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(3, 6, 4); 
 // The stage: a floor far larger than the frame, and a dome that holds the camera.
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: 0x6d737d }));
 floor.rotation.x = -Math.PI / 2; scene.add(floor);
-scene.add(new THREE.Mesh(new THREE.SphereGeometry(80, 24, 12), new THREE.MeshBasicMaterial({ color: 0x9aa0aa, side: THREE.BackSide })));
+const dome = new THREE.Mesh(new THREE.SphereGeometry(80, 24, 12), new THREE.MeshBasicMaterial({ color: 0x9aa0aa, side: THREE.BackSide }));
+if (q.get('bg')) {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512; const g = c.getContext('2d');
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 32; x++) { g.fillStyle = `hsl(${(x * 53 + y * 97) % 360},55%,${35 + ((x * 7 + y * 13) % 30)}%)`; g.fillRect(x * 32, y * 32, 32, 32); }
+  const tex = new THREE.CanvasTexture(c); tex.mapping = THREE.EquirectangularReflectionMapping; tex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = tex;
+  // what each draw's background rotation was (the page camera's draw, or an eye's), and what it is between frames
+  window.__bgDraws = [];
+  scene.onBeforeRender = (r, s, cam) => { const a = window.__bgDraws; a.push([cam === camera ? 'page' : 'eye', scene.backgroundRotation.x, scene.backgroundRotation.y, scene.backgroundRotation.z]); if (a.length > 8) a.shift(); };
+  window.__bgNow = () => [scene.backgroundRotation.x, scene.backgroundRotation.y, scene.backgroundRotation.z];
+} else scene.add(dome);
 // The subject: a body and a long thin tail (little area).
 const subject = new THREE.Group();
 const body = new THREE.Mesh(new THREE.TorusKnotGeometry(0.55, 0.2, 128, 16), new THREE.MeshStandardMaterial({ color: 0xff7a2f, roughness: 0.4 }));
@@ -69,7 +81,7 @@ renderer.setAnimationLoop((t) => {
   if (q.get('follow')) controls.target.x = Math.sin(t / 700) * 1.5;
   // ?zoomAt=ms: the camera dollies to half its distance from the target (a wheel zoom).
   if (+q.get('zoomAt') > 0 && !window.__zoomed && performance.now() - (window.__t0 || (window.__t0 = performance.now())) > +q.get('zoomAt')) {
-    window.__zoomed = true; camera.position.sub(controls.target).multiplyScalar(0.5).add(controls.target);
+    window.__zoomed = true; camera.position.sub(controls.target).multiplyScalar(+q.get('zoomK') > 0 ? +q.get('zoomK') : 0.5).add(controls.target);
   }
   // ?panAt=ms[&backAt=ms]: a pan away from the subject (camera and target move together), and back.
   if (+q.get('panAt') > 0) {

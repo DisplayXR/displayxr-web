@@ -15,7 +15,7 @@
 //        settle(canvas), devtools }. The core calls S.settle(canvas) when a canvas goes live (the
 //        PlayCanvas search is over unless another canvas has a WebGL context) and S.disarm() when it
 //        stands down for good (the page owns XR, opted out, the frame-rate guard blocked).
-// and gets back { ctl, three: { observe, register }, playcanvas: { consider }, babylon: { consider }, globe: { consider } }.
+// and gets back { ctl, hostEnabled(v), three: { observe, register }, playcanvas: { consider }, babylon: { consider }, globe: { consider } }.
 //
 // What lives here (everything that is not about one engine):
 //   - document state: one inline-3D session per document (`owner`), standing down for good when
@@ -2738,10 +2738,6 @@ function dxrCore(cfg, cap, S) {
     buildRig, pivotOffset, eyePose, backdropShift, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
     makeCover, dropCover, takeOutCover, surfaces, surfaceOf, readGlEye: surfaces.readGlEye,
     rigMode, depthOf, convSource, convText, rampK, flatNote, statusOf, setEnabled,
-    // THE BROWSER'S SWITCH, LIVE (v0.9.3; cap.listen, sentinel.js): 3D on / off for this site from the browser's
-    // shortcut, bubble or menu, applied to the document as it stands (the depth fades to the page's own picture,
-    // or back) instead of a reload. On while already on = look again (setEnabled wakes every canvas).
-    hostEnabled: (v) => { setEnabled(!!v, { host: true }); return true; },
   };
   const guard = dxrGuard(core);
   chip = dxrChip(ctl, S);
@@ -2776,5 +2772,9 @@ function dxrCore(cfg, cap, S) {
   if (S.foreign()) yieldTo(S.foreign());
   info(`core armed (v${VERSION})`, on() ? '' : '(OFF for this site)');
   notify();
-  return { ctl, three, playcanvas, babylon, globe, gl, webgl, claims: (c) => claims(c, 'WebGL') };
+  // THE BROWSER'S SWITCH, LIVE (v0.9.3; cap.listen, sentinel.js): 3D on / off for this site from the browser's
+  // shortcut, bubble or menu, applied to the document as it stands (the depth fades to the page's own picture,
+  // or back) instead of a reload. On while already on = look again (setEnabled wakes every canvas).
+  const hostEnabled = (v) => { setEnabled(!!v, { host: true }); return true; };
+  return { ctl, three, playcanvas, babylon, globe, gl, webgl, hostEnabled, claims: (c) => claims(c, 'WebGL') };
 }

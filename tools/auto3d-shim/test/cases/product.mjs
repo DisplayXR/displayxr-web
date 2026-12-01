@@ -54,6 +54,56 @@ export default function cases({ P, NEW, productShim }) {
       },
     },
     {
+      // THE BROWSER'S SWITCH, LIVE (v0.9.3; cap.listen): off and on again in the document as it stands. The browser
+      // has stored the choice itself, so nothing is saved back; each call answers true (taken live, no reload).
+      id: 'p-live-switch', name: 'product mode, the browser 3D switch (cap.listen): off live, on again live, nothing saved, no reload asked for',
+      url: P + 'three-keyframes.html', shim: productShim({ decision: 'allow' }),
+      async run(page, h) {
+        await page.waitForFunction(liveAnd("H && H.reports.some((r) => r.status === 'live')"), { timeout: 30000, polling: 100 });
+        const off = await page.evaluate('window.__dxrFakeHost.setEnabled(false)');
+        await page.waitForFunction("window.__dxrFakeHost.reports.some((r) => r.status === 'off')", { timeout: 15000, polling: 100 }).catch(() => {});
+        const mid = await page.evaluate(read);
+        const n = mid.host.reports.length;
+        const on = await page.evaluate('window.__dxrFakeHost.setEnabled(true)');
+        await page.waitForFunction(`window.__dxrFakeHost.reports.slice(${n}).some((r) => r.status === 'live')`, { timeout: 20000, polling: 100 }).catch(() => {});
+        return { off, on, mid, n, P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const H = r.P && r.P.host, M = r.mid && r.mid.host;
+        t('off: taken live (true), and the page reports off', r.ok && r.off === true && M && M.reports.some((x) => x.status === 'off'), r.error || JSON.stringify({ off: r.off, reports: M && M.reports.map((x) => x.status) }));
+        t('on: taken live (true), and the page is live again', r.on === true && H && H.reports.slice(r.n).some((x) => x.status === 'live'), JSON.stringify({ on: r.on, reports: H && H.reports.map((x) => x.status) }));
+        t('nothing saved back (the browser stored the choice)', H && H.saves.length === 0, JSON.stringify(H && H.saves));
+        t('the core was loaded once', H && H.loadCore === 1, `loadCore ${H && H.loadCore}`);
+      },
+    },
+    {
+      id: 'p-live-switch-blocked', name: 'product mode, loaded BLOCKED: the switch on asks for the reload (false); off is taken (true); the core is never loaded',
+      url: P + 'three-keyframes.html', shim: productShim({ decision: 'block' }),
+      async run(page, h) {
+        await page.waitForFunction('window.__frozen', { timeout: 30000, polling: 100 });
+        await h.sleep(1000);
+        const on = await page.evaluate('window.__dxrFakeHost.setEnabled(true)');
+        const off = await page.evaluate('window.__dxrFakeHost.setEnabled(false)');
+        return { on, off, P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const H = r.P && r.P.host;
+        t('on -> false (reload), off -> true', r.ok && r.on === false && r.off === true, r.error || JSON.stringify({ on: r.on, off: r.off }));
+        t('cap.loadCore() never called, no session', H && H.loadCore === 0 && r.P.fake.sessions === 0, JSON.stringify({ loadCore: H && H.loadCore, fake: r.P && r.P.fake }));
+      },
+    },
+    {
+      id: 'p-live-switch-old-host', name: 'product mode, a browser without cap.listen: the sentinel registers nothing and converts as before',
+      url: P + 'three-keyframes.html', shim: productShim({ decision: 'allow', noListen: true }),
+      async run(page, h) {
+        await page.waitForFunction(liveAnd("H && H.reports.some((r) => r.status === 'live')"), { timeout: 30000, polling: 100 });
+        return { sw: await page.evaluate('window.__dxrFakeHost.setEnabled(false)'), P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        t('went live; no listener registered', r.ok && r.sw === 'no listener', r.error || String(r.sw));
+      },
+    },
+    {
       id: 'p-double', name: 'double injection: product injector first, then the dev extension — the first injector wins',
       url: P + 'three-keyframes.html', shim: [...productShim({ decision: 'allow' }), ...NEW],
       async run(page, h) {

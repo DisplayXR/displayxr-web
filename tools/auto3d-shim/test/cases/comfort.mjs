@@ -1,0 +1,127 @@
+// COMFORT ON THE DISPLAY RIG (v0.9.3, testers 2026-11-30). An object page keeps its full, true depth at the author's
+// framing; these are the rules for everything else it can show:
+//   - the glass is taken over the part of the subject IN FRAME, weighted by what fills the screen, and is never further
+//     than T.glassNearMax beyond the nearest of it (a zoom in on one part);
+//   - when the part in frame spans more than T.depthBudget of the IPD, nearest to furthest, the stereo is scaled down
+//     by the excess (the page camera close to, or inside, a deep subject);
+//   - a background at infinity (three.js scene.background texture, PlayCanvas infinite skybox) is drawn as a wall
+//     T.backdropDepth portal heights behind the glass;
+//   - a Babylon.js page gets the object test (babylon-adapter coreSet).
+// The eyes are the runtime model's (fake-xr `nominal`): the default test pattern has no eye offset to measure.
+const FAKE = { nominal: [0, 0.1, 0.6], eyeX: 0.0315 };
+const CFG = { rig: 'auto', coreGlass: true, eyeScale: 1 };
+const snap = `(() => { const S = window.__dxrAuto3D.state(), R = S.renderers.find((x) => x.active) || {}; return { mode: S.rigMode, glass: R.glass, rigNow: R.rigNow, span: R.depthSpan, verdict: R.verdict }; })()`;
+const waitRig = (mode) => `(() => { const A = window.__dxrAuto3D; if (!A) return false; const S = A.state(), R = S.renderers.find((x) => x.active); return !!(R && R.rigScale && R.verdict && S.rigMode === ${JSON.stringify(mode)} && R.rigNow && R.rigNow.ipd > 0.99); })()`;
+
+export default function cases({ P, NEW }) {
+  const TT = P + 'three-turntable.html?still=1';
+  const base = { shim: NEW, expect: 'convert', fovDeg: 30, cfg: CFG, fake: FAKE };
+  return [
+    {
+      ...base, id: 'comfort-zoom', name: 'product viewer, the camera dollies in to a fifth of its distance: the glass is the part in frame, the nearest part within the limit, the stereo within the budget; at rest nothing changes',
+      url: TT + '&zoomAt=6000&zoomK=0.2', ready: 'window.__ready',
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        const rest = await page.evaluate(snap);
+        await page.waitForFunction('window.__zoomed', { timeout: 30000, polling: 100 });
+        await h.sleep(1500);
+        return { rest, zoom: await page.evaluate(snap) };
+      },
+      check(r, t) {
+        const a = r.rest, b = r.zoom;
+        t('converted, display rig', r.ok && a && a.mode === 'display', r.error || JSON.stringify(a && a.mode));
+        if (!a || !b || !a.glass || !b.glass) { t('glass read at rest and zoomed', false, JSON.stringify({ a, b })); return; }
+        t('at rest: the whole subject is in frame, the rule as it was (a third into the range), the true portal', a.glass.inFrame === 1 && !a.glass.capped && Math.abs(a.glass.d - (a.glass.lo + (a.glass.hi - a.glass.lo) / 3)) < 1e-3 * a.glass.d && a.rigNow.ipd > 0.99, JSON.stringify({ glass: a.glass.d, lo: a.glass.lo, hi: a.glass.hi, inFrame: a.glass.inFrame, ipd: a.rigNow.ipd, span: a.span }));
+        t('zoomed: part of the subject is out of frame, and the range is the part in frame', b.glass.inFrame < 1, JSON.stringify({ inFrame: b.glass.inFrame, lo: b.glass.lo, hi: b.glass.hi }));
+        t('zoomed: the glass is within a quarter of the nearest part beyond it', b.glass.d <= b.glass.lo * 1.25 * 1.002, JSON.stringify({ glass: b.glass.d, lo: b.glass.lo, capped: b.glass.capped }));
+        const want = b.span > 0.5 ? 0.5 / b.span : 1;
+        t('zoomed: the stereo is scaled by what the part in frame exceeds the budget by, and only by that', Math.abs(b.rigNow.ipd - want) < 0.08 && Math.abs(b.rigNow.par - b.rigNow.ipd) < 1e-6, JSON.stringify({ span: b.span, ipd: b.rigNow.ipd, par: b.rigNow.par, want }));
+      },
+    },
+    {
+      ...base, id: 'comfort-budget-off', name: 'A/B: the same zoom with the rules off (glassInFrame false, glassNearMax 0, depthBudget 0): the whole subject, the true portal',
+      url: TT + '&zoomAt=6000&zoomK=0.2', ready: 'window.__ready', cfg: { ...CFG, glassInFrame: false, glassNearMax: 0, depthBudget: 0 },
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await page.waitForFunction('window.__zoomed', { timeout: 30000, polling: 100 });
+        await h.sleep(1500);
+        return { zoom: await page.evaluate(snap) };
+      },
+      check(r, t) {
+        const b = r.zoom;
+        t('zoomed with the rules off: full stereo, the range over the whole subject', r.ok && b && b.glass && b.glass.inFrame === 1 && !b.glass.capped && b.rigNow.ipd > 0.99, r.error || JSON.stringify(b && { glass: b.glass && b.glass.d, inFrame: b.glass && b.glass.inFrame, ipd: b.rigNow && b.rigNow.ipd }));
+      },
+    },
+    {
+      ...base, id: 'comfort-backdrop-three', name: 'three.js object in front of a texture background: each eye draw turns the background (a wall behind the glass), and it is put back',
+      url: TT + '&bg=1', ready: 'window.__ready',
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(600);
+        return { draws: await page.evaluate('window.__bgDraws'), now: await page.evaluate('window.__bgNow()'), s: await page.evaluate(snap) };
+      },
+      check(r, t) {
+        const d = (r.draws || []).filter((x) => x[0] === 'eye').slice(-2);
+        t('converted, display rig', r.ok && r.s && r.s.mode === 'display', r.error || JSON.stringify(r.s && r.s.mode));
+        // (the common part is the viewer's own place off the canvas axis: the wall is seen from there)
+        t('two eye draws, the background turned about the vertical by angles a few degrees apart (the two eyes on one wall)', d.length === 2 && Math.abs(d[0][2] - d[1][2]) > 1e-3 && Math.abs(d[0][2] - d[1][2]) < 0.2, JSON.stringify(d));
+        t('between frames the rotation of the page is back (0, 0, 0)', r.now && r.now.every((v) => v === 0), JSON.stringify(r.now));
+      },
+    },
+    {
+      ...base, id: 'comfort-backdrop-three-off', name: 'A/B: backdropDepth 0: the background is drawn at infinity, untouched',
+      url: TT + '&bg=1', ready: 'window.__ready', cfg: { ...CFG, backdropDepth: 0 },
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(600);
+        return { draws: await page.evaluate('window.__bgDraws') };
+      },
+      check(r, t) {
+        const d = (r.draws || []).filter((x) => x[0] === 'eye').slice(-2);
+        t('two eye draws, no rotation', r.ok && d.length === 2 && d.every((x) => x[1] === 0 && x[2] === 0 && x[3] === 0), r.error || JSON.stringify(d));
+      },
+    },
+    {
+      ...base, id: 'comfort-backdrop-pc', name: 'PlayCanvas object under an infinite skybox: the sky is drawn through a turned projection (a wall behind the glass), the scene through its own',
+      url: P + 'pc-sky.html', fovDeg: 40, ready: 'window.__ready',
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(600);
+        return { sky: await page.evaluate('window.__sky'), s: await page.evaluate(snap) };
+      },
+      check(r, t) {
+        const k = r.sky;
+        t('converted, display rig', r.ok && r.s && r.s.mode === 'display', r.error || JSON.stringify(r.s && r.s.mode));
+        if (!k) { t('the engine exposes the sky projection', false, 'no window.__sky'); return; }
+        const dx = Math.abs(k.sky[8] - k.proj[8]), same = k.sky.every((v, i) => Math.abs(v - k.proj[i]) < 1e-7);
+        t('the sky projection is the scene projection turned by a small angle (its x shear differs)', !same && dx > 1e-4, JSON.stringify({ sky8: k.sky[8], proj8: k.proj[8], dx }));
+      },
+    },
+    {
+      ...base, id: 'comfort-backdrop-pc-off', name: 'A/B: backdropDepth 0: the sky is drawn with the scene projection',
+      url: P + 'pc-sky.html', fovDeg: 40, ready: 'window.__ready', cfg: { ...CFG, backdropDepth: 0 },
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(600);
+        return { sky: await page.evaluate('window.__sky') };
+      },
+      check(r, t) {
+        const k = r.sky;
+        t('sky projection = scene projection', r.ok && k && k.sky.every((v, i) => Math.abs(v - k.proj[i]) < 1e-7), r.error || JSON.stringify(k && { sky8: k.sky[8], proj8: k.proj[8] }));
+      },
+    },
+    {
+      ...base, id: 'comfort-bjs-object', name: 'Babylon.js ArcRotateCamera orbiting the centre of the scene: the surface is read, a simple object -> display rig, core glass',
+      url: P + 'bjs-scene.html?cam=arc&tz=0', fovDeg: 40, ready: 'window.__ready || window.__frozen',
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        return { s: await page.evaluate(snap) };
+      },
+      check(r, t) {
+        const s = r.s;
+        t('display rig, the verdict an object, the glass read from the meshes', r.ok && s && s.mode === 'display' && s.verdict && s.verdict.object === true && s.glass && s.glass.d > 0 && /mesh\(es\) read/.test(s.glass.note || ''), r.error || JSON.stringify(s && { mode: s.mode, verdict: s.verdict, glass: s.glass && { d: s.glass.d, note: s.glass.note } }));
+        t('the glass is a third into the subject, nearer than the target', s && s.glass && s.glass.d < 8 && s.glass.d > 5.5, JSON.stringify(s && s.glass && { d: s.glass.d, lo: s.glass.lo, hi: s.glass.hi }));
+      },
+    },
+  ];
+}
