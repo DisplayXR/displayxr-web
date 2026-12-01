@@ -5,6 +5,17 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Camera: ask for 60 fps, not 30
+
+- **`openCamera` asks every camera for 60 fps** (`frameRate: { ideal: 60 }`: the mono open, the stereo
+  probe and a half-SBS camera's native mode; one constant, `js/camera/frame-rate.js`). At 30 the self
+  view and the sent video stepped against a 60 Hz panel. `ideal`, never `min`, so a camera that tops
+  out at 30 still opens at 30. Cost: about twice the encode work at the same bitrate (software
+  VP8/VP9/AV1), so fewer bits per frame; senders keep `maintain-resolution`, so one that cannot keep
+  up drops frames, not resolution. App and tab share stay at 30.
+
 ## 1.61.0 — 2026-11-30
 
 ### Added — depth (`./depth`, `./three`): optional depth primitives (preview)

@@ -7,12 +7,14 @@
 // eye 2x too tall with half the vertical view. So the camera is read in its native mode and every
 // frame is redrawn, eyes un-squeezed, into a true side-by-side track.
 
+import { CAMERA_FRAME_RATE } from './frame-rate.js';
+
 /** USB `vvvv:pppp` ids of cameras that send half-SBS (the browser's label ends with the id). */
 export const HALF_SBS_USB_IDS = Object.freeze(['0733:011a']);
 
 /** The widest eye sent: the runtime's own output for such a camera (2560x720 side by side). */
 const MAX_EYE_WIDTH = 1280;
-const NATIVE_CONSTRAINTS = { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 }, resizeMode: 'none' };
+const NATIVE_CONSTRAINTS = { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: CAMERA_FRAME_RATE }, resizeMode: 'none' };
 
 /** Does this device label name a half-SBS camera? */
 export function isHalfSbsCamera(label) {

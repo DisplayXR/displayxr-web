@@ -816,3 +816,17 @@ test('openCamera auto: a cropped 16:9 webcam next to a real pair → the pair; a
   const alone = await openCamera({ prefer: 'auto', mediaDevices: resizeMedia([WEBCAM_16X9, { ...WEBCAM_16X9, id: 'web2', label: 'Second webcam' }], { honour: false }), stereoWaitMs: 0 });
   assert.equal(alone.format, 'mono');
 });
+
+test('openCamera asks every camera for 60 fps: the stereo probe and the mono open', async () => {
+  const { CAMERA_FRAME_RATE } = await import('../js/camera/frame-rate.js');
+  assert.equal(CAMERA_FRAME_RATE, 60);
+  const asked = [];
+  const md = fakeMedia((id) => (id === 'cam1' ? { w: 2560, h: 720, stereo: { layout: 'side-by-side' } } : { w: 1280, h: 720 }));
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = async (c) => (asked.push(c.video), gum(c));
+  await openCamera({ prefer: 'stereo', mediaDevices: md });
+  await openCamera({ prefer: 'mono', mediaDevices: md });
+  const rates = asked.filter((v) => v && v.frameRate).map((v) => v.frameRate);
+  assert.ok(rates.length >= 2, `constraints carried a frame rate: ${JSON.stringify(asked)}`);
+  for (const r of rates) assert.deepEqual(r, { ideal: 60 }, 'ideal, never min: a 30 fps camera still opens');
+});
