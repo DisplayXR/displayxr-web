@@ -5,6 +5,23 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Call: an Android sender encodes H.264 in hardware when the receiver can decode it (VP8/VP9 there are software-only)
+
+- **Each video sender now picks its own encode codec** (`@displayxr/inline3d/call`, preview tier).
+  Negotiation still prefers VP9 > VP8 > AV1 and now keeps H.264 negotiable right after them; VP9
+  stays what every sender encodes by default. A sender switches to H.264 only when the far end
+  negotiated it, this device encodes it in hardware at the send size, and VP9 is not hardware here
+  — in practice an Android device, whose VP8/VP9 encoders run on the CPU next to face tracking and
+  the weave. Re-checked on `setCamera` and when a share starts or stops; an H.264 sender gets a
+  larger bitrate budget. New option `videoCodec: 'auto' | 'vp9' | 'h264' | 'vp8'` (default
+  `'auto'`; the others force a codec, for testing). See [docs/call.md § Video codecs](docs/call.md#video-codecs).
+- **Fix: `quality.out` reported 0×0 at 0 fps with no encoder while the camera was sending.** A pair
+  that negotiated the content sender (3D app share) has a second, idle outbound video stream, and
+  its report was the one read. The camera's stream is now picked by its transceiver's `mid`.
+  `quality.out` also gains `powerEfficient` (hardware encoder) next to `encoder`.
+
 ## 1.61.2 — 2026-11-30
 
 ### Fix: iPhone Safari stuck on "waiting for camera" on a first visit

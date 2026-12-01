@@ -149,6 +149,7 @@ Disconnecting the element (`el.remove()`, a framework unmounting it) leaves the 
 | `mono3D` | `'auto'` | Lift 2D peers to 3D: `'auto'` · `'off'` · a `lift` function (see [`/call/full`](#callfull-vs-call--lift--which-import)) |
 | `liftOptions` | — | Extra `lift()` options, e.g. `{ models }` for where the depth model is served from, plus `max` (default 4): concurrent lifted tiles; further 2D peers stay flat |
 | `maxPeers` | `4` | Participants including you, clamped to 2–4 (full mesh) |
+| `videoCodec` | `'auto'` | Which codec your video senders encode — see [Video codecs](#video-codecs). `'vp9'` · `'h264'` · `'vp8'` force one where it was negotiated (for testing) |
 | `layout` | `'grid'` | `'grid'` · `'speaker'` (the active speaker spans the row) · `'none'` (the page lays tiles out — see [Headless](#headless-mode)) |
 | `ui` | `true` | `true` full chrome · `'tiles'` badges and plates only · `false` nothing |
 | `autoJoin` | `ui !== true` | Join without the lobby |
@@ -163,6 +164,34 @@ Camera calibration and rectification (`calibration`, `rectify`) are [`openCamera
 options now: open the camera there and pass it as `camera`. Re-opening the inline-3D session if
 the runtime ends it is a property of the document's session (`sharedInline3D()`), not of the
 call; a call always recovers it.
+
+### Video codecs
+
+Each direction of a call picks its own codec. Every pair negotiates **VP9 > VP8 > AV1 > H.264**
+(H.264 `packetization-mode=1` first), so a sender encodes VP9 by default. Then each video sender —
+your camera, and your [shared app](#sharing-a-3d-app) — may switch its own encoder (with
+`RTCRtpSender.setParameters`); what the far end sends you is its own choice.
+
+With `videoCodec: 'auto'` (the default), a sender switches to **H.264** only when all of these hold:
+
+1. H.264 was negotiated with that peer, so the far end can decode it;
+2. this device encodes H.264 at the sender's actual size in hardware
+   (`navigator.mediaCapabilities.encodingInfo` says `supported` and `powerEfficient`);
+3. this device does **not** encode VP9 in hardware (a machine with a hardware VP9 encoder keeps VP9).
+
+In practice that is an Android sender: the DisplayXR Browser there encodes H.264 through the
+platform's hardware encoder, while VP8 and VP9 are software-only and compete with face tracking and
+the weave for the CPU. Desktop DisplayXR Browser builds have no H.264 encoder and keep sending VP9;
+H.264 is never *required*, so a peer that cannot decode it keeps receiving VP9. The choice is made
+again whenever the send size changes (`setCamera`, starting or stopping a share). An H.264 sender
+gets a larger bitrate budget than VP9 (×1.4), since H.264 needs more bits for the same picture. Where
+the browser cannot select a sender codec (before Chromium 126, other engines), nothing changes.
+
+To check what a device actually sends, read `quality.out` (the `quality` event, or
+`call.diagnostics().peers[i].quality.out`): `codec` (`'video/H264'` / `'video/VP9'`), `encoder`
+(the browser's encoder implementation) and `powerEfficient` (true for a hardware encoder), plus
+`width`, `height`, `fps` and `kbps`. With `debug: true` each change of a sender's codec is logged
+as `send-codec`.
 
 ### Auto-convergence is measured by the sender
 
@@ -260,7 +289,7 @@ self view that looks wrong on the panel can be read off directly
 | `state` | `{ id, state }` | A participant's connection changed: `new` `connecting` `connected` `reconnecting` `unreachable` `left` |
 | `display` | `{ id, display, kind }` | How this side shows a participant changed: `'3D'` · `'2D→3D'` · `'2D'` (a hello arrived, lift went live, the wall came back). Route detail is in `diagnostics()` |
 | `speaker` | `{ id \| null }` | The active speaker changed |
-| `quality` | `{ id, in, out, path, rttMs }` | Per peer every 2 s: resolution, fps, codec, kbps; `path` = the selected ICE pair's route (`'host'` · `'srflx'` · `'prflx'` · `'relay'` = through TURN; null before one is selected), `rttMs` its round-trip time. With `id: null` and `lift`: the web lift provider is degrading the page's frame rate, or has recovered. Shape stable, values informative |
+| `quality` | `{ id, in, out, path, rttMs }` | Per peer every 2 s: resolution, fps, codec, kbps (and on `out`, your camera's `encoder` and `powerEfficient` — see [Video codecs](#video-codecs)); `path` = the selected ICE pair's route (`'host'` · `'srflx'` · `'prflx'` · `'relay'` = through TURN; null before one is selected), `rttMs` its round-trip time. With `id: null` and `lift`: the web lift provider is degrading the page's frame rate, or has recovered. Shape stable, values informative |
 | `error` | `{ code, message, error }` | Something a feature depends on failed — see [Troubleshooting](#troubleshooting). Never fatal to the widget: a camera error joins audio-only, an unreachable peer keeps retrying. Codes are typed (`CallErrorCode`) |
 | `warning` | `{ code, message }` | Degraded, not broken. Today: `lift-not-bundled`, `turn-shed`, `content-unsupported` (you share, and a participant's SDK predates content: they see your camera only) |
 | `name` | `{ id, name }` | A participant's display name arrived or changed (`null` = cleared) |

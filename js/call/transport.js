@@ -45,6 +45,7 @@
 
 import { preferVideoCodecs, sortCodecCapabilities } from './sdp.js';
 import { backoffMs, maxBitrateKbps, DEFAULT_MAX_PEERS, MESH_HARD_CAP } from './wire.js';
+import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding } from './codec.js';
 
 export const DEFAULT_ICE_SERVERS = Object.freeze([{ urls: 'stun:stun.l.google.com:19302' }]);
 const DISCONNECTED_GRACE_MS = 4000;
@@ -84,8 +85,10 @@ export class MeshTransport {
    * @param {RTCIceServer[]} [o.iceServers]  overrides what the signalling server hands out
    * @param {any} [o.RTCPeerConnection]  injectable for tests
    * @param {(tag: string, obj: object) => void} [o.log]
+   * @param {'auto'|'vp9'|'h264'|'vp8'} [o.videoCodec]  which codec each video sender encodes (call/codec.js)
+   * @param {any} [o.mediaCapabilities]  injectable for tests (default navigator.mediaCapabilities)
    */
-  constructor({ signaling, id, maxPeers, iceServers, RTCPeerConnection: PC, log, unreachableMs } = {}) {
+  constructor({ signaling, id, maxPeers, iceServers, RTCPeerConnection: PC, log, unreachableMs, videoCodec, mediaCapabilities } = {}) {
     this.unreachableMs = unreachableMs > 0 ? unreachableMs : UNREACHABLE_MS;
     this.signaling = signaling;
     this.id = id;
@@ -105,6 +108,15 @@ export class MeshTransport {
     // The content track this side shares (null = not sharing) and the stream it rides in.
     this.contentTrack = null;
     this.contentStream = null;
+    // Per-sender encode codec (call/codec.js): the option, the capability source, a cache of
+    // encodingInfo answers (per codec + size + bitrate), and whether this engine ignores
+    // `encodings[0].codec` (pre-126 Chromium, other engines: then nothing is ever switched).
+    this.videoCodec = normalizeVideoCodec(videoCodec);
+    this.mediaCapabilities = mediaCapabilities !== undefined ? mediaCapabilities : globalThis.navigator?.mediaCapabilities || null;
+    this._encInfo = new Map();
+    this._codecUnsupported = false;
+    /** @type {WeakMap<object, string|null>} the codec each sender was last set to (for the log) */
+    this._sendCodec = new WeakMap();
   }
 
   /** Remote peers currently in the mesh (not counting this one). */
@@ -431,6 +443,17 @@ export class MeshTransport {
     return true;
   }
 
+  /**
+   * The `mid`s of this pair's camera and content video transceivers (getStats' outbound-rtp
+   * carries the mid: it is how the camera's report is told from the content sender's).
+   * @returns {{ camera: string|null, content: string|null }}
+   */
+  videoMids(pid) {
+    const rec = this.peers.get(pid);
+    const v = rec && rec.pc ? this._videoTransceivers(rec.pc) : [];
+    return { camera: (v[0] && v[0].mid) || null, content: (v[1] && v[1].mid) || null };
+  }
+
   /** Does this pair carry a content transceiver right now? */
   hasContent(pid) {
     const rec = this.peers.get(pid);
@@ -679,7 +702,11 @@ export class MeshTransport {
 
   /**
    * Hold resolution, drop frame rate under pressure (a halved SBS width halves each eye), and
-   * share the uplink across the mesh: `maxBitrate` falls as peers join.
+   * share the uplink across the mesh: `maxBitrate` falls as peers join. Each video sender also
+   * gets its encode codec (call/codec.js: H.264 where that is the hardware encoder and the far end
+   * can decode it, else the negotiated default), and an H.264 sender a larger budget
+   * (H264_BITRATE_FACTOR). Runs on connect, on every replaceTrack (a new camera or content size)
+   * and when peers come and go. Never throws.
    */
   async tuneSenders() {
     const n = this.peers.size;
@@ -693,18 +720,94 @@ export class MeshTransport {
       for (const s of rec.pc.getSenders()) {
         if (!s.track || s.track.kind !== 'video') continue;
         const isContent = !!(ct && ct.sender === s);
+        const budget = isContent ? contentKbps : kbps;
+        // Decide the codec BEFORE getParameters: setParameters must follow its getParameters
+        // without an await in between (the transaction id expires at the next task).
+        const codec = await this._pickSendCodec(s, budget);
         try {
           const p = s.getParameters();
           p.degradationPreference = 'maintain-resolution';
           if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-          p.encodings[0].maxBitrate = (isContent ? contentKbps : kbps) * 1000;
-          await s.setParameters(p);
+          const enc = p.encodings[0];
+          if (codec) enc.codec = codec;
+          else delete enc.codec; // back to the negotiated default
+          enc.maxBitrate = bitrateForCodec(budget, codec && codec.mimeType) * 1000;
+          try {
+            await s.setParameters(p);
+          } catch (err) {
+            if (!codec) throw err;
+            // The engine refused the codec: keep the default codec, still apply the budget.
+            this._codecUnsupported = true;
+            this.log('send-codec-error', { peer: rec.id, codec: codec.mimeType, err: String(err) });
+            const q = s.getParameters();
+            if (!q.encodings || !q.encodings.length) q.encodings = [{}];
+            delete q.encodings[0].codec;
+            q.degradationPreference = 'maintain-resolution';
+            q.encodings[0].maxBitrate = budget * 1000;
+            await s.setParameters(q);
+            continue;
+          }
+          if (codec) {
+            // Feature detection: an engine without `encodings[].codec` drops the member silently.
+            const back = s.getParameters();
+            if (!(back.encodings && back.encodings[0] && back.encodings[0].codec)) {
+              this._codecUnsupported = true;
+              this.log('send-codec-unsupported', { peer: rec.id });
+              back.encodings = back.encodings && back.encodings.length ? back.encodings : [{}];
+              back.encodings[0].maxBitrate = budget * 1000;
+              await s.setParameters(back);
+              continue;
+            }
+          }
+          const was = this._sendCodec.has(s) ? this._sendCodec.get(s) : undefined;
+          const now = codec ? codec.mimeType : null;
+          if (was !== now) {
+            this._sendCodec.set(s, now);
+            if (was !== undefined || now) this.log('send-codec', { peer: rec.id, slot: isContent ? 'content' : 'camera', codec: now || 'default', pref: this.videoCodec });
+          }
         } catch (err) {
           this.log('setParameters-error', { peer: rec.id, err: String(err) });
         }
       }
     }
     return kbps;
+  }
+
+  /**
+   * The negotiated codec entry this sender should encode, or null for the negotiated default.
+   * Reads the sender's negotiated codecs and the track's size, asks encodingInfo (cached) only
+   * when the rule needs it. Never throws.
+   * @param {any} sender
+   * @param {number} kbps  this sender's VP9-sized budget
+   */
+  async _pickSendCodec(sender, kbps) {
+    if (this._codecUnsupported) return null;
+    try {
+      const params = sender.getParameters();
+      const codecs = params && Array.isArray(params.codecs) ? params.codecs : [];
+      if (!codecs.length) return null;
+      let h264 = null;
+      let vp9 = null;
+      if (this.videoCodec === 'auto' && findCodec(codecs, 'H264')) {
+        const st = (sender.track && typeof sender.track.getSettings === 'function' && sender.track.getSettings()) || {};
+        const size = { width: st.width | 0, height: st.height | 0, framerate: Math.round(st.frameRate || 30) };
+        h264 = await this._encodingInfo(findCodec(codecs, 'H264'), { ...size, bitrate: bitrateForCodec(kbps, 'video/H264') * 1000 });
+        if (h264 && h264.supported && h264.powerEfficient) {
+          vp9 = await this._encodingInfo(findCodec(codecs, 'VP9') || { mimeType: 'video/VP9' }, { ...size, bitrate: kbps * 1000 });
+        }
+      }
+      const name = decideSendCodec({ pref: this.videoCodec, codecs, h264, vp9 });
+      return name ? findCodec(codecs, name) : null;
+    } catch (err) {
+      this.log('send-codec-error', { err: String(err) });
+      return null;
+    }
+  }
+
+  async _encodingInfo(codec, size) {
+    const key = `${codec.mimeType};${codec.sdpFmtpLine || ''}|${size.width}x${size.height}@${size.framerate}|${size.bitrate}`;
+    if (!this._encInfo.has(key)) this._encInfo.set(key, queryEncoding(this.mediaCapabilities, codec, size));
+    return this._encInfo.get(key);
   }
 
   // ── teardown ────────────────────────────────────────────────────────────────────────────

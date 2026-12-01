@@ -85,7 +85,7 @@ const SDP = [
   '',
 ].join('\r\n');
 
-test('SDP: VP9 > VP8 > AV1 first, each followed by its RTX; H.264 kept but last', () => {
+test('SDP: VP9 > VP8 > AV1 > H.264 first, each followed by its RTX (H.264 negotiable, never the default)', () => {
   const out = preferVideoCodecs(SDP);
   const mline = out.split('\r\n').find((l) => l.startsWith('m=video'));
   assert.equal(mline, 'm=video 9 UDP/TLS/RTP/SAVPF 98 99 96 97 45 46 102 103 116');
@@ -102,7 +102,7 @@ test('SDP: no video section, or none of our codecs, is returned unchanged', () =
   assert.equal(preferVideoCodecs(''), '');
 });
 
-test('setCodecPreferences order: VP9, VP8, AV1, then the rest in browser order', () => {
+test('setCodecPreferences order: VP9, VP8, AV1, H.264, then the rest in browser order', () => {
   const caps = ['video/H264', 'video/rtx', 'video/VP8', 'video/AV1', 'video/VP9', 'video/red', 'video/VP9'].map((mimeType, i) => ({ mimeType, i }));
   const sorted = sortCodecCapabilities(caps).map((c) => `${c.mimeType}#${c.i}`);
   assert.deepEqual(sorted, ['video/VP9#4', 'video/VP9#6', 'video/VP8#2', 'video/AV1#3', 'video/H264#0', 'video/rtx#1', 'video/red#5']);

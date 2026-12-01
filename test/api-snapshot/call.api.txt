@@ -152,6 +152,7 @@ interface CallOptions
   CallOptions.theme?: theme?:CallTheme
   CallOptions.tileCover?: tileCover?:'auto'|'off'
   CallOptions.ui?: ui?:boolean|'tiles'
+  CallOptions.videoCodec?: videoCodec?:'auto'|'vp9'|'h264'|'vp8'
   CallOptions.wall?: wall?:Inline3D|Inline3DUnsupported|null
 interface CallPeer
   CallPeer.readonly cameraOff: readonly cameraOff:boolean
@@ -165,7 +166,7 @@ interface CallPeer
   CallPeer.readonly state: readonly state:PeerState
 interface CallQuality
   CallQuality.in: in:{width:number;height:number;fps:number;codec:string|null;kbps:number|null;dropped:number;decoder:string|null}|null
-  CallQuality.out: out:{width:number;height:number;fps:number;codec:string|null;kbps:number|null;limitation:string|null;encoder:string|null}|null
+  CallQuality.out: out:{width:number;height:number;fps:number;codec:string|null;kbps:number|null;limitation:string|null;encoder:string|null;powerEfficient:boolean|null}|null
   CallQuality.path?: path?:'host'|'srflx'|'prflx'|'relay'|null
   CallQuality.rttMs?: rttMs?:number|null
 interface CallTheme
