@@ -641,6 +641,8 @@ function dxrCore(cfg, cap, S) {
     walkPivotFrac: 0.25,
     openSurround: true,   // the surround signal: inside the bounded items' union box with geometry on >= surroundSides of the 4 horizontal sides (a floor below does not count)
     surroundSides: 3,
+    convFreeze: true, lateOpen: 'walk',
+    convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
     surroundRuns: 2,      // ... on this many consecutive estimates
     eyeAnchor: true,      // false: the runtime's views as they come (≤ 0.7.11), harness A/B
     eyeLeanMax: 0.5,
@@ -994,7 +996,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     if (!(st.verdict && st.verdict.done)) { st.verdict = null; st.objLike = false; }
     estimateConvergence(st, true);
     st.piv = null; // the display rig's pivot re-anchors on the page camera's axis (pivotOffset)
@@ -1218,6 +1220,7 @@ function dxrCore(cfg, cap, S) {
         try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ending */ }
       }
       if (!estimateConvergence(st, false, true) && st.stats.xrFrames % (st.rigScale ? 30 : 10) === 0) estimateConvergence(st, false);
+      convGlideTick(st);
       if (!st.openLatched && st.stats.xrFrames % Math.max(1, T.walkEveryFrames | 0) === 0) walkTick(st);
       if (T.strictObject !== false && st.conv.src !== 'fixed' && !(st.verdict && st.verdict.done)) objectVerdict(st);
       if (st.stats.xrFrames % (st.verdict && st.verdict.done ? Math.max(1, T.overlayEveryFrames | 0) : 10) === 0) overlayTick(st);
@@ -2041,8 +2044,19 @@ function dxrCore(cfg, cap, S) {
     o[i].set(st.V[i].pose); o[i][12] *= k; o[i][13] *= k; o[i][14] *= k;
     return o[i];
   }
+  function convGlideTick(st) {
+    const G = st.convGlide;
+    if (!G) return;
+    const S = st.rigScale;
+    if (!S || S.open || st.conv.src !== 'estimator') { st.convGlide = null; st.convOffSince = 0; return; }
+    const u = clamp((now() - G.t0) / Math.max(1, +T.convGlideMs || 1), 0, 1), e = u * u * (3 - 2 * u);
+    S.d = G.from * Math.pow(G.to / G.from, e);
+    st.conv.d = S.d;
+    if (u >= 1) { st.convGlide = null; st.convOffSince = 0; }
+  }
   function latchOpen(st, why) {
     if (st.openLatched || lockedObject(st)) return;
+    if (T.lateOpen !== 'any' && st.rigScale && !st.rigScale.open && !/^walk/.test(why)) { if (!st.lateOpenNoted) { st.lateOpenNoted = true; info(`open scene (${why}) after the scale was decided: the scale and the focus are kept`); } return; }
     st.openLatched = true; st.openWhy = why; st.openByWalk = /^walk/.test(why);
     info(`open scene: ${why} — fixed focus for the rest of this page`);
     demote(st, `open scene: ${why}`);
@@ -2176,6 +2190,20 @@ function dxrCore(cfg, cap, S) {
           info(`open scene: the ${Math.round(clamp(+T.convRoomPercentile || 0.7, 0.05, 0.95) * 100)}th-percentile depth in view is ${o.p.toPrecision(3)} units: the scene may not be metric; use Focus nearer / farther`);
         }
       } else if (!(d > 0) || !isFinite(d)) d = st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : Math.max((s.near > 0 && isFinite(s.near) ? s.near : 0) * 50, 1);
+    }
+    if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
+      const F = st.rigScale, rt = +T.convRetake;
+      if (rt > 0 && raw > 0 && !st.convGlide) {
+        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
+          if (!st.convOffSince) st.convOffSince = now();
+          else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
+            st.convGlide = { from: F.d, to: est, t0: now() };
+            info(`focus re-taken for a change of scene: ${F.d.toPrecision(3)} -> ${est.toPrecision(3)} units (in view there for ${((now() - st.convOffSince) / 1000).toFixed(1)} s), over ${(+T.convGlideMs / 1000).toFixed(1)} s`);
+          }
+        } else st.convOffSince = 0;
+      }
+      d = F.d; snap = true;
     }
     const [lo, hi] = convRange(s);
     d = src === 'fixed' ? Math.max(d, lo) : clamp(d, lo, hi);

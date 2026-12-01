@@ -86,6 +86,21 @@ function dxrCore(cfg, cap, S) {
     walkPivotFrac: 0.25,
     openSurround: true,   // the surround signal: inside the bounded items' union box with geometry on >= surroundSides of the 4 horizontal sides (a floor below does not count)
     surroundSides: 3,
+    // ONE FOCUS AND ONE SCALE FOR A SCENE WITH NO TARGET (v0.9.3, a tester on a driving game, 2026-11-30: "the camera
+    // ticks sideways every few seconds", and once "the depth went very thin and everything moved far behind the
+    // screen"). The estimator is a measurement of what is in view: it ran every 30 frames for the whole activation and
+    // each new value moved the focus a quarter of the way at once (the tick), and a scene "surrounded" long after the
+    // scale was decided was latched open, which replaced the scale by the real-scale rig (m2v 1, focus 2 units: thin
+    // and far in a scene whose unit is not a metre). The rule is the worlds' rule: decided once. convFreeze: the focus
+    // of an estimated scene is the distance its scale was decided at, for the rest of the activation (a page target
+    // still wins). lateOpen: after that decision only the walk classifier latches a scene open ('walk'); 'any' = 0.9.2.
+    convFreeze: true, lateOpen: 'walk',
+    // ... RE-TAKEN ONLY FOR A CHANGE OF SCENE. A page with phases (a loading screen, a menu, then the game) can have
+    // its scale decided on the first one. When what is in view has been at a distance more than convRetake x away
+    // (either way) for convRetakeMs without a break, that is a different scene, not a noisy measure: the focus and the
+    // scale GLIDE there together over convGlideMs, every frame (the depth budget is the same before, during and after;
+    // nothing steps). convRetake 0: never.
+    convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
     surroundRuns: 2,      // ... on this many consecutive estimates
     // EYES ANCHORED ON THE PAGE CAMERA (v0.7.12, David: "keep the page's original camera; add only IPD +
     // convergence"). The display's nominal viewer maps exactly onto the page camera; only the head's
@@ -603,7 +618,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     // ONE RIG DECISION PER PAGE (v0.9.0): the object test's verdict is the page's, not the activation's. A turn-off and
     // on (Ctrl+Alt+3) keeps it, so the switch back is decided exactly as before (the same rig, its glass read from the
     // set the verdict froze) instead of a fresh test on whatever the page shows then: before, the return re-ran it,
@@ -900,6 +915,7 @@ function dxrCore(cfg, cap, S) {
       // so it runs every 30 frames, as before — every 10 while the scale is still undecided (its
       // samples, setScaleOnce: a slow page would otherwise wait seconds per sample).
       if (!estimateConvergence(st, false, true) && st.stats.xrFrames % (st.rigScale ? 30 : 10) === 0) estimateConvergence(st, false);
+      convGlideTick(st);
       if (!st.openLatched && st.stats.xrFrames % Math.max(1, T.walkEveryFrames | 0) === 0) walkTick(st);
       if (T.strictObject !== false && st.conv.src !== 'fixed' && !(st.verdict && st.verdict.done)) objectVerdict(st);
       if (st.stats.xrFrames % (st.verdict && st.verdict.done ? Math.max(1, T.overlayEveryFrames | 0) : 10) === 0) overlayTick(st);
@@ -2055,8 +2071,22 @@ function dxrCore(cfg, cap, S) {
   //   (a) the camera WALKS (walkSignal): pointer lock on the canvas, first-person / fly controls the
   //       adapter recognises, or the page camera's motion over time.
   // Logged once, naming the signal: `open scene: walk: pointer lock on the canvas — fixed focus for the rest of this page`.
+  // The glide of a re-taken focus (T.convRetake): the scale distance, and with it the focus, moved every frame
+  // from the old distance to the new one, in equal ratios per unit time and eased at both ends.
+  function convGlideTick(st) {
+    const G = st.convGlide;
+    if (!G) return;
+    const S = st.rigScale;
+    if (!S || S.open || st.conv.src !== 'estimator') { st.convGlide = null; st.convOffSince = 0; return; }
+    const u = clamp((now() - G.t0) / Math.max(1, +T.convGlideMs || 1), 0, 1), e = u * u * (3 - 2 * u);
+    S.d = G.from * Math.pow(G.to / G.from, e);
+    st.conv.d = S.d;
+    if (u >= 1) { st.convGlide = null; st.convOffSince = 0; }
+  }
   function latchOpen(st, why) {
     if (st.openLatched || lockedObject(st)) return;
+    // decided as a bounded scene already: kept (T.lateOpen), unless the page is walked through
+    if (T.lateOpen !== 'any' && st.rigScale && !st.rigScale.open && !/^walk/.test(why)) { if (!st.lateOpenNoted) { st.lateOpenNoted = true; info(`open scene (${why}) after the scale was decided: the scale and the focus are kept`); } return; }
     st.openLatched = true; st.openWhy = why; st.openByWalk = /^walk/.test(why);
     info(`open scene: ${why} — fixed focus for the rest of this page`);
     demote(st, `open scene: ${why}`);
@@ -2256,6 +2286,21 @@ function dxrCore(cfg, cap, S) {
           info(`open scene: the ${Math.round(clamp(+T.convRoomPercentile || 0.7, 0.05, 0.95) * 100)}th-percentile depth in view is ${o.p.toPrecision(3)} units: the scene may not be metric; use Focus nearer / farther`);
         }
       } else if (!(d > 0) || !isFinite(d)) d = st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : Math.max((s.near > 0 && isFinite(s.near) ? s.near : 0) * 50, 1);
+    }
+    // ONE FOCUS (T.convFreeze): once the scale is decided on the estimator, that distance is the focus.
+    if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
+      const F = st.rigScale, rt = +T.convRetake;
+      if (rt > 0 && raw > 0 && !st.convGlide) {
+        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
+          if (!st.convOffSince) st.convOffSince = now();
+          else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
+            st.convGlide = { from: F.d, to: est, t0: now() };
+            info(`focus re-taken for a change of scene: ${F.d.toPrecision(3)} -> ${est.toPrecision(3)} units (in view there for ${((now() - st.convOffSince) / 1000).toFixed(1)} s), over ${(+T.convGlideMs / 1000).toFixed(1)} s`);
+          }
+        } else st.convOffSince = 0;
+      }
+      d = F.d; snap = true;
     }
     // Kept inside the page's clip range (convRange: only on the sides that are usable), except the FIXED
     // focus: it is a distance in front of the viewer, not a point of the scene, and a page that moves
