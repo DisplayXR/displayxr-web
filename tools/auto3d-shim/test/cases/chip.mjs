@@ -168,6 +168,38 @@ export default function cases({ P, productShim }) {
         t('no chip shown (no corner, no rect)', A && A.corner === null && A.rect === null, JSON.stringify(A && { state: A.state, corner: A.corner, rect: A.rect }));
       },
     },
+    // THE PILL STAYS WHILE THE PAGE COMES BACK (v0.9.4, panel 2026-12-02: "the 3D pill disappears briefly"): switched
+    // off and on again, the pill is on screen in every frame from the switch on to live. A/B resumeMs 0: it hides.
+    ...[['chip-resume', true], ['chip-resume-off', false]].map(([id, on]) => ({
+      id, name: on ? 'chip: off and on again, the pill is shown in every frame until the page is live again' : 'A/B resumeMs 0: the pill hides while the page converts (0.9.3)',
+      url: P + 'three-corner-ui.html', shim: on ? allowDev : productShim({ decision: 'allow', dev: true, test: { resumeMs: 0 } }),
+      async run(page, h) {
+        await page.waitForFunction(liveChip, W8);
+        await h.sleep(1500);
+        await page.evaluate("window.__dxrAuto3D.set('enabled', false)");
+        await page.waitForFunction(chipIn('off'), W8);
+        await page.waitForFunction("(() => { const H = window.__dxrFakeHost; return H.reports[H.reports.length - 1].status === 'off'; })()", W8);
+        await h.sleep(300);
+        return page.evaluate(`(async () => {
+          const A = window.__dxrAuto3D, H = window.__dxrFakeHost, n = H.reports.length, t0 = performance.now();
+          let frames = 0, hidden = 0, live = false; const seq = [];
+          A.set('enabled', true);
+          while (performance.now() - t0 < 15000) {
+            const c = A.chip(); frames++;
+            if (!c.rect) hidden++; { const k = c.state + (c.rect ? '' : '(hid)') + '/' + (H.reports[H.reports.length - 1] || {}).status; if (seq[seq.length - 1] !== k) seq.push(k); }
+            live = H.reports.slice(n).some((r) => r.status === 'live') && c.state === 'live' && !document.querySelector('[data-dxr-auto3d-cover]');
+            if (live) break;
+            await new Promise((q) => requestAnimationFrame(q));
+          }
+          return { frames, hidden, live, seq, ms: performance.now() - t0, reports: H.reports.slice(n).map((r) => r.status) };
+        })()`);
+      },
+      check(r, t) {
+        t('live again after the switch', r.ok && r.live === true && r.frames > 3, r.error || JSON.stringify(r));
+        if (on) t('the pill was shown in every frame on the way', r.hidden === 0, `${r.hidden} of ${r.frames} frames hidden; ${JSON.stringify(r.seq)}`);
+        else t('resumeMs 0: the pill was hidden for part of the way', r.hidden > 0, `${r.hidden} of ${r.frames} frames hidden; ${JSON.stringify(r.seq)}`);
+      },
+    })),
     {
       id: 'chip-click', name: 'chip: click turns off + saves block; click again back on + saves allow; "Just this time" saves nothing',
       url: P + 'three-corner-ui.html', shim: allowDev,

@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.3 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.4 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -607,7 +607,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.3'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.4'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -620,6 +620,8 @@ function dxrCore(cfg, cap, S) {
     maxSbsArea: 5760 * 5760, // Chromium's WebGL drawing-buffer area cap (kMaxArea): past it the buffer is silently scaled down while canvas.width keeps the value (@displayxr/inline3d MAX_DRAWING_BUFFER_AREA)
     minCssPx: 120,      // smaller canvases stay flat (icons, thumbnails)
     holdMs: 1200,       // keep the cover this long after the layer exists (woven-canvas rules, rule 5)
+    reHoldMs: 200,
+    resumeMs: 3000,
     withheldMs: 300,    // a live canvas the browser reports 'withheld' (not woven) for this long goes back to 2D; 0: off
     coverOpacity: 0.996, // the go-live cover's opacity: just under 1, so it is never an opaque occluder of the canvas (takeCover); 1 = opaque (A/B)
     coverMaxMs: 5000,   // ... but never longer than this, stereo or not (R6: a display with nobody seated)
@@ -758,6 +760,7 @@ function dxrCore(cfg, cap, S) {
 
   const tracked = [];           // WeakRef<state>, for state() and the HUD
   let gl = null;                // the GL-level fallback adapter (gl-adapter.js), once the parts are made
+  let resumeUntil = 0, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
@@ -988,6 +991,7 @@ function dxrCore(cfg, cap, S) {
     }
     const pre = st.armed && st.armed.pre;
     st.armed = null;
+    st.reHold = !!st.wasLive; // (T.reHoldMs)
     dropCover(st);
     if (pre && pre.el) { insertCover(st.canvas, pre.el); st.cover = { el: pre.el, fixed: pre.fixed }; } // read back one frame ago (above)
     else makeCover(st);       // the mono frame just drawn, over the canvas, until the join (rule 5)
@@ -1120,6 +1124,7 @@ function dxrCore(cfg, cap, S) {
     try { if (st.ad.wake) st.ad.wake(st); } catch (e) { warnOnce('wake', 'could not draw a frame on re-enable', e); }
   }
   function setEnabled(v, opts) {
+    const wasOn = on();
     if (opts && opts.remember === false) once = !!v;
     else if (opts && opts.host) { once = null; site.decision = v ? 'allow' : 'block'; } // the browser's own switch (hostEnabled): it has stored the choice already
     else { once = null; site.decision = v ? 'allow' : 'block'; save({ decision: site.decision }); }
@@ -1130,6 +1135,11 @@ function dxrCore(cfg, cap, S) {
       if (owner.cover && owner.cover.out) dropCover(owner);
       if (!owner.cover && !owner.coverForced &&
           ((owner.ramp && owner.ramp.to === 0) || (!owner.ramp && owner.rigScale && rampK(owner) < 1))) { owner.outCoverDue = null; startRamp(owner, 1); }
+    }
+    resumeUntil = 0;
+    if (on() && !wasOn && +T.resumeMs > 0) {
+      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; break; } }
+      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // the pill hides again if nothing came of it
     }
     if (on()) {
       for (const w of tracked) {
@@ -2538,10 +2548,12 @@ function dxrCore(cfg, cap, S) {
     }
     let joined = true, ws = null;
     try { if (st.layer && 'wovenState' in st.layer) { ws = st.layer.wovenState; joined = ws === 'woven'; } } catch (e) { joined = true; }
-    if (!cv.out && st.layerAt > 0 && t - st.layerAt >= T.holdMs && st.stats.stereo > 0 && joined) {
+    const hold = st.reHold && ws !== null && +T.reHoldMs >= 0 ? Math.min(T.holdMs, +T.reHoldMs) : T.holdMs;
+    if (!cv.out && st.layerAt > 0 && t - st.layerAt >= hold && st.stats.stereo > 0 && joined) {
       dropCover(st); // a hard cut, never a fade: the picture under it is flat (rampK 0) and fades in from here
       st.coverDropAt = t; // the frame-rate guard's warm-up counts from here
-      info(`cover released ${Math.round(t - st.layerAt)} ms after the layer (hold ${T.holdMs} ms${ws ? `, the browser reports the canvas ${ws}` : ''})`);
+      st.wasLive = true;
+      info(`cover released ${Math.round(t - st.layerAt)} ms after the layer (hold ${hold} ms${hold !== T.holdMs ? ', a canvas that was live before' : ''}${ws ? `, the browser reports the canvas ${ws}` : ''})`);
       if (st.rampK < 1 && st.rigScale) startRamp(st, 1); // else it fades in once the scale is set (scaleReady)
       return;
     }
@@ -2600,6 +2612,7 @@ function dxrCore(cfg, cap, S) {
       convScale: site.convScale, convSource: owner && owner.active ? convSource(owner) : null,
       convText: owner && owner.active ? convText(owner) : null, convergence: owner && owner.active ? owner.conv.d * site.convScale : null, rigSupported: HAS_RIG, haveViews: !!(owner && owner.haveViews), tracking: !!(owner && owner.eyesOn),
       enabled: on(), cover: t && t.cover ? t.cover.el : null, coverUp: !!(t && t.cover && !t.cover.out),
+      resuming: +T.resumeMs > 0 && on() && (resumeUntil > now() || !!(owner && owner.reHold && owner.cover && !owner.cover.out)),
       layerAt: t && t.layer ? t.layerAt : 0, holdMs: T.holdMs, ramping: !!(owner && owner.ramp), retrying: !!guard.retrying,
     };
   }
@@ -3229,6 +3242,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     if (!st || !st.canvas) return 'hidden';
     if (st.retrying) return st.enabled ? 'live' : 'off';
     if (st.state === 'flat' && st.reason === 'no-display') return st.enabled ? 'nodisplay' : 'off';
+    if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.state === 'idle' || st.waiting)) return 'live';
     if (st.state === 'live' || st.waiting) {
       if (!st.enabled) return 'off'; // turning off: fading out / staged under the out-cover
       if (st.coverUp && !(st.layerAt && now() >= st.layerAt + st.holdMs)) return 'hidden'; // R6

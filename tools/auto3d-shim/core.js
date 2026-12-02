@@ -61,6 +61,18 @@ function dxrCore(cfg, cap, S) {
     maxSbsArea: 5760 * 5760, // Chromium's WebGL drawing-buffer area cap (kMaxArea): past it the buffer is silently scaled down while canvas.width keeps the value (@displayxr/inline3d MAX_DRAWING_BUFFER_AREA)
     minCssPx: 120,      // smaller canvases stay flat (icons, thumbnails)
     holdMs: 1200,       // keep the cover this long after the layer exists (woven-canvas rules, rule 5)
+    // BACK TO 3D ON A CANVAS THAT WAS LIVE BEFORE (v0.9.4, panel 2026-12-02: "a little slow to go from 2d to 3d", the
+    // browser's switch pressed on a live page). holdMs is a guess from before the browser could say whether it has
+    // joined the canvas into the weave. On a canvas this document has already shown in 3D, and where the browser
+    // reports XRDisplayLayer.wovenState, the cover goes as soon as it reads 'woven', reHoldMs after the layer at the
+    // earliest. Without wovenState (an older browser), or on a first activation, the hold is holdMs as before.
+    reHoldMs: 200,
+    // ... and while the page comes back, for up to resumeMs and then for as long as that activation's cover is up, the
+    // "3D" pill STAYS (amber) instead of hiding as it does on a first conversion: the user has just asked for 3D on a
+    // page where they saw the pill a moment ago, and it blinking off read as the switch having failed. The
+    // status reported to the browser is unchanged (a 'converting' report is always made with the canvas marked).
+    // 0: as before.
+    resumeMs: 3000,
     withheldMs: 300,    // a live canvas the browser reports 'withheld' (not woven) for this long goes back to 2D; 0: off
     coverOpacity: 0.996, // the go-live cover's opacity: just under 1, so it is never an opaque occluder of the canvas (takeCover); 1 = opaque (A/B)
     coverMaxMs: 5000,   // ... but never longer than this, stereo or not (R6: a display with nobody seated)
@@ -276,6 +288,7 @@ function dxrCore(cfg, cap, S) {
   // ------------------------------------------------------------ document-level state
   const tracked = [];           // WeakRef<state>, for state() and the HUD
   let gl = null;                // the GL-level fallback adapter (gl-adapter.js), once the parts are made
+  let resumeUntil = 0, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
@@ -626,6 +639,7 @@ function dxrCore(cfg, cap, S) {
     }
     const pre = st.armed && st.armed.pre;
     st.armed = null;
+    st.reHold = !!st.wasLive; // (T.reHoldMs)
     dropCover(st);
     if (pre && pre.el) { insertCover(st.canvas, pre.el); st.cover = { el: pre.el, fixed: pre.fixed }; } // read back one frame ago (above)
     else makeCover(st);       // the mono frame just drawn, over the canvas, until the join (rule 5)
@@ -796,6 +810,7 @@ function dxrCore(cfg, cap, S) {
   // The site switch. remember: false is "Just this time": it overrides the site decision for this
   // document only and saves nothing.
   function setEnabled(v, opts) {
+    const wasOn = on();
     if (opts && opts.remember === false) once = !!v;
     else if (opts && opts.host) { once = null; site.decision = v ? 'allow' : 'block'; } // the browser's own switch (hostEnabled): it has stored the choice already
     else { once = null; site.decision = v ? 'allow' : 'block'; save({ decision: site.decision }); }
@@ -812,6 +827,11 @@ function dxrCore(cfg, cap, S) {
       if (owner.cover && owner.cover.out) dropCover(owner);
       if (!owner.cover && !owner.coverForced &&
           ((owner.ramp && owner.ramp.to === 0) || (!owner.ramp && owner.rigScale && rampK(owner) < 1))) { owner.outCoverDue = null; startRamp(owner, 1); }
+    }
+    resumeUntil = 0;
+    if (on() && !wasOn && +T.resumeMs > 0) {
+      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; break; } }
+      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // the pill hides again if nothing came of it
     }
     if (on()) {
       // A render-on-demand page draws nothing until input, so nothing would ever reach
@@ -2758,10 +2778,12 @@ function dxrCore(cfg, cap, S) {
     // 0.1 s after the 1.2 s hold, and the raw side-by-side pair showed in between.
     let joined = true, ws = null;
     try { if (st.layer && 'wovenState' in st.layer) { ws = st.layer.wovenState; joined = ws === 'woven'; } } catch (e) { joined = true; }
-    if (!cv.out && st.layerAt > 0 && t - st.layerAt >= T.holdMs && st.stats.stereo > 0 && joined) {
+    const hold = st.reHold && ws !== null && +T.reHoldMs >= 0 ? Math.min(T.holdMs, +T.reHoldMs) : T.holdMs;
+    if (!cv.out && st.layerAt > 0 && t - st.layerAt >= hold && st.stats.stereo > 0 && joined) {
       dropCover(st); // a hard cut, never a fade: the picture under it is flat (rampK 0) and fades in from here
       st.coverDropAt = t; // the frame-rate guard's warm-up counts from here
-      info(`cover released ${Math.round(t - st.layerAt)} ms after the layer (hold ${T.holdMs} ms${ws ? `, the browser reports the canvas ${ws}` : ''})`);
+      st.wasLive = true;
+      info(`cover released ${Math.round(t - st.layerAt)} ms after the layer (hold ${hold} ms${hold !== T.holdMs ? ', a canvas that was live before' : ''}${ws ? `, the browser reports the canvas ${ws}` : ''})`);
       if (st.rampK < 1 && st.rigScale) startRamp(st, 1); // else it fades in once the scale is set (scaleReady)
       return;
     }
@@ -2843,6 +2865,7 @@ function dxrCore(cfg, cap, S) {
       // the target (in- or out-cover) and when the layer came up (it keys its live moment off
       // layerAt + holdMs, risk R6: the cover may stay up with nobody seated), the depth fade.
       enabled: on(), cover: t && t.cover ? t.cover.el : null, coverUp: !!(t && t.cover && !t.cover.out),
+      resuming: +T.resumeMs > 0 && on() && (resumeUntil > now() || !!(owner && owner.reHold && owner.cover && !owner.cover.out)),
       layerAt: t && t.layer ? t.layerAt : 0, holdMs: T.holdMs, ramping: !!(owner && owner.ramp), retrying: !!guard.retrying,
     };
   }
