@@ -15,6 +15,10 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   (`--sog-extras`), so that is where the block moves once every reader decodes v3. The top-level
   location stays supported, so files written so far keep their camera. Same shape and validation
   in both places. Nothing changes for a file without `extras`.
+- **SOG v3 opacity is decoded correctly in the PlayCanvas cloud pass** (subject bounds, the pick):
+  v3's fixed-byte opacity `(b / 204)²` was read as `b / 255`. Rendering was never affected; the
+  engine decodes it. A v3 `.sog` needs playcanvas **2.24.1 or later**: 2.24.0 predates the v3
+  rotations in `quats.webp` and draws a current v3 file with wrong rotations and no error.
 
 ## 1.62.1 — 2026-12-01
 
