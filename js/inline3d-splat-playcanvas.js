@@ -3031,17 +3031,25 @@ export async function readCloud(resource, yielder = yieldToMain) {
       t0 = performance.now();
       if (px && px.length >= sourceTotal * 4) {
         const v2 = data.meta?.version === 2;
+        // SOG v3 stores opacity as a fixed byte, A = (b / 204)², which can exceed 1 (up to
+        // 1.5625, merged gaussians). Read as b / 255 it would put every threshold in the wrong
+        // place. The 8-bit copy for the pick clamps at 1.
+        const v3 = data.meta?.version === 3;
         const mn = data.meta?.sh0?.mins?.[3];
         const mx = data.meta?.sh0?.maxs?.[3];
         const op = (i) => {
+          if (v3) {
+            const s = px[i * 4 + 3] / 204;
+            return s * s;
+          }
           const a = px[i * 4 + 3] / 255;
           return v2 || mn === undefined ? a : 1 / (1 + Math.exp(-(mn + (mx - mn) * a)));
         };
         opacity = new Float32Array(total);
         for (let j = 0, i = 0; j < total; j++, i += stride) opacity[j] = op(i);
         alpha8 = new Uint8Array(sourceTotal);
-        if (v2 || mn === undefined) for (let i = 0; i < sourceTotal; i++) alpha8[i] = px[i * 4 + 3];
-        else for (let i = 0; i < sourceTotal; i++) alpha8[i] = Math.round(op(i) * 255);
+        if (!v3 && (v2 || mn === undefined)) for (let i = 0; i < sourceTotal; i++) alpha8[i] = px[i * 4 + 3];
+        else for (let i = 0; i < sourceTotal; i++) alpha8[i] = Math.min(255, Math.round(op(i) * 255));
       }
       perfSpan('readCloud:opacity', t0);
     } else if (typeof data?.getProp === 'function') {
