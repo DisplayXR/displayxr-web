@@ -309,3 +309,18 @@ test('receiver: a hovering depth cursor still copies the frame locally; the send
     call.leave();
   }
 });
+
+test('sender: the self view takes the sender meter\'s measurement instead of measuring the camera again; back to its own when sending stops', { timeout: 10000 }, async () => {
+  const { call, state } = await senderCall({ selfView: true });
+  try {
+    await sleep(700);
+    const c = call.diagnostics().self.convergence;
+    assert.equal(c?.source, 'sender', JSON.stringify(c));
+    assert.ok(c.disparityPx !== null && Math.abs(c.disparityPx - state.d) <= 2, `disparityPx=${c.disparityPx}`);
+    call.setCameraOff(true);
+    await sleep(300);
+    assert.equal(call.diagnostics().self.convergence?.source ?? 'self', 'self', 'not sending: the view measures for itself');
+  } finally {
+    call.leave();
+  }
+});

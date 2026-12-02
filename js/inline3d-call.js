@@ -836,6 +836,7 @@ class Call {
   _stopConvSend() {
     clearInterval(this._convTimer);
     this._convTimer = 0;
+    this.self?.view?._feedConvergence(false);
   }
 
   /** Forget the measurement (a new camera, leaving): the next `conv` is a fresh one. */
@@ -858,13 +859,20 @@ class Call {
    * passes and the value moved by a quarter source pixel, or the heartbeat is due.
    */
   _tickConv() {
-    if (!this._convSending() || this._convMeter.busy) return;
+    if (!this._convSending()) {
+      this.self?.view?._feedConvergence(false); // the self view measures for itself again
+      return;
+    }
+    if (this._convMeter.busy) return;
     const v = this.local.video;
     const gen = this._convGen;
     this._convMeter
       .sample(v, performance.now())
       .then((r) => {
         if (!r || gen !== this._convGen || !this._convSending()) return;
+        // The self view shows this same camera: it takes this measurement instead of making its
+        // own (one measurement per frame of the camera, not two).
+        if (this.self?.view?.cam === this.local.cam) this.self.view._feedConvergence(r.d);
         // Gate on the SEND time (what a receiver's own gate sees). A send the gate refuses is not
         // lost: the value still differs from the last one sent, so the next tick sends it.
         const now = performance.now();
@@ -2584,8 +2592,12 @@ class SelfTile {
 
   /** For `call.diagnostics().self`: what the self view actually shows. */
   diag() {
-    if (!this.view) return { route: null, woven: false, reason: 'no-camera', firstWoven: null, layerRetries: 0, frameAgeMs: null };
-    return this.view.weaveState();
+    if (!this.view) return { route: null, woven: false, reason: 'no-camera', firstWoven: null, layerRetries: 0, frameAgeMs: null, convergence: null };
+    const v = this.view;
+    // Who measures the self view's disparity: the call's sender meter (one measurement of the
+    // camera, shared) or the view itself (no transport yet, not sending); null = autoConverge off.
+    const convergence = { source: !v.autoConverge ? null : v._convFeed ? 'sender' : 'self', disparityPx: v.disparityPx };
+    return { ...v.weaveState(), convergence };
   }
 
   onWallLost() {
