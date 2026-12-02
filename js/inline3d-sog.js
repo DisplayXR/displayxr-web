@@ -139,6 +139,30 @@ export async function readSogMeta(bytes) {
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**
+ * Where the `camera` block lives in a `meta.json`. Two places, read in this order:
+ *
+ *   1. `extras.displayxr.camera` — SOG v3's application-defined `extras` (splat-transform
+ *      `--sog-extras`, kept on re-encode). Namespaced under `displayxr` so another producer's
+ *      extras can never be read as ours. This is where our writers go once every reader we ship
+ *      decodes v3 (playcanvas/splat-transform#319 was closed in favour of it).
+ *   2. top-level `camera` — the v2 location every `.sog` written so far uses. KEPT FOR GOOD: it
+ *      is a few lines, and dropping it would demote every existing photo splat to the display rig.
+ *
+ * The block's shape is identical in both places. An `extras.displayxr` that is present but holds
+ * no `camera` object falls through to the top-level key rather than hiding it.
+ *
+ * @param {object|null} meta  a parsed `meta.json` (or `lod-meta.json`).
+ * @returns {object|null} the raw block, or null.
+ */
+function cameraBlockOf(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const ns = meta.extras && typeof meta.extras === 'object' ? meta.extras.displayxr : null;
+  const fromExtras = ns && typeof ns === 'object' ? ns.camera : null;
+  if (fromExtras && typeof fromExtras === 'object') return fromExtras;
+  return meta.camera ?? null;
+}
+
+/**
  * Validate the `camera` block of a `.sog` `meta.json`.
  *
  * THE BLOCK IS THE RIG SWITCH — present means "this splat was lifted from a photograph, and here
@@ -146,6 +170,9 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
  * behaviour every existing page already has. That is the whole contract, and it is why this is
  * strict: a half-parsed block that silently keeps some defaults would put a photo scene on a
  * plausible-looking rig that is not the capture, which is indistinguishable from a framing bug.
+ *
+ * Location: `extras.displayxr.camera` (SOG v3) or the top-level `camera` (v2 files) — see
+ * {@link cameraBlockOf}; the shape is the same in both.
  *
  * Shape (`meta.json`, top level, right after `count`; `version` stays 2). v2 is a SUPERSET of
  * v1 — every key below except `convention` is optional, and a v1 block still reads:
@@ -179,7 +206,7 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
  * @returns {object|null} a normalised camera descriptor, or null.
  */
 export function sogCameraFromMeta(meta) {
-  const c = meta && typeof meta === 'object' ? meta.camera : null;
+  const c = cameraBlockOf(meta);
   if (!c || typeof c !== 'object') return null;
   if (c.convention !== 'opencv') {
     console.warn(

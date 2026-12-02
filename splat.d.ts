@@ -114,6 +114,8 @@ export interface SogIntrinsics {
 
 /**
  * The `camera` block of a `.sog`'s `meta.json` (v2), plus the fields this SDK derives from it.
+ * Read from `extras.displayxr.camera` (SOG v3 `extras`) when present, else from the top-level
+ * `camera` key; the shape is the same in both places.
  * v2 is a superset of v1: everything but `convention` is optional, `intrinsics` included.
  */
 export interface SogCamera {

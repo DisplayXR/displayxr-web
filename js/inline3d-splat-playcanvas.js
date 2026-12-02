@@ -3133,7 +3133,7 @@ function octreeNodes(res) {
  * `gsplatData`, splats arriving by LOD as the camera asks. Its framing comes from the octree's
  * leaf boxes (octreeSample → the same percentile bounds a flat cloud gets), else from the root
  * bound (`resource.aabb`, the lod-meta `tree.bound` — the engine nulls `data.tree` after
- * reading it); its camera block from the top level of lod-meta.json; its count from the octree's
+ * reading it); its camera block from lod-meta.json (extras.displayxr.camera, else the top level); its count from the octree's
  * finest level (`numSplats`; lod-meta's `count` sums every level). What is on screen in a given
  * frame is `handle.stats().resident`, capped by the tile budget (SPLAT_BUDGET_MODEL); `pick`
  * searches the chunks currently resident.
@@ -4414,7 +4414,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const res = asset.resource;
     const desc = describeResource(res);
     // A URL `.sog` carries its meta in the resource (the engine keeps unknown keys); a Streamed
-    // SOG carries it at the top level of lod-meta.json. Both validated by the same reader.
+    // SOG carries it in lod-meta.json (extras.displayxr.camera, else the top level). Both validated by the same reader.
     if (!bytes && rigOpts.rig !== 'display') camera = sogCameraFromMeta(desc.meta);
     const cloud = desc.kind === 'flat' ? await readCloud(res, y) : null;
     // The cloud passes, each in its OWN task: framing, the rest-space sample and the pick set

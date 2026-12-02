@@ -5,6 +5,17 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Splat: the `.sog` camera block is also read from SOG v3 `extras` (`extras.displayxr.camera`)
+
+- **`readSogCamera` / `addSplat` look for the camera block in `extras.displayxr.camera` first**,
+  then at the top level of `meta.json` / `lod-meta.json` as before (`./splat`, preview tier).
+  SOG v3 carries application data in `extras`, which splat-transform keeps on re-encode
+  (`--sog-extras`), so that is where the block moves once every reader decodes v3. The top-level
+  location stays supported, so files written so far keep their camera. Same shape and validation
+  in both places. Nothing changes for a file without `extras`.
+
 ## 1.62.1 — 2026-12-01
 
 ### Fix (call): a camera switch that fails no longer leaves the call without its camera

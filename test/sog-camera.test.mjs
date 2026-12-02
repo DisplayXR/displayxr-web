@@ -284,3 +284,36 @@ test('rest pose and baseline default sanely when absent', () => {
   // A missing baseline is NOT 0.063: the block said nothing, so nothing is claimed.
   assert.equal(cam.stereo, null);
 });
+
+// ── where the block lives: SOG v3 extras, then the v2 top level ─────────────────────────
+
+test('the camera block is read from extras.displayxr.camera (SOG v3 extras)', async () => {
+  const meta = { ...META, version: 3, extras: { displayxr: { camera: CAMERA } } };
+  const fromExtras = sogCameraFromMeta(meta);
+  assert.ok(fromExtras);
+  assert.deepEqual(fromExtras, sogCameraFromMeta({ ...META, camera: CAMERA }));
+  const zip = await makeZip([{ name: 'meta.json', data: JSON.stringify(meta), deflate: true }]);
+  assert.deepEqual(await readSogCamera(zip), fromExtras);
+});
+
+test('extras.displayxr.camera wins over a top-level camera', () => {
+  const other = { ...CAMERA, stereo: { baseline_m: 0.1 } };
+  const cam = sogCameraFromMeta({ ...META, camera: other, extras: { displayxr: { camera: CAMERA } } });
+  assert.deepEqual(cam.stereo, { baseline_m: 0.063 });
+});
+
+test('extras without a displayxr.camera object fall back to the top-level camera', () => {
+  const cases = [{}, { displayxr: {} }, { displayxr: { camera: 'yes' } }, { other: { camera: CAMERA } }, 'x', null];
+  for (const extras of cases) {
+    const cam = sogCameraFromMeta({ ...META, camera: CAMERA, extras });
+    assert.ok(cam, JSON.stringify(extras));
+    assert.deepEqual(cam.stereo, { baseline_m: 0.063 });
+  }
+  // Another producer's `extras.camera` is not ours, so it is never read.
+  assert.equal(sogCameraFromMeta({ ...META, extras: { camera: CAMERA } }), null);
+});
+
+test('an invalid block in extras is refused like one at the top level', () => {
+  const bad = { ...CAMERA, convention: 'opengl' };
+  assert.equal(sogCameraFromMeta({ ...META, extras: { displayxr: { camera: bad } } }), null);
+});
