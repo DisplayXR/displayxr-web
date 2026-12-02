@@ -76,6 +76,43 @@ export default function cases({ P, NEW, productShim }) {
         t('the core was loaded once', H && H.loadCore === 1, `loadCore ${H && H.loadCore}`);
       },
     },
+    // BACK TO 3D, QUICKLY AND WITH THE INDICATOR KEPT (v0.9.4): on a canvas that was live before, where the browser
+    // reports wovenState, the cover goes reHoldMs after the layer, not holdMs; and no 'idle' is reported between the
+    // switch and 'live' (the browser hides its 3D indicator on 'idle'). Without wovenState the hold is holdMs.
+    ...[['p-live-switch-fast', true], ['p-live-switch-fast-old', false]].map(([id, woven]) => ({
+      id, name: woven ? 'product mode, the switch back on with wovenState: the cover goes well under holdMs after the layer; no idle reported on the way' : 'the same on a browser without wovenState: the hold is holdMs as before; still no idle',
+      url: P + 'three-keyframes.html', shim: productShim({ decision: 'allow' }), fake: woven ? { wovenByCover: true } : undefined,
+      async run(page, h) {
+        await page.waitForFunction(liveAnd("H && H.reports.some((r) => r.status === 'live')"), { timeout: 30000, polling: 100 });
+        await h.sleep(1500); // the first activation's cover is down
+        await page.evaluate('window.__dxrFakeHost.setEnabled(false)');
+        await page.waitForFunction("window.__dxrFakeHost.reports.some((r) => r.status === 'off')", { timeout: 15000, polling: 100 }).catch(() => {});
+        await h.sleep(300);
+        const n = (await page.evaluate(read)).host.reports.length;
+        const m = await page.evaluate(`(async () => {
+          const X = window.__fakeXR, n0 = X.layers.length;
+          const cov = () => { const c = document.querySelector('[data-dxr-auto3d-cover]'); return !!(c && c.offsetWidth > 0 && c.offsetHeight > 0); };
+          const on = window.__dxrFakeHost.setEnabled(true), t0 = performance.now();
+          let up = false;
+          while (performance.now() - t0 < 15000) {
+            await new Promise((q) => requestAnimationFrame(q));
+            if (X.layers.length <= n0) continue;
+            if (cov()) up = true;
+            else if (up) return { on, up, ms: performance.now() - X.layers[n0].at };
+          }
+          return { on, up, ms: -1 };
+        })()`);
+        await page.waitForFunction(`window.__dxrFakeHost.reports.slice(${n}).some((r) => r.status === 'live')`, { timeout: 20000, polling: 100 }).catch(() => {});
+        return { m, n, P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const H = r.P && r.P.host, after = H ? H.reports.slice(r.n).map((x) => x.status) : [], m = r.m || {};
+        t('on: taken live, a cover went up over the new layer and came down', r.ok && m.on === true && m.up === true && m.ms > 0, r.error || JSON.stringify(m));
+        if (woven) t('the cover came down well under holdMs (1200 ms) after the layer', m.ms > 0 && m.ms < 800, `${Math.round(m.ms)} ms`);
+        else t('no wovenState: the cover stayed for holdMs (1200 ms)', m.ms >= 1150, `${Math.round(m.ms)} ms`);
+        t('reports after the switch: converting first, then live, never idle', after.length >= 2 && after[0] === 'converting' && after.includes('live') && !after.includes('idle'), JSON.stringify(after));
+      },
+    })),
     {
       id: 'p-live-switch-blocked', name: 'product mode, loaded BLOCKED: the switch on asks for the reload (false); off is taken (true); the core is never loaded',
       url: P + 'three-keyframes.html', shim: productShim({ decision: 'block' }),

@@ -320,6 +320,9 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     if (st.retrying) return st.enabled ? 'live' : 'off';
     // Live but no display for this window (a second browser instance, or no display behind the layer).
     if (st.state === 'flat' && st.reason === 'no-display') return st.enabled ? 'nodisplay' : 'off';
+    // Back on, on a canvas that was live before (the browser's switch, or this pill): the pill stays, amber, while the
+    // page comes back (status.resuming, T.resumeMs), instead of hiding until the cover drops.
+    if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.waiting)) return 'live';
     // 'converting' + waiting: live on the layer, but no stereo frame yet (nobody tracked): amber pill.
     if (st.state === 'live' || st.waiting) {
       if (!st.enabled) return 'off'; // turning off: fading out / staged under the out-cover

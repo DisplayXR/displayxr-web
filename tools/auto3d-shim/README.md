@@ -340,6 +340,23 @@ restores every GL binding and pack parameter it touches, and falls back to `draw
 console warning if it fails (no context, lost context, an all-zero read). The `<img>` is inserted
 only once decoded (`decoding = 'sync'`): inserted earlier, its box paints its background for a frame.
 
+### Back to 3D on a page that was live (v0.9.4)
+
+Switching 3D off and on again on a live page (the browser's Ctrl+Shift+3, or the pill) took 1.5 to 2.7 s to show 3D
+again, and the pill disappeared on the way (panel, 2026-12-02). Two rules for a canvas this document has already
+shown in 3D:
+
+- **The cover goes when the browser says the canvas is woven** (`reHoldMs`, 200): `holdMs` (1200) is a guess from
+  before `XRDisplayLayer.wovenState` existed. On a re-activation, where the browser reports `wovenState`, the cover
+  is dropped as soon as it reads `woven`, `reHoldMs` after the layer at the earliest. A first activation, and a
+  browser without `wovenState`, keep `holdMs`.
+- **The pill stays, amber, while the page comes back** (`resumeMs`, 3000, then for as long as that activation's
+  cover is up), and the status reported to the browser over that time is `converting`, never `idle`. `resumeMs: 0`
+  is the 0.9.3 behaviour.
+
+Tests: `p-live-switch-fast` (cover down about 230 ms after the layer with `wovenState`), `p-live-switch-fast-old`
+(1200 ms without it), `chip-resume`, `chip-resume-off`.
+
 ## What each adapter converts, and where it stands down
 
 ### three.js (r105+ `WebGLRenderer`; r178+ `WebGPURenderer`)
