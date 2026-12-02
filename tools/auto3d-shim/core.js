@@ -69,8 +69,9 @@ function dxrCore(cfg, cap, S) {
     reHoldMs: 200,
     // ... and while the page comes back, for up to resumeMs and then for as long as that activation's cover is up, the
     // "3D" pill STAYS (amber) instead of hiding as it does on a first conversion: the user has just asked for 3D on a
-    // page where they saw the pill a moment ago, and it blinking off read as the switch having failed. The status
-    // reported to the browser is 'converting' rather than 'idle' over the same time. 0: as before.
+    // page where they saw the pill a moment ago, and it blinking off read as the switch having failed. The
+    // status reported to the browser is unchanged (a 'converting' report is always made with the canvas marked).
+    // 0: as before.
     resumeMs: 3000,
     withheldMs: 300,    // a live canvas the browser reports 'withheld' (not woven) for this long goes back to 2D; 0: off
     coverOpacity: 0.996, // the go-live cover's opacity: just under 1, so it is never an opaque occluder of the canvas (takeCover); 1 = opaque (A/B)
@@ -287,7 +288,7 @@ function dxrCore(cfg, cap, S) {
   // ------------------------------------------------------------ document-level state
   const tracked = [];           // WeakRef<state>, for state() and the HUD
   let gl = null;                // the GL-level fallback adapter (gl-adapter.js), once the parts are made
-  let resumeUntil = 0, resumeEngine = null, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
+  let resumeUntil = 0, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
@@ -829,8 +830,8 @@ function dxrCore(cfg, cap, S) {
     }
     resumeUntil = 0;
     if (on() && !wasOn && +T.resumeMs > 0) {
-      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; resumeEngine = st.engine || null; break; } }
-      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // back to 'idle' if nothing came of it
+      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; break; } }
+      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // the pill hides again if nothing came of it
     }
     if (on()) {
       // A render-on-demand page draws nothing until input, so nothing would ever reach
@@ -2851,7 +2852,6 @@ function dxrCore(cfg, cap, S) {
     if (!st && lastTarget && lastTarget.noDisplay) return { status: 'flat', engine: lastTarget.engine, reason: 'no-display' };
     const flat = flatNote();
     if (flat) return { status: 'flat', engine: flat.engine, reason: flat.flatReason };
-    if (resumeUntil > now()) return { status: 'converting', engine: resumeEngine || undefined }; // (T.resumeMs)
     return { status: 'idle' };
   }
   function status() {

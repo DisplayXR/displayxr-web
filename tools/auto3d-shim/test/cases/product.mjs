@@ -77,10 +77,9 @@ export default function cases({ P, NEW, productShim }) {
       },
     },
     // BACK TO 3D, QUICKLY AND WITH THE INDICATOR KEPT (v0.9.4): on a canvas that was live before, where the browser
-    // reports wovenState, the cover goes reHoldMs after the layer, not holdMs; and no 'idle' is reported between the
-    // switch and 'live' (the browser hides its 3D indicator on 'idle'). Without wovenState the hold is holdMs.
+    // reports wovenState, the cover goes reHoldMs after the layer, not holdMs. Without wovenState the hold is holdMs.
     ...[['p-live-switch-fast', true], ['p-live-switch-fast-old', false]].map(([id, woven]) => ({
-      id, name: woven ? 'product mode, the switch back on with wovenState: the cover goes well under holdMs after the layer; no idle reported on the way' : 'the same on a browser without wovenState: the hold is holdMs as before; still no idle',
+      id, name: woven ? 'product mode, the switch back on with wovenState: the cover goes well under holdMs after the layer' : 'the same on a browser without wovenState: the hold is holdMs as before',
       url: P + 'three-keyframes.html', shim: productShim({ decision: 'allow' }), fake: woven ? { wovenByCover: true } : undefined,
       async run(page, h) {
         await page.waitForFunction(liveAnd("H && H.reports.some((r) => r.status === 'live')"), { timeout: 30000, polling: 100 });
@@ -110,7 +109,7 @@ export default function cases({ P, NEW, productShim }) {
         t('on: taken live, a cover went up over the new layer and came down', r.ok && m.on === true && m.up === true && m.ms > 0, r.error || JSON.stringify(m));
         if (woven) t('the cover came down well under holdMs (1200 ms) after the layer', m.ms > 0 && m.ms < 800, `${Math.round(m.ms)} ms`);
         else t('no wovenState: the cover stayed for holdMs (1200 ms)', m.ms >= 1150, `${Math.round(m.ms)} ms`);
-        t('reports after the switch: converting first, then live, never idle', after.length >= 2 && after[0] === 'converting' && after.includes('live') && !after.includes('idle'), JSON.stringify(after));
+        t('reports after the switch end live', after.includes('live'), JSON.stringify(after));
       },
     })),
     {

@@ -351,8 +351,7 @@ shown in 3D:
   is dropped as soon as it reads `woven`, `reHoldMs` after the layer at the earliest. A first activation, and a
   browser without `wovenState`, keep `holdMs`.
 - **The pill stays, amber, while the page comes back** (`resumeMs`, 3000, then for as long as that activation's
-  cover is up), and the status reported to the browser over that time is `converting`, never `idle`. `resumeMs: 0`
-  is the 0.9.3 behaviour.
+  cover is up). The status reported to the browser is unchanged. `resumeMs: 0` is the 0.9.3 behaviour.
 
 Tests: `p-live-switch-fast` (cover down about 230 ms after the layer with `wovenState`), `p-live-switch-fast-old`
 (1200 ms without it), `chip-resume`, `chip-resume-off`.
