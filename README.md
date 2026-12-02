@@ -72,7 +72,7 @@ capture rig ([§setRig](docs/playcanvas-adapter.md#setrig--switching-between-the
 `handle.setVideo(src, { format: 'sbs' | 'tb' | 'mono' })`: a stereo video on that same tile, each eye
 its own half, with no second canvas ([§setVideo](docs/playcanvas-adapter.md#setvideo--a-stereo-video-on-the-persistent-handle-36)). It needs the
 optional peer `playcanvas` (`>=2.22.3 <3`) and reads `.sog`, `.ply` and a Streamed-SOG
-`lod-meta.json`. SOG version 3 files need `playcanvas` 2.24.0 or later.
+`lod-meta.json`. SOG version 3 files need `playcanvas` 2.24.1 or later.
 What differs from Spark, and why: [`docs/playcanvas-adapter.md`](docs/playcanvas-adapter.md).
 
 **Spark is the legacy splat engine.** `engine: 'spark'` (from `@displayxr/inline3d/splat`) still

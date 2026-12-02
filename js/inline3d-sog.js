@@ -116,6 +116,50 @@ export async function readZipEntry(bytes, name) {
  * @returns {Promise<object|null>} the parsed object, or null if this is not a `.sog`, has no
  *          `meta.json`, or the entry cannot be read on this platform.
  */
+// ── SOG versions and the engine that draws them ─────────────────────────────────────────
+
+/** The newest SOG `meta.json` version this SDK knows how to read. */
+export const SOG_VERSION_KNOWN = 3;
+/** The first PlayCanvas engine that decodes SOG version 3 correctly (the exp-map `quats.webp`). */
+export const PLAYCANVAS_SOG_V3_MIN = '2.24.1';
+
+function cmpVersion(a, b) {
+  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Whether the PlayCanvas engine on the page draws a SOG of this version correctly (since 1.64.0).
+ *
+ * Version 3 changed how rotations and opacity are stored. An engine older than 2.24.1 loads a
+ * version 3 file with NO error and draws it smeared, which on screen reads as a bad capture. A
+ * version newer than this SDK knows may be wrong in the same silent way. Versions 1 and 2, and a
+ * source with no version (a `.ply`), are fine on every supported engine.
+ *
+ * @param {unknown} sogVersion     `meta.json`'s `version`
+ * @param {unknown} engineVersion  `pc.version`
+ * @returns {string|null} one sentence for a console warning, or null when there is nothing to say
+ */
+export function sogEngineNote(sogVersion, engineVersion) {
+  if (typeof sogVersion !== 'number' || !Number.isFinite(sogVersion) || sogVersion <= 2) return null;
+  if (sogVersion > SOG_VERSION_KNOWN) {
+    return (
+      `this .sog is SOG version ${sogVersion}; this SDK knows versions up to ${SOG_VERSION_KNOWN}. ` +
+      'It may draw wrong with no error. Update @displayxr/inline3d and playcanvas.'
+    );
+  }
+  if (typeof engineVersion !== 'string' || !/^\d+\.\d+/.test(engineVersion)) return null;
+  if (cmpVersion(engineVersion, PLAYCANVAS_SOG_V3_MIN) >= 0) return null;
+  return (
+    `this .sog is SOG version 3, and playcanvas ${engineVersion} draws version 3 smeared with no ` +
+    `error. Use playcanvas >= ${PLAYCANVAS_SOG_V3_MIN}, or re-encode the asset as SOG version 2.`
+  );
+}
+
 export async function readSogMeta(bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : bytes ? new Uint8Array(bytes) : null;
   if (!u8 || u8.length < 4) return null;

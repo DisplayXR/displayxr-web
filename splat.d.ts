@@ -343,7 +343,7 @@ export interface SplatVideo {
 export interface SplatOptions {
   /**
    * Which renderer. `'playcanvas'` (the default since 1.64.0) is the PlayCanvas engine (optional
-   * peer `playcanvas >=2.22.3 <3`, loaded by dynamic import; SOG version 3 needs 2.24.0 or later).
+   * peer `playcanvas >=2.22.3 <3`, loaded by dynamic import; SOG version 3 needs 2.24.1 or later).
    * It reads `.sog` / `.ply` / a Streamed-SOG `lod-meta.json`. `'spark'` is three.js + Spark, the
    * LEGACY engine: it still works, it is not recommended for new pages, and it reads SOG version 2
    * only. With no `engine` given, a source in a format only Spark reads (`.spz`, `.splat`,

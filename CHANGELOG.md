@@ -12,11 +12,16 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 - **`addSplat(wall, canvas, src)` with no `engine` now renders with PlayCanvas.** It was Spark.
   PlayCanvas is the engine to build on: several times cheaper in stereo, streams large scenes,
   has the effects, `setSource`, `setRig`, `setVideo` and `controls: 'page'`, and reads SOG
-  version 3 (with `playcanvas` 2.24.0 or later). Prefer `@displayxr/inline3d/splat/playcanvas`,
+  version 3 (with `playcanvas` 2.24.1 or later). Prefer `@displayxr/inline3d/splat/playcanvas`,
   which downloads neither three nor Spark.
 - **Spark stays, as the legacy engine** (`engine: 'spark'`, from `@displayxr/inline3d/splat`). It is
   not recommended for new pages. It reads SOG version 2 only: a later version given as bytes is
   now refused with a clear error instead of drawing noise.
+- **SOG version 3 on an engine that cannot draw it now warns by name.** `playcanvas` older than
+  2.24.1 loads a version 3 `.sog` with no error and draws it smeared. `addSplat` now logs one
+  console warning for such a file, naming the fix (`playcanvas` 2.24.1 or later, or re-encode as
+  version 2). A SOG version newer than 3 warns on every engine. Versions 1 and 2 are unaffected,
+  and the `playcanvas` peer range is unchanged (`>=2.22.3 <3`).
 - **What can move on a page that passed no `engine`:**
   - It needs the `playcanvas` peer installed (or mapped in its import map).
   - The handle is still returned synchronously, but `handle.viewer` and `handle.mesh` are null

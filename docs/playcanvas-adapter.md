@@ -14,7 +14,7 @@ const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
   With no `engine`, `./splat` still sends a format only Spark reads (`.spz`, `.splat`, `.ksplat`,
   `.rad`) to Spark, with one console warning. The engine is loaded on demand: both entries import
   the adapter with a literal dynamic `import('./inline3d-splat-playcanvas.js')`, and the adapter
-  imports the engine the same way. SOG version 3 needs `playcanvas` 2.24.0 or later.
+  imports the engine the same way. SOG version 3 needs `playcanvas` 2.24.1 or later.
 - **Peer:** `playcanvas >=2.22.3 <3`, optional. Or hand the module in: `{ playcanvas: pc }`.
   **Which engine to pin.** One SDK build supports every engine in the range at once: where an
   engine release changed something the SDK depends on, the SDK detects the shape it finds (shader

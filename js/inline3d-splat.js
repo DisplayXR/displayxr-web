@@ -518,7 +518,7 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
       if (sogMeta && typeof sogMeta.version === 'number' && sogMeta.version > 2) {
         throw new Error(
           `@displayxr/inline3d/splat: this .sog is SOG version ${sogMeta.version}; Spark (the legacy ` +
-            "engine) reads version 2 only. Use the default engine, PlayCanvas (playcanvas >= 2.24.0).",
+            "engine) reads version 2 only. Use the default engine, PlayCanvas (playcanvas >= 2.24.1).",
         );
       }
       if (rig !== 'display') out.camera = sogCameraFromMeta(sogMeta);

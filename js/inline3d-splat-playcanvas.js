@@ -42,7 +42,7 @@ import {
   RIG_MIN_OPACITY,
   FRAME_SAMPLE_CAP,
 } from './inline3d-splat-rig.js';
-import { readSogMeta, sogCameraFromMeta } from './inline3d-sog.js';
+import { readSogMeta, sogCameraFromMeta, sogEngineNote } from './inline3d-sog.js';
 import {
   playcanvasPerfSettings,
   patchPlayCanvasQuadExtent,
@@ -4424,6 +4424,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     // A URL `.sog` carries its meta in the resource (the engine keeps unknown keys); a Streamed
     // SOG carries it in lod-meta.json (extras.displayxr.camera, else the top level). Both validated by the same reader.
     if (!bytes && rigOpts.rig !== 'display') camera = sogCameraFromMeta(desc.meta);
+    // SOG version 3 on an engine older than 2.24.1 (or a version this SDK does not know) loads
+    // with no error and draws wrong: say so by name, once per file.
+    const sogNote = sogEngineNote(desc.meta?.version, pc.version);
+    if (sogNote) console.warn(`[inline3d/splat] ${sogNote}`, typeof source === 'string' ? source : '(bytes)');
     const cloud = desc.kind === 'flat' ? await readCloud(res, y) : null;
     // The cloud passes, each in its OWN task: framing, the rest-space sample and the pick set
     // were one ~60 ms main-thread block on a 1.18M-gaussian swap — pointer input waited on it.

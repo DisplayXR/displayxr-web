@@ -1474,7 +1474,7 @@ are decided by the asset rather than by the page.
 
 It has two engines. **PlayCanvas** is the default (since 1.63) and the one to build on: it is
 several times cheaper in stereo, it streams large scenes, and it reads SOG version 3 (with
-`playcanvas` 2.24.0 or later). Import it from `@displayxr/inline3d/splat/playcanvas`, which
+`playcanvas` 2.24.1 or later). Import it from `@displayxr/inline3d/splat/playcanvas`, which
 downloads neither three nor Spark. **Spark** (three.js, `engine: 'spark'` from
 `@displayxr/inline3d/splat`) is the legacy engine: it still works, it is not recommended for new
 pages, and it reads SOG version 2 only. It remains for `.spz`, `.splat`, `.ksplat` and `.rad`,
