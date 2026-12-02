@@ -51,6 +51,10 @@ export const CAMERA_SDK = 'inline3d-camera/1';
 // on a face, a few ms per measurement — the same numbers as the call's remote tiles).
 const AUTO_CONV_INTERVAL_MS = 200;
 const AUTO_CONV_EYE_WIDTH = 240;
+// A measurement that finds no subject (an empty room, a covered lens) is the EXPENSIVE one (the
+// full search): back off to this, doubling, and return to AUTO_CONV_INTERVAL_MS on the next hit.
+// On a busy phone two full searches at 5 Hz took over half the page's main thread.
+const AUTO_CONV_MISS_MAX_MS = 1000;
 /** While a depth cursor hovers the view, the source is copied this often (it is what the cursor measures). */
 const CURSOR_SAMPLE_MS = 66;
 const FRAME_WAIT_MS = 4000;
@@ -559,6 +563,10 @@ class CameraView {
     this._raf = 0;
     this._loop = o._loop !== false;
     this._autoAt = 0;
+    this._autoIv = AUTO_CONV_INTERVAL_MS;
+    // true while a call's sender meter measures this same camera and feeds the result in
+    // (`_feedConvergence`): the view then never measures it a second time.
+    this._convFeed = false;
     this._track = createDisparityTrack();
     this._focus = createFocusTracker();
     this._scratch = null;
@@ -640,6 +648,26 @@ class CameraView {
   setMirror(on) {
     this.mirror = on === undefined ? !this.mirror : !!on;
     return this.mirror;
+  }
+
+  /**
+   * @internal A call's sender meter measures this view's camera already (same frames): `d` is its
+   * held disparity in SOURCE px (null = none yet), applied instead of measuring again. `false`
+   * hands measuring back to the view (the call stopped sending).
+   */
+  _feedConvergence(d) {
+    if (d === false) {
+      if (!this._convFeed) return;
+      this._convFeed = false;
+      this._track.reset();
+      this._focus.reset();
+      this._autoIv = AUTO_CONV_INTERVAL_MS;
+      return;
+    }
+    this._convFeed = true;
+    if (!this.autoConverge) return;
+    this.conv.measuredPx = d;
+    this.disparityPx = d;
   }
 
   setAutoConverge(on) {
@@ -808,7 +836,7 @@ class CameraView {
       c.height = outH;
     }
     const hover = !!(this.cursor && this.cursor.hovering);
-    if (this.autoConverge || hover) this._sample(v, hover);
+    if ((this.autoConverge && !this._convFeed) || hover) this._sample(v, hover);
     const shift = this.conv.step(eyeW);
     const g = c.getContext('2d');
     if (this.mirror) {
@@ -849,13 +877,14 @@ class CameraView {
    */
   _sample(v, hover = false) {
     const now = performance.now();
-    if (now - this._autoAt < (hover ? CURSOR_SAMPLE_MS : AUTO_CONV_INTERVAL_MS)) return;
+    if (now - this._autoAt < (hover ? CURSOR_SAMPLE_MS : this._autoIv)) return;
     this._autoAt = now;
     this._scratch = this._scratch || document.createElement('canvas');
     const g = grabLuma(v, this._scratch);
     if (g) this._luma = g;
-    if (!this.autoConverge) return;
+    if (!this.autoConverge || this._convFeed) return;
     const m = g ? this._focus.measure(g.img, g.w, g.h, now) : null;
+    this._autoIv = m ? AUTO_CONV_INTERVAL_MS : Math.min(AUTO_CONV_MISS_MAX_MS, this._autoIv * 2);
     const d = this._track.push(m ? m.d / g.scale : null);
     this.conv.measuredPx = d;
     this.disparityPx = d;

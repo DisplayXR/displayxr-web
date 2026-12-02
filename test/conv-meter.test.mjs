@@ -176,3 +176,16 @@ test('grabLumaFrame: a non-Y format, no VideoFrame, or a failed copy → canvas 
   delete globalThis.VideoFrame;
   assert.equal(await grabLumaFrame(video1280(), { scratch: tainted }), null, 'a tainted canvas → null');
 });
+
+test('meter: a measurement that finds no subject backs off (400, 800, 1000 ms); a hit returns to intervalMs', async () => {
+  const flat = { img: new Uint8Array(2 * E * H).fill(128), w: 2 * E, h: H, scale: 1, via: 'canvas', readMs: 0 };
+  const { img, W } = pair(48);
+  const hit = { img, w: W, h: H, scale: 1, via: 'canvas', readMs: 0 };
+  const video = { videoWidth: 2 * E, videoHeight: H };
+  const queue = [flat, flat, flat, flat, hit, hit];
+  const { grab, calls } = queuedGrab(queue);
+  const m = createConvergenceMeter({ grab, intervalMs: 200 });
+  const at = [];
+  for (let t = 0; t <= 4000 && calls.length < 6; t += 50) if (await m.sample(video, t)) at.push(t);
+  assert.deepEqual(at, [0, 400, 1200, 2200, 3200, 3400], 'misses wait 400/800/1000/1000 ms; after the hit, 200 ms');
+});

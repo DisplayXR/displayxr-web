@@ -5,6 +5,20 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Perf (call): one convergence measurement per camera, and a back-off when nothing is found
+
+- **The self view takes the sender's measurement** (`@displayxr/inline3d/call`). In a call that
+  sends `conv`, the sender meter and the self view measured the SAME camera, each at 5 Hz. The self
+  view now applies the meter's held disparity and measures only while the call is not sending
+  (lobby, camera off). `diagnostics().self.convergence` says which: `{ source: 'sender' | 'self' | null, disparityPx }`.
+- **A measurement that finds no subject backs off** (camera view and `createConvergenceMeter`): 400,
+  800, then 1000 ms between tries, back to 200 ms on the next hit. Finding nothing is the
+  expensive case, a full search; an empty room ran it 10 times a second.
+- Measured on a 3D tablet in a call (busy CPU, nobody in view): convergence work went from 60 % of
+  the page's main thread to 5 %, the main thread from 11 % idle to 55 %, and the page's frame rate
+  from about 15 to 20/s.
 ## 1.63.0 — 2026-12-01
 
 ### Splat: the `.sog` camera block is also read from SOG v3 `extras` (`extras.displayxr.camera`)

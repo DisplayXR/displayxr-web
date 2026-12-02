@@ -9,6 +9,9 @@ import { lumaFromRgba, createDisparityTrack, createFocusTracker, downsampleLuma 
 /** Sampling interval and the per-eye width of the measured copy: enough for sub-pixel disparity on a face, a few ms per measurement. */
 export const CONV_METER_INTERVAL_MS = 200;
 export const CONV_METER_EYE_WIDTH = 240;
+/** After a measurement that finds no subject (the expensive full search), the next waits at least this, doubling up to CONV_METER_MISS_MAX_MS; a hit returns to `intervalMs`. */
+export const CONV_METER_MISS_MIN_MS = 400;
+export const CONV_METER_MISS_MAX_MS = 1000;
 
 /** WebCodecs pixel formats whose plane 0 is luma (Y): read directly, no colour conversion. */
 export const Y_PLANE_FORMATS = new Set(['I420', 'I420A', 'I422', 'I444', 'NV12']);
@@ -98,6 +101,7 @@ export function createConvergenceMeter({ intervalMs = CONV_METER_INTERVAL_MS, ey
   const focus = createFocusTracker();
   const track = createDisparityTrack();
   let lastAt = -Infinity;
+  let iv = intervalMs; // intervalMs, or the miss back-off
   let busy = false;
   let gen = 0;
   let scratch = null;
@@ -110,7 +114,7 @@ export function createConvergenceMeter({ intervalMs = CONV_METER_INTERVAL_MS, ey
       return track.value;
     },
     async sample(video, at = now()) {
-      if (busy || at - lastAt < intervalMs) return null;
+      if (busy || at - lastAt < iv) return null;
       lastAt = at;
       busy = true;
       const g0 = gen;
@@ -125,6 +129,7 @@ export function createConvergenceMeter({ intervalMs = CONV_METER_INTERVAL_MS, ey
         if (g0 !== gen) return null; // reset() while the grab was in flight: a stale frame
         const t = now();
         const m = got ? focus.measure(got.img, got.w, got.h, at) : null;
+        iv = m || !got ? intervalMs : Math.min(CONV_METER_MISS_MAX_MS, Math.max(CONV_METER_MISS_MIN_MS, iv * 2));
         const d = track.push(m ? m.d / got.scale : null);
         const W = video && video.videoWidth;
         return {
@@ -144,6 +149,7 @@ export function createConvergenceMeter({ intervalMs = CONV_METER_INTERVAL_MS, ey
       gen++;
       busy = false;
       lastAt = -Infinity;
+      iv = intervalMs;
       focus.reset();
       track.reset();
     },
