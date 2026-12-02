@@ -14,16 +14,19 @@
 // way meshes are not for captured goods — leather grain, knit mesh, foil, glitter — which is
 // exactly the material range that sells a product.
 //
-// Requires `three` (>=0.180, Spark's floor) and `@sparkjsdev/spark` as peers. Both are declared
-// OPTIONAL in package.json: the core SDK stays dependency-free and only pages that import this
-// subpath pay for them.
+// WHICH ENGINE (1.63). PlayCanvas by default; `engine: 'spark'` is the LEGACY three.js + Spark
+// renderer in this file: kept, not recommended for new pages, SOG version 2 only. This entry
+// imports `three` (>=0.180, Spark's floor) and `@sparkjsdev/spark` STATICALLY, so a page that
+// imports it pays for both even when it renders with PlayCanvas. A PlayCanvas page should import
+// `@displayxr/inline3d/splat/playcanvas` instead. All three peers are declared OPTIONAL in
+// package.json: the core SDK stays dependency-free.
 
 import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { EyeCamera, EdgeFeather, cameraRigFromCamera, DepthCursor, raycastHitTest, displayRig } from './inline3d-three.js';
 import { resolveCursorOption } from './inline3d-cursor-depth.js';
 import { SceneViewer, boundsFromPositions } from './inline3d-viewer.js';
-import { readSogCamera } from './inline3d-sog.js';
+import { readSogMeta, sogCameraFromMeta } from './inline3d-sog.js';
 import { resolveRevealOption, effectsNotOnSpark } from './inline3d-splat-effects.js';
 import { applySplatPerf, splatPerfMeshOptions } from './inline3d-splat-perf.js';
 import { addSplatDeferred } from './inline3d-splat-deferred.js';
@@ -35,6 +38,7 @@ import {
   captureVerticalFovDeg,
   CAPTURE_FITS,
   playcanvasCannotRead,
+  sparkOnlyFormat,
   isStreamedUrl,
   STREAMED_NEEDS_PLAYCANVAS,
   resolveControls,
@@ -171,6 +175,18 @@ export function addSplat(wall, canvas, src, opts = {}) {
   return guardedAttach(wall, canvas, 'addSplat', opts, (o) => addSplatUnguarded(wall, canvas, src, o));
 }
 
+let legacySparkWarned = false;
+/** Once per page: a source only Spark reads was given with no `engine`. */
+function warnLegacySpark(what) {
+  if (legacySparkWarned) return;
+  legacySparkWarned = true;
+  console.warn(
+    `[inline3d/splat] ${what} is read only by Spark, the legacy splat engine; this tile renders ` +
+      "with it. The default engine is PlayCanvas (.sog, .ply, Streamed SOG). Convert the asset to " +
+      ".sog, or pass engine:'spark' to keep Spark without this warning.",
+  );
+}
+
 function addSplatUnguarded(wall, canvas, src, opts = {}) {
   if (opts.captureFit !== undefined && !CAPTURE_FITS.includes(opts.captureFit)) {
     throw new Error(
@@ -183,10 +199,20 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
   const { page: pageControls } = resolveControls(opts);
   // Opt-in comfort depth, both engines: a bad value is a page bug, thrown at the call.
   const depthOption = resolveDepthOption(opts.depth);
-  // WHICH ENGINE. Unset (or 'spark') is everything below, untouched. 'playcanvas' goes to
-  // ./inline3d-splat-playcanvas.js, imported DYNAMICALLY so a page that never asks for it never
-  // resolves `playcanvas` — see addSplatDeferred.
-  if (resolveSplatEngine(opts) === 'playcanvas') {
+  // WHICH ENGINE. PlayCanvas unless the page says engine:'spark' (the default since 1.64.0; it
+  // was Spark). It goes to ./inline3d-splat-playcanvas.js, imported DYNAMICALLY — see
+  // addSplatDeferred. Spark, everything below, is the LEGACY backend: kept, not recommended, SOG
+  // version 2 only. One case still reaches it with no `engine` given: a format PlayCanvas provably
+  // cannot read (.spz, .splat, .ksplat, .rad), so a page written for the old default keeps working.
+  let engine = resolveSplatEngine(opts);
+  if (opts.engine === undefined || opts.engine === null) {
+    const legacy = sparkOnlyFormat(src, opts);
+    if (legacy) {
+      engine = 'spark';
+      warnLegacySpark(legacy);
+    }
+  }
+  if (engine === 'playcanvas') {
     // A bad `reveal` is a page bug true of every call: throw at the call.
     resolveRevealOption(opts.reveal);
     // A format that engine provably cannot read (a .spz URL, gzip bytes, a Spark-only fileType)
@@ -202,8 +228,8 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
   if (opts.reveal !== undefined && opts.reveal !== false) throw effectsNotOnSpark('reveal');
   if (pageControls) {
     throw new Error(
-      "@displayxr/inline3d/splat: controls:'page' is not supported on Spark (the default engine) — " +
-        "pass engine:'playcanvas'. Spark's viewer owns its camera; see docs/playcanvas-adapter.md.",
+      "@displayxr/inline3d/splat: controls:'page' is not supported on Spark (the legacy engine) — " +
+        "use the default engine, PlayCanvas. Spark's viewer owns its camera; see docs/playcanvas-adapter.md.",
     );
   }
 
@@ -485,7 +511,17 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
       // bytes path — a URL source would need a second fetch of ten megabytes to learn 200 of
       // them, so that is deliberately not done. (It is also not a limitation in practice: the
       // asset that HAS a camera block is a generated/streamed one, which is the bytes path.)
-      if (rig !== 'display') out.camera = await readSogCamera(fileBytes);
+      const sogMeta = await readSogMeta(fileBytes);
+      // Spark decodes SOG version 2 (and 1). A later version would go down its version 1 path and
+      // draw noise with no error, so it is refused here by name. (Bytes only: a URL is not read
+      // twice to learn this.)
+      if (sogMeta && typeof sogMeta.version === 'number' && sogMeta.version > 2) {
+        throw new Error(
+          `@displayxr/inline3d/splat: this .sog is SOG version ${sogMeta.version}; Spark (the legacy ` +
+            "engine) reads version 2 only. Use the default engine, PlayCanvas (playcanvas >= 2.24.0).",
+        );
+      }
+      if (rig !== 'display') out.camera = sogCameraFromMeta(sogMeta);
     }
     mesh = new SplatMesh({ ...init, ...splatPerfMeshOptions(perf) });
     // Most exporters write splats Y-down (the original 3DGS convention); three.js is Y-up.

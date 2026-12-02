@@ -26,9 +26,9 @@ npm install @displayxr/inline3d
 ```js
 import { createInline3D } from '@displayxr/inline3d';
 import { EyeCamera, EdgeFeather } from '@displayxr/inline3d/three'; // optional three.js glue
-import { addSplat } from '@displayxr/inline3d/splat';               // experimental: 3DGS in a tile
-//   …or '@displayxr/inline3d/splat/playcanvas': the same addSplat on PlayCanvas, without the
-//   three + Spark download (use it whenever you pass engine: 'playcanvas')
+import { addSplat } from '@displayxr/inline3d/splat/playcanvas';    // experimental: 3DGS in a tile
+//   (PlayCanvas). '@displayxr/inline3d/splat' is the same addSplat plus the legacy Spark engine;
+//   it also downloads three + Spark, so import it only if you need engine: 'spark'
 import { addModel } from '@displayxr/inline3d/model';               // experimental: glTF/GLB in a tile
                                                                     //   (Draco / meshopt / KTX2 too —
                                                                     //    you serve the decoder files)
@@ -59,10 +59,11 @@ or `three` with `engine: 'three'`). The two viewer subpaths are
 call (auto-framing on the zero-disparity plane, orbit, idle turntable, mono fallback), but their
 API is not yet covered by the semver promise below.
 
-**A second splat engine (preview).** `addSplat(wall, canvas, src, { engine: 'playcanvas' })`
-renders the same splat window with the [PlayCanvas](https://playcanvas.com/) engine instead of
-Spark — same handle, same rig/focus/camera-block behaviour, same `perf` presets (mapped onto the
-engine's knobs) — and adds `setSource(src, { fadeMs })` (crossfading asset swaps), `feather`, a
+**Splats render with PlayCanvas by default (1.63).** `addSplat(wall, canvas, src)` renders the
+splat window with the [PlayCanvas](https://playcanvas.com/) engine. It was Spark (three.js) before
+1.63; see the [changelog](CHANGELOG.md) for what moves. The PlayCanvas backend has the same handle,
+rig/focus/camera-block behaviour and `perf` presets (mapped onto the engine's knobs) as the Spark
+one, and adds `setSource(src, { fadeMs })` (crossfading asset swaps), `feather`, a
 tilt-and-relax orbit, two-finger pinch plus bounded zoom that relaxes back to rest
 (`zoom: { min, max, relax }`, [§Zoom bounds and relax](docs/playcanvas-adapter.md#zoom-bounds-and-relax)), `handle.engine` (the engine objects, for advanced pages) and
 `handle.setRig('display' | 'camera' | 'auto')`: a live, reversible rig switch, so one persistent tile
@@ -71,17 +72,22 @@ capture rig ([§setRig](docs/playcanvas-adapter.md#setrig--switching-between-the
 `handle.setVideo(src, { format: 'sbs' | 'tb' | 'mono' })`: a stereo video on that same tile, each eye
 its own half, with no second canvas ([§setVideo](docs/playcanvas-adapter.md#setvideo--a-stereo-video-on-the-persistent-handle-36)). It needs the
 optional peer `playcanvas` (`>=2.22.3 <3`) and reads `.sog`, `.ply` and a Streamed-SOG
-`lod-meta.json`. **Spark stays the default**; a page that never passes `engine` never loads
-`playcanvas`. What differs, and why: [`docs/playcanvas-adapter.md`](docs/playcanvas-adapter.md).
-The repo's splat sample (`samples/splat/`) renders with PlayCanvas and keeps `?engine=spark` as
-its A/B switch.
+`lod-meta.json`. SOG version 3 files need `playcanvas` 2.24.0 or later.
+What differs from Spark, and why: [`docs/playcanvas-adapter.md`](docs/playcanvas-adapter.md).
+
+**Spark is the legacy splat engine.** `engine: 'spark'` (from `@displayxr/inline3d/splat`) still
+works and is not recommended for new pages: it has none of the features below, it is several times
+more expensive in stereo, and it reads SOG version 2 only (a later version is refused by name when
+the asset is given as bytes). It stays for the formats PlayCanvas does not read (`.spz`, `.splat`,
+`.ksplat`, `.rad`): with no `engine` given, `./splat` sends such a source to Spark and warns once.
+The repo's splat sample (`samples/splat/`) keeps `?engine=spark` as an A/B switch.
 Bundlers: the engine is reached through a named-import module (`js/inline3d-playcanvas-engine.js`,
 so the unused ~40% of the engine tree-shakes away); its sort workers are Blob URLs (CSP
 `worker-src blob:`), and esbuild needs `node:worker_threads` marked external. Pin the engine to an
 exact version: `playcanvas@2.24.0` is recommended and is what the samples load; 2.22.3, 2.23.3 and
 2.24.0 are all validated on a panel and a tablet ([details](docs/playcanvas-adapter.md)).
 
-**Splat effects (preview, `engine: 'playcanvas'`).** Shader effects on the splats themselves,
+**Splat effects (preview, PlayCanvas).** Shader effects on the splats themselves,
 keyed on world position and time so both eyes agree: `addSplat(…, { reveal: 'inflate' | 'sweep' |
 'dissolve' | 'fade' | 'assemble' | 'dissolve-in' | 'converge' | 'shimmer' })` (plays once the tile
 is woven; the last four are particle reveals), `handle.playEffect` / `setEffect` / `stopEffect` /
@@ -100,7 +106,7 @@ three path). `engine: 'three'` is the 1.11 three.js renderer, unchanged (also im
 and KTX2 use the same served decoder folders on both engines. Design, the Sample-Viewer MAE table
 and what throws: [`docs/playcanvas-model-backend.md`](docs/playcanvas-model-backend.md).
 
-**Large scenes stream (preview).** On `engine: 'playcanvas'`, a Streamed SOG streams: pass the URL
+**Large scenes stream (preview).** On PlayCanvas, a Streamed SOG streams: pass the URL
 of its `lod-meta.json` (or of its directory), not its bytes. The engine fetches only the chunks
 the view needs and draws at most `perf.splatBudget` of them. That budget is per tile and shared
 by every view of the tile; it defaults to 600k on a Streamed SOG. `handle.stats()` reports what
@@ -109,8 +115,8 @@ one dense sheet that is fully on screen, so it gains nothing from streaming. How
 and budget one, with measurements:
 [`docs/playcanvas-adapter.md` §Streamed SOG](docs/playcanvas-adapter.md#streamed-sog-p2).
 
-**A game owns its camera (preview).** `addSplat(wall, canvas, src, { engine: 'playcanvas',
-controls: 'page', onBeforeFrame })` hands the camera to the page. Call
+**A game owns its camera (preview).** `addSplat(wall, canvas, src, { controls: 'page',
+onBeforeFrame })` hands the camera to the page. Call
 `handle.setCameraPose(matrixWorld, { verticalFovDeg, near, far, convergence? })` inside
 `onBeforeFrame` and that frame renders it. The SDK runs no orbit, idle spin, fit or focus
 gestures. It keeps the eye math: the attach-pattern camera rig (the auto-3D shim's, with
@@ -242,7 +248,7 @@ js/
   inline3d-three.js   optional three.js helper (EyeCamera: off-axis projection from the session's eyes)
   inline3d-viewer.js  experimental: SceneViewer — framing, orbit, idle turntable, mono fallback,
                       and the placement readback (getSubjectBounds / getPose / depthOffset)
-  inline3d-splat.js   experimental: addSplat() — a Gaussian splat window via Spark
+  inline3d-splat.js   experimental: addSplat() — a Gaussian splat window (PlayCanvas; Spark legacy)
                       (`perf` cuts overdraw; a `.sog`'s `camera` block picks the view rig)
   inline3d-splat-playcanvas.js
                       preview: the `engine: 'playcanvas'` backend of addSplat(), loaded on demand

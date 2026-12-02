@@ -5,13 +5,16 @@ Status: **preview** (the `./splat` tier — see [sdk-stability.md](sdk-stability
 spike that justified it are in `docs/playcanvas-backend.md` (PR #37).
 
 ```js
-import { addSplat } from '@displayxr/inline3d/splat';
-const h = addSplat(wall, canvas, bytesOrUrl, { engine: 'playcanvas' });   // same handle as Spark
+import { addSplat } from '@displayxr/inline3d/splat/playcanvas';
+const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
 ```
 
-- **Opt-in only.** No `engine` (or `engine: 'spark'`) is the three + Spark path, unchanged. A page
-  that never asks never resolves `playcanvas`: `./splat` imports the adapter with a literal dynamic
-  `import('./inline3d-splat-playcanvas.js')`, and the adapter imports the engine the same way.
+- **The default since 1.63.** No `engine` is PlayCanvas. `engine: 'spark'` (from `./splat`) is the
+  three + Spark path, unchanged and now legacy: not recommended for new pages, SOG version 2 only.
+  With no `engine`, `./splat` still sends a format only Spark reads (`.spz`, `.splat`, `.ksplat`,
+  `.rad`) to Spark, with one console warning. The engine is loaded on demand: both entries import
+  the adapter with a literal dynamic `import('./inline3d-splat-playcanvas.js')`, and the adapter
+  imports the engine the same way. SOG version 3 needs `playcanvas` 2.24.0 or later.
 - **Peer:** `playcanvas >=2.22.3 <3`, optional. Or hand the module in: `{ playcanvas: pc }`.
   **Which engine to pin.** One SDK build supports every engine in the range at once: where an
   engine release changed something the SDK depends on, the SDK detects the shape it finds (shader

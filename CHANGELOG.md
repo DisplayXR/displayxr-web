@@ -5,6 +5,31 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## 1.64.0 — unreleased
+
+### Change (splat, experimental tier): `addSplat` renders with PlayCanvas by default; Spark is the legacy engine
+
+- **`addSplat(wall, canvas, src)` with no `engine` now renders with PlayCanvas.** It was Spark.
+  PlayCanvas is the engine to build on: several times cheaper in stereo, streams large scenes,
+  has the effects, `setSource`, `setRig`, `setVideo` and `controls: 'page'`, and reads SOG
+  version 3 (with `playcanvas` 2.24.0 or later). Prefer `@displayxr/inline3d/splat/playcanvas`,
+  which downloads neither three nor Spark.
+- **Spark stays, as the legacy engine** (`engine: 'spark'`, from `@displayxr/inline3d/splat`). It is
+  not recommended for new pages. It reads SOG version 2 only: a later version given as bytes is
+  now refused with a clear error instead of drawing noise.
+- **What can move on a page that passed no `engine`:**
+  - It needs the `playcanvas` peer installed (or mapped in its import map).
+  - The handle is still returned synchronously, but `handle.viewer` and `handle.mesh` are null
+    until `await handle.ready`; `handle.viewer` is the PlayCanvas viewer, not a three.js
+    `SceneViewer`. A page that reaches into `viewer.scene` or the Spark mesh must pass
+    `engine: 'spark'`.
+  - Rendering differs slightly between the engines (sorting, antialiasing, the `perf` mapping):
+    see `docs/playcanvas-adapter.md`.
+  - `.spz`, `.splat`, `.ksplat` and `.rad` sources keep rendering with Spark, with one console
+    warning. Pass `engine: 'spark'` to keep that without the warning, or convert the asset to
+    `.sog`.
+- To keep the old behaviour exactly, pass `engine: 'spark'`.
+
 ## 1.63.1 — 2026-12-02
 
 ### Perf (call): one convergence measurement per camera, and a back-off when nothing is found

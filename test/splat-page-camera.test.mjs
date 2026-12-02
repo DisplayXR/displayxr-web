@@ -538,7 +538,7 @@ test('./splat: controls validated at call time for BOTH engines; Spark refuses c
     // the engine:'playcanvas' handle lives in its own module since ./splat/playcanvas
     fs.readFileSync(new URL('../js/inline3d-splat-deferred.js', import.meta.url), 'utf8'));
   const i = src.indexOf('resolveControls(opts)');
-  const j = src.indexOf("resolveSplatEngine(opts) === 'playcanvas'");
+  const j = src.indexOf("if (engine === 'playcanvas') {");
   assert.ok(i > 0 && i < j, 'before the engine split');
   assert.match(src, /controls:'page' is not supported on Spark/);
   assert.match(src, /setPose: page \? pageOnly\('setPose'\)/, 'the deferred stub throws setPose on page');
