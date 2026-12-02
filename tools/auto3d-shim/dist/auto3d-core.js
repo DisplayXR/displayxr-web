@@ -156,7 +156,7 @@ function dxrCore(cfg, cap, S) {
 
   const tracked = [];           // WeakRef<state>, for state() and the HUD
   let gl = null;                // the GL-level fallback adapter (gl-adapter.js), once the parts are made
-  let resumeUntil = 0, resumeEngine = null, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
+  let resumeUntil = 0, resumeTimer = 0; // the switch back on, on a page that was live (T.resumeMs)
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
@@ -534,8 +534,8 @@ function dxrCore(cfg, cap, S) {
     }
     resumeUntil = 0;
     if (on() && !wasOn && +T.resumeMs > 0) {
-      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; resumeEngine = st.engine || null; break; } }
-      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // back to 'idle' if nothing came of it
+      for (const w of tracked) { const st = w.deref(); if (st && st.wasLive && st.canvas && st.canvas.isConnected) { resumeUntil = now() + +T.resumeMs; break; } }
+      if (resumeUntil) { clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); } // the pill hides again if nothing came of it
     }
     if (on()) {
       for (const w of tracked) {
@@ -1998,7 +1998,6 @@ function dxrCore(cfg, cap, S) {
     if (!st && lastTarget && lastTarget.noDisplay) return { status: 'flat', engine: lastTarget.engine, reason: 'no-display' };
     const flat = flatNote();
     if (flat) return { status: 'flat', engine: flat.engine, reason: flat.flatReason };
-    if (resumeUntil > now()) return { status: 'converting', engine: resumeEngine || undefined }; // (T.resumeMs)
     return { status: 'idle' };
   }
   function status() {
@@ -2639,7 +2638,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     if (!st || !st.canvas) return 'hidden';
     if (st.retrying) return st.enabled ? 'live' : 'off';
     if (st.state === 'flat' && st.reason === 'no-display') return st.enabled ? 'nodisplay' : 'off';
-    if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.waiting)) return 'live';
+    if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.state === 'idle' || st.waiting)) return 'live';
     if (st.state === 'live' || st.waiting) {
       if (!st.enabled) return 'off'; // turning off: fading out / staged under the out-cover
       if (st.coverUp && !(st.layerAt && now() >= st.layerAt + st.holdMs)) return 'hidden'; // R6
