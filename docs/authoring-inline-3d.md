@@ -1472,12 +1472,16 @@ fallback framing is the point. `samples/camera-rig/` is the worked example of al
 splat in a tile. Two things about splats have no equivalent anywhere else in this SDK, and both
 are decided by the asset rather than by the page.
 
-It has two engines. Spark (three.js) is the SDK default, and the `perf` knobs below are written
-in its terms. **PlayCanvas** (`engine: 'playcanvas'`) is opt-in. It is the one the repo's samples
-render with (`samples/splat/`, with `?engine=spark` as the A/B switch) because it is several
-times cheaper in stereo and it streams large scenes. The same `perf` presets map onto its knobs,
-and the `camera` block below drives both engines the same way. The mapping and every difference
-from Spark are in [`playcanvas-adapter.md`](playcanvas-adapter.md).
+It has two engines. **PlayCanvas** is the default (since 1.63) and the one to build on: it is
+several times cheaper in stereo, it streams large scenes, and it reads SOG version 3 (with
+`playcanvas` 2.24.1 or later). Import it from `@displayxr/inline3d/splat/playcanvas`, which
+downloads neither three nor Spark. **Spark** (three.js, `engine: 'spark'` from
+`@displayxr/inline3d/splat`) is the legacy engine: it still works, it is not recommended for new
+pages, and it reads SOG version 2 only. It remains for `.spz`, `.splat`, `.ksplat` and `.rad`,
+which PlayCanvas does not read. The `perf` knobs below are written in Spark's terms; the same
+presets map onto PlayCanvas's knobs, and the `camera` block below drives both engines the same
+way. The mapping and every difference from Spark are in
+[`playcanvas-adapter.md`](playcanvas-adapter.md).
 
 **What shows around a splat.** A splat covers only part of its tile, and the viewer's default clear
 is transparent (`clearColor` unset), so the page behind the canvas shows through. The DisplayXR

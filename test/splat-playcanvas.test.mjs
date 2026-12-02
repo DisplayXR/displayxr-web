@@ -87,13 +87,38 @@ const COMMON_2_22_3 = [
 
 // ── 1. engine switch ────────────────────────────────────────────────────────────────────────
 
-test('engine: unset and "spark" are Spark; "playcanvas" is the new backend; anything else throws', () => {
-  assert.equal(resolveSplatEngine(undefined), 'spark');
-  assert.equal(resolveSplatEngine({}), 'spark');
+test('engine: unset is PlayCanvas (1.63.0; it was Spark); "spark" is the legacy backend; anything else throws', () => {
+  assert.equal(resolveSplatEngine(undefined), 'playcanvas');
+  assert.equal(resolveSplatEngine({}), 'playcanvas');
+  assert.equal(resolveSplatEngine({ engine: null }), 'playcanvas');
   assert.equal(resolveSplatEngine({ engine: 'spark' }), 'spark');
   assert.equal(resolveSplatEngine({ engine: 'playcanvas' }), 'playcanvas');
   assert.throws(() => resolveSplatEngine({ engine: 'PlayCanvas' }), /unknown engine "PlayCanvas"/);
-  assert.throws(() => resolveSplatEngine({ engine: 'babylon' }), /expected 'spark' or 'playcanvas'/);
+  assert.throws(() => resolveSplatEngine({ engine: 'babylon' }), /expected 'playcanvas' or 'spark' \(default 'playcanvas'\)/);
+});
+
+test('no engine given: a format only Spark reads still goes to Spark (legacy), everything else to PlayCanvas', async () => {
+  const { sparkOnlyFormat, playcanvasCannotRead } = await import('../js/inline3d-splat-shared.js');
+  for (const u of ['a.spz', 'https://x/y/a.splat?v=2', 'a.ksplat', 'a.rad']) assert.ok(sparkOnlyFormat(u), u);
+  for (const u of ['a.sog', 'a.ply', 'https://x/scene/lod-meta.json', 'https://x/scene/', 'https://x/blob-id']) assert.equal(sparkOnlyFormat(u), null, u);
+  assert.equal(sparkOnlyFormat('a.bin', { fileType: 'pcsogszip' }), null, 'a fileType PlayCanvas reads');
+  assert.equal(sparkOnlyFormat('a.sog', { fileType: 'spz' }), 'spz', 'a Spark-only fileType');
+  assert.equal(sparkOnlyFormat(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0])), null, 'zip bytes are a .sog');
+  assert.equal(sparkOnlyFormat(new Uint8Array([0x1f, 0x8b, 0x08, 0, 0, 0])), 'these bytes', 'gzip bytes (.spz)');
+  // an explicit engine:'playcanvas' still refuses them by name
+  assert.match(playcanvasCannotRead('a.spz'), /Pass engine:'spark'/);
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../js/inline3d-splat.js', import.meta.url), 'utf8');
+  const i = src.indexOf('const legacy = sparkOnlyFormat(src, opts);');
+  assert.ok(i > 0 && i < src.indexOf("if (engine === 'playcanvas') {"), 'decided before the engine split');
+  assert.match(src, /if \(opts\.engine === undefined \|\| opts\.engine === null\) \{/, 'only when the page gave no engine');
+});
+
+test('Spark refuses a SOG later than version 2 by name (bytes path)', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../js/inline3d-splat.js', import.meta.url), 'utf8');
+  assert.match(src, /sogMeta\.version > 2\) \{\r?\n\s+throw new Error\(/);
+  assert.match(src, /Spark \(the legacy ` \+\r?\n\s+"engine\) reads version 2 only/);
 });
 
 // ── 2. perf mapping ─────────────────────────────────────────────────────────────────────────
@@ -1209,7 +1234,7 @@ test('Spark refuses every effect entry point by name (source check: ./splat impo
   const src = (fs.readFileSync(new URL('../js/inline3d-splat.js', import.meta.url), 'utf8') +
     // the engine:'playcanvas' handle lives in its own module since ./splat/playcanvas
     fs.readFileSync(new URL('../js/inline3d-splat-deferred.js', import.meta.url), 'utf8'));
-  const spark = src.slice(src.indexOf("if (resolveSplatEngine(opts) === 'playcanvas')"));
+  const spark = src.slice(src.indexOf("if (engine === 'playcanvas') {"));
   assert.match(spark, /if \(opts\.reveal !== undefined && opts\.reveal !== false\) throw effectsNotOnSpark\('reveal'\);/);
   for (const m of ['playEffect', 'setEffect', 'stopEffect']) assert.match(spark, new RegExp(`${m}\\(\\) \\{\\n\\s+throw effectsNotOnSpark\\('${m}\\(\\)'\\);`));
   const { effectsNotOnSpark } = await import('../js/inline3d-splat-effects.js');

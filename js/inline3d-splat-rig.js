@@ -572,23 +572,25 @@ export function sampleCloudCentres(total, forEachCentre, { cap = FRAME_SAMPLE_CA
   return xyz.subarray(0, k);
 }
 
-/** The splat backends `addSplat` knows. The first is the default. */
-export const SPLAT_ENGINES = ['spark', 'playcanvas'];
+/** The splat backends `addSplat` knows. The first is the default; 'spark' is the legacy one. */
+export const SPLAT_ENGINES = ['playcanvas', 'spark'];
 
 /**
- * Which backend an `addSplat` call asked for. Unset is Spark — the path every page had before
- * there was a choice. Anything unknown THROWS, synchronously: a typo'd engine name is a page bug
+ * Which backend an `addSplat` call asked for. Unset is PlayCanvas (since 1.64.0; it was Spark
+ * before). Spark is the LEGACY backend: kept, not recommended, and it reads SOG version 2 only.
+ * ./splat still sends an unset engine to Spark for a format PlayCanvas cannot read (see
+ * sparkOnlyFormat). Anything unknown THROWS, synchronously: a typo'd engine name is a page bug
  * that is true of every call, not a condition of one asset.
  *
  * @param {{engine?: string}} [opts]
- * @returns {'spark'|'playcanvas'}
+ * @returns {'playcanvas'|'spark'}
  */
 export function resolveSplatEngine(opts) {
-  const engine = opts?.engine ?? 'spark';
+  const engine = opts?.engine ?? 'playcanvas';
   if (!SPLAT_ENGINES.includes(engine)) {
     throw new Error(
       `@displayxr/inline3d/splat: unknown engine "${engine}" — expected ` +
-        `${SPLAT_ENGINES.map((e) => `'${e}'`).join(' or ')} (default 'spark').`,
+        `${SPLAT_ENGINES.map((e) => `'${e}'`).join(' or ')} (default 'playcanvas').`,
     );
   }
   return engine;

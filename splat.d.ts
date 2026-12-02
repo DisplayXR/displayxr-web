@@ -342,16 +342,20 @@ export interface SplatVideo {
 
 export interface SplatOptions {
   /**
-   * Which renderer. `'spark'` (the default) is three.js + Spark. `'playcanvas'` is the PlayCanvas
-   * engine (optional peer `playcanvas >=2.22.3 <3`, loaded by dynamic import only when asked):
-   * same handle, reads `.sog` / `.ply` / a Streamed-SOG `lod-meta.json`. Anything else throws.
+   * Which renderer. `'playcanvas'` (the default since 1.64.0) is the PlayCanvas engine (optional
+   * peer `playcanvas >=2.22.3 <3`, loaded by dynamic import; SOG version 3 needs 2.24.1 or later).
+   * It reads `.sog` / `.ply` / a Streamed-SOG `lod-meta.json`. `'spark'` is three.js + Spark, the
+   * LEGACY engine: it still works, it is not recommended for new pages, and it reads SOG version 2
+   * only. With no `engine` given, a source in a format only Spark reads (`.spz`, `.splat`,
+   * `.ksplat`, `.rad`) still renders with Spark, with one console warning; with an explicit
+   * `'playcanvas'` it throws.
    *
    * A Streamed SOG is loaded BY URL only — its `lod-meta.json`, or the directory holding it (a
    * URL ending in `/`). It is a directory of chunk files named by relative path, so bytes of a
    * `lod-meta.json` throw at call time with a message giving the URL form, and so does a streamed
    * URL with `engine: 'spark'`.
    */
-  engine?: 'spark' | 'playcanvas';
+  engine?: 'playcanvas' | 'spark';
   /**
    * `engine: 'playcanvas'` only. Sugar for `handle.setLayerRig(layer, 'display', opts)` on each
    * layer (a name, an id or a `pc.Layer`), applied as soon as the engine boots.

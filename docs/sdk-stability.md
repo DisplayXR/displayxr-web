@@ -137,10 +137,11 @@ Deprecated here means *documented as unnecessary*, not scheduled for removal:
   `getPose`, `getSubjectBounds`, `depthOffset`) could be frozen while the framing internals
   behind it stay free to move.
 
-  - They need peers the core does not: `three` (**>=0.180** for `/splat`, which is Spark's own
-    floor — above the package-wide `>=0.150` the `./three` glue asks for) and
-    `@sparkjsdev/spark` (>=2.0). Both are declared **optional**, so the core install is
-    unchanged and only pages importing a viewer subpath pay for them.
+  - They need peers the core does not. `/splat/playcanvas` and `/model` need `playcanvas`.
+    `/splat` (the entry that also carries Spark, the legacy splat engine) needs `three`
+    (**>=0.180**, Spark's own floor — above the package-wide `>=0.150` the `./three` glue asks
+    for) and `@sparkjsdev/spark` (>=2.0) as well. All are declared **optional**, so the core
+    install is unchanged and only pages importing a viewer subpath pay for them.
     npm has no per-export peer range, so the manifest necessarily states the lower bound and an
     install on 0.16x succeeds. `addSplat` therefore checks `THREE.REVISION` itself and throws a
     named error rather than letting the mismatch surface from inside a Spark worker.

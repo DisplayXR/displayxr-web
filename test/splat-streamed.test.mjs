@@ -345,7 +345,7 @@ test("engine:'spark' refuses a Streamed SOG URL by name, synchronously, before S
   const body = splat.slice(splat.indexOf('export function addSplat('));
   const refuse = body.indexOf('if (isStreamedUrl(src)) throw new Error(');
   assert.ok(refuse > 0, 'the Spark branch refuses a streamed URL');
-  assert.ok(refuse > body.indexOf("resolveSplatEngine(opts) === 'playcanvas'"), 'after the PlayCanvas branch returned');
+  assert.ok(refuse > body.indexOf("if (engine === 'playcanvas') {"), 'after the PlayCanvas branch returned');
   assert.ok(refuse < body.indexOf('new SplatMesh('), 'before Spark is handed the URL');
 });
 

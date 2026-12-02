@@ -20,7 +20,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { readZipEntry, readSogMeta, sogCameraFromMeta, readSogCamera } from '../js/inline3d-sog.js';
+import { readZipEntry, readSogMeta, sogCameraFromMeta, readSogCamera, sogEngineNote, SOG_VERSION_KNOWN, PLAYCANVAS_SOG_V3_MIN } from '../js/inline3d-sog.js';
 
 // ── a minimal PKZip writer, for fixtures ────────────────────────────────────────────────
 
@@ -316,4 +316,39 @@ test('extras without a displayxr.camera object fall back to the top-level camera
 test('an invalid block in extras is refused like one at the top level', () => {
   const bad = { ...CAMERA, convention: 'opengl' };
   assert.equal(sogCameraFromMeta({ ...META, extras: { displayxr: { camera: bad } } }), null);
+});
+
+// ── SOG versions and the engine that draws them (1.64.0) ────────────────────────────────
+
+test('a real SOG version 3 file (splat-transform 3.13.0): the reader finds meta.json and its version', async () => {
+  const fs = await import('node:fs');
+  const bytes = new Uint8Array(fs.readFileSync(new URL('./fixtures/butterfly-part-v3.sog', import.meta.url)));
+  const meta = await readSogMeta(bytes);
+  assert.ok(meta, 'meta.json read from the real archive');
+  assert.equal(meta.version, 3);
+  assert.equal(meta.count, 25397);
+  assert.equal(sogCameraFromMeta(meta), null, 'no camera block in this file: the display rig, as before');
+  assert.equal(sogEngineNote(meta.version, '2.24.3'), null);
+  assert.match(sogEngineNote(meta.version, '2.24.0'), /SOG version 3, and playcanvas 2\.24\.0 draws version 3 smeared/);
+});
+
+test('sogEngineNote: version 3 warns below playcanvas 2.24.1 and is silent from it', () => {
+  assert.equal(PLAYCANVAS_SOG_V3_MIN, '2.24.1');
+  for (const v of ['2.22.3', '2.23.3', '2.24.0']) assert.match(sogEngineNote(3, v), new RegExp(`playcanvas ${v.replace(/\./g, '\.')} draws`));
+  for (const v of ['2.24.1', '2.24.3', '2.25.0', '3.0.0', '2.24.1-beta.2']) assert.equal(sogEngineNote(3, v), null, v);
+  assert.match(sogEngineNote(3, '2.24.0'), /Use playcanvas >= 2\.24\.1, or re-encode the asset as SOG version 2\./);
+});
+
+test('sogEngineNote: versions 1 and 2, and a source with no version, say nothing on any engine', () => {
+  for (const sv of [1, 2, undefined, null, '3', NaN]) {
+    for (const ev of ['2.22.3', '2.24.3', undefined]) assert.equal(sogEngineNote(sv, ev), null);
+  }
+});
+
+test('sogEngineNote: a version newer than the SDK knows warns on every engine; an unknown engine version is not guessed at', () => {
+  assert.equal(SOG_VERSION_KNOWN, 3);
+  assert.match(sogEngineNote(4, '2.24.3'), /SOG version 4; this SDK knows versions up to 3/);
+  assert.match(sogEngineNote(4, undefined), /SOG version 4/);
+  assert.equal(sogEngineNote(3, undefined), null);
+  assert.equal(sogEngineNote(3, 'dev'), null);
 });
