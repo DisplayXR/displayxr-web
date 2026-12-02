@@ -15,7 +15,7 @@
 //        settle(canvas), devtools }. The core calls S.settle(canvas) when a canvas goes live (the
 //        PlayCanvas search is over unless another canvas has a WebGL context) and S.disarm() when it
 //        stands down for good (the page owns XR, opted out, the frame-rate guard blocked).
-// and gets back { ctl, three: { observe, register }, playcanvas: { consider }, babylon: { consider }, globe: { consider } }.
+// and gets back { ctl, hostEnabled(v), three: { observe, register }, playcanvas: { consider }, babylon: { consider }, globe: { consider } }.
 //
 // What lives here (everything that is not about one engine):
 //   - document state: one inline-3D session per document (`owner`), standing down for good when
@@ -86,6 +86,21 @@ function dxrCore(cfg, cap, S) {
     walkPivotFrac: 0.25,
     openSurround: true,   // the surround signal: inside the bounded items' union box with geometry on >= surroundSides of the 4 horizontal sides (a floor below does not count)
     surroundSides: 3,
+    // ONE FOCUS AND ONE SCALE FOR A SCENE WITH NO TARGET (v0.9.3, a tester on a driving game, 2026-11-30: "the camera
+    // ticks sideways every few seconds", and once "the depth went very thin and everything moved far behind the
+    // screen"). The estimator is a measurement of what is in view: it ran every 30 frames for the whole activation and
+    // each new value moved the focus a quarter of the way at once (the tick), and a scene "surrounded" long after the
+    // scale was decided was latched open, which replaced the scale by the real-scale rig (m2v 1, focus 2 units: thin
+    // and far in a scene whose unit is not a metre). The rule is the worlds' rule: decided once. convFreeze: the focus
+    // of an estimated scene is the distance its scale was decided at, for the rest of the activation (a page target
+    // still wins). lateOpen: after that decision only the walk classifier latches a scene open ('walk'); 'any' = 0.9.2.
+    convFreeze: true, lateOpen: 'walk',
+    // ... RE-TAKEN ONLY FOR A CHANGE OF SCENE. A page with phases (a loading screen, a menu, then the game) can have
+    // its scale decided on the first one. When what is in view has been at a distance more than convRetake x away
+    // (either way) for convRetakeMs without a break, that is a different scene, not a noisy measure: the focus and the
+    // scale GLIDE there together over convGlideMs, every frame (the depth budget is the same before, during and after;
+    // nothing steps). convRetake 0: never.
+    convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
     surroundRuns: 2,      // ... on this many consecutive estimates
     // EYES ANCHORED ON THE PAGE CAMERA (v0.7.12, David: "keep the page's original camera; add only IPD +
     // convergence"). The display's nominal viewer maps exactly onto the page camera; only the head's
@@ -120,11 +135,48 @@ function dxrCore(cfg, cap, S) {
     globeFocusFollow: true, // globe: the focus is moved with the page camera before the frame's first sheared draw (globe-adapter.js onCamera); false: the previous frame's focus, one frame late (the route's first cut; A/B)
     globeLabels: true,   // globe: screen-space labels / icons drawn after the world are raised to the nearest surface in their screen band (gl-tap.js labels); false: at the glass (the route's first cut; A/B)
     glassMetric: 'radial', morphMs: 700,        // a rig change after go-live is a MORPH of this length (rigMorph); 0: a cut
+    // THE NEAR GUARD OF A WORLD (v0.9.3, a tester walking through scanned places, 2026-11-30: "things I pass close
+    // to come out too far, it is hard to look at"). A world keeps one focus (T.openSceneConvM) and never hunts; what
+    // comes nearer than it is in FRONT of the glass, by depth x 0.5 x (1/z - 1/focus) of the viewer's IPD. When the
+    // nearest content in frame (the adapter's nearSet: real points, the low T.nearGuardPct of their depths) would
+    // pass nearGuard of the IPD, the eye separation and the look-around are scaled down together so that it sits AT
+    // that limit: fast (nearGuardDropMs), and back slowly once it is gone (nearGuardRiseMs). The focus, the scale
+    // and the page's controls are untouched. 0: off. An engine with no points to read is left as it was.
+    // It holds on EVERY camera rig (a world at real scale, and a scaled one following the page's target or the
+    // estimate); where the adapter has no nearSet the points are the subject's surface (coreSet).
+    nearGuard: 0.5, nearGuardPct: 0.02, nearGuardDropMs: 150, nearGuardRiseMs: 1500, nearGuardEveryFrames: 6,
     overlayEveryFrames: 30, // page elements over the canvas that move with the camera (hotspots, labels): looked for this often
+    // THE FOCUS AT THE LABELS (v0.9.3, a tester on an annotated model, 2026-11-30: "the labels do not sit on their
+    // points"). A page element is drawn by the browser ON the glass, whatever it is pinned to: it can only meet its
+    // 3D point where that point is on the glass too. On a page whose overlays follow the scene the focus is therefore
+    // the surface under the labels that show (each weighed by its opacity and by how near the middle of the picture
+    // it is; the weighted median), kept inside the subject's own depth range, and reached over overlayGlassMs. Held
+    // as a RATIO of the core glass, so a zoom still moves it in the frame the camera moved. false: the core glass.
+    overlayGlass: true, overlayGlassMs: 600, overlayGlassRadius: 0.04,
     glassFront: 1 / 3,   // the share of the core's DEPTH RANGE in front of the glass ...
     glassTrim: 0.05,     // ... the range taken between this percentile of the surface (by area) and its complement: a thin tail falls
                          // outside it. (Panel 2026-11-27, a watch: a third of the surface AREA put the glass on the dial, the
                          // bracelet all behind, because most of its area is in the case, hidden movement included.)
+    // COMFORT WHEN THE PAGE CAMERA MOVES IN (v0.9.3, testers 2026-11-30: "zooming in gets uncomfortable because the
+    // convergence doesn't follow what you're looking at"). The third was taken over the WHOLE subject, wherever the
+    // camera stood: zoomed in on one part, the part in view could sit most of a screen height in front of the glass.
+    glassInFrame: true,  // the range is taken over the part of the core that is IN THE PAGE CAMERA'S FRAME (all of it when the subject fits: no change there)
+    glassNearMax: 0.25,  // ... and the glass is never further than this x the nearest of it beyond it: that part's crossed disparity stays under this share of the viewer's IPD (0: no limit)
+    // THE BACKDROP (v0.9.3, both testers on a helmet in a photographed hall: "the background has far too much depth").
+    // A scene.background texture is at infinity: on the display rig that is the viewer's whole IPD of disparity
+    // behind an object on the glass. It is drawn as a wall this many portal heights behind the glass instead
+    // (each eye's background turned by the angle that wall would be seen at). 0: at infinity, as before.
+    backdropDepth: 1,
+    // THE DEPTH BUDGET (v0.9.3). True perspective has no limit: with the page camera close to a deep subject, the part
+    // in frame spans more disparity than at the author's framing (a diorama at rest: 0.4 of the IPD; zoomed in: 0.7+).
+    // The stereo (and look-around, one joint factor) is scaled down only by what the part in frame exceeds this share
+    // of the IPD by, nearest to furthest; at or under it the portal is the true one. 0: no budget.
+    depthBudget: 0.5,
+    // THE GLASS MOVES WITH THE CAMERA, NOT WITH THE SUBJECT (v0.9.3, panel 2026-11-30, an animated diorama at full
+    // zoom: "the focus is hunting a bit"). When the page camera moves the glass follows in that frame. When only the
+    // subject moves (an animation, a part passing close to the camera) it is re-read at most every glassStillMs and
+    // eased to with this time constant: a moving part never jolts the picture's scale.
+    glassEaseMs: 900, glassStillMs: 100,
     glassRule: 'range',  // 'surface' = the share of the surface area in front (the first cut; A/B)
     displayPivot: true, // display rig: the page's rotations pivot about the virtual display's centre (pivotOffset); false = the portal rides the page camera (0.5.4), harness A/B only
     convRoomPercentile: 0.7, // 'percentile' mode: converge at this percentile of the apparent-size-weighted in-view depths (0.5 = the median; see estimateSubjectDistance). 'fixed' mode reads it only for the scale-sanity note
@@ -320,6 +372,7 @@ function dxrCore(cfg, cap, S) {
   //                               The open scene then latches at once with that reason (fixed focus, real
   //                               scale, camera rig: one rig per page), with no estimator and no object test
   //   coreSet(s, ref)?         -> OPTIONAL: the subject's surface points (objectVerdict, coreGlass), or null
+  //   nearSet(st, s)?          -> OPTIONAL: real points of a WORLD (nearGuardK), { parts: [{ pts, k, stride, m }] } or null
   //   surfacePending()?        -> OPTIONAL (v0.9.2): true while that surface read is still under way; the
   //                               strict object test then holds its verdict past T.settleMaxMs (T.settleHoldMs)
   //   cameraStillMs()?         -> OPTIONAL (v0.9.2): how long the page camera has been still; the object test waits
@@ -583,7 +636,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     // ONE RIG DECISION PER PAGE (v0.9.0): the object test's verdict is the page's, not the activation's. A turn-off and
     // on (Ctrl+Alt+3) keeps it, so the switch back is decided exactly as before (the same rig, its glass read from the
     // set the verdict froze) instead of a fresh test on whatever the page shows then: before, the return re-ran it,
@@ -744,6 +797,7 @@ function dxrCore(cfg, cap, S) {
   // document only and saves nothing.
   function setEnabled(v, opts) {
     if (opts && opts.remember === false) once = !!v;
+    else if (opts && opts.host) { once = null; site.decision = v ? 'allow' : 'block'; } // the browser's own switch (hostEnabled): it has stored the choice already
     else { once = null; site.decision = v ? 'allow' : 'block'; save({ decision: site.decision }); }
     info('auto-3D', on() ? 'ON' : 'OFF', 'for', location.origin);
     if (!on() && owner) turnOff(owner, 'turned off for this site');
@@ -879,6 +933,7 @@ function dxrCore(cfg, cap, S) {
       // so it runs every 30 frames, as before — every 10 while the scale is still undecided (its
       // samples, setScaleOnce: a slow page would otherwise wait seconds per sample).
       if (!estimateConvergence(st, false, true) && st.stats.xrFrames % (st.rigScale ? 30 : 10) === 0) estimateConvergence(st, false);
+      convGlideTick(st);
       if (!st.openLatched && st.stats.xrFrames % Math.max(1, T.walkEveryFrames | 0) === 0) walkTick(st);
       if (T.strictObject !== false && st.conv.src !== 'fixed' && !(st.verdict && st.verdict.done)) objectVerdict(st);
       if (st.stats.xrFrames % (st.verdict && st.verdict.done ? Math.max(1, T.overlayEveryFrames | 0) : 10) === 0) overlayTick(st);
@@ -1034,7 +1089,7 @@ function dxrCore(cfg, cap, S) {
     const k = st.rigScale ? rampK(st) : 0;
     // The core glass: on the display rig always; on the camera rig for an object-like page (objectVerdict)
     // whose convergence is the page's target, so its focus is placed by the same rule.
-    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * site.convScale : (st.glass = null, 0);
+    const dg = mode === 'display' || (st.objLike && st.conv.src !== 'fixed') ? coreGlass(st) * overlayRatio(st) * site.convScale : (st.glass = null, 0);
     if (mode === 'display') {
       // DISPLAY rig, for object-centric scenes (the P key of legacy WebXR apps): the canvas is a
       // portal onto a virtual display. Framing: the portal sits on the convergence plane, square to
@@ -1076,7 +1131,11 @@ function dxrCore(cfg, cap, S) {
       r.position.x = r.position.y = 0; r.position.z = -dq;
       r.orientation.x = r.orientation.y = r.orientation.z = 0; r.orientation.w = 1;
       r.virtualDisplayHeight = 2 * dq * Math.tan(verticalFov / 2);
-      const dep = depthOf('display');
+      let dep = depthOf('display');
+      { const G = st.glass, B = +T.depthBudget;
+        const span = G && G.lo > 0 && G.hi > G.lo && dg > 0 ? dp * (1 / G.lo - 1 / G.hi) : 0; // the part in frame, nearest to furthest, as a share of the IPD
+        st.depthSpan = span;
+        if (B > 0 && span > B) dep *= B / span; }
       r.ipdFactor = dep * k;
       r.parallaxFactor = dep * k;
       r.perspectiveFactor = 1;
@@ -1100,7 +1159,7 @@ function dxrCore(cfg, cap, S) {
       // diopters × 0.5 = 1 × 1 × 0.5 × 0.5 = 0.25 at the defaults: the level legacy WebXR had
       // (content at infinity reads a quarter of the viewer's IPD of disparity, whatever the room).
       rig.metersToVirtual = 1;
-      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1);
+      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1) * nearGuardK(st, clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1), rig.convergenceDiopters);
       rig.ipdFactor = f;
       rig.parallaxFactor = f;
       st.rig = rig;
@@ -1113,10 +1172,68 @@ function dxrCore(cfg, cap, S) {
     // (diopters, above) keeps following the estimate / target, m2v does not, so the eyes never move
     // relative to the page camera when the estimate does.
     rig.metersToVirtual = (depthOf('camera') * ds) / 0.5;
-    rig.ipdFactor = k;
-    rig.parallaxFactor = k;
+    // The near guard on a scaled camera rig (the sweep, 2026-12-01: a long subject in a narrow window fails the
+    // object test, takes this rig, and a zoom brings its near side in front of the glass with nothing holding it):
+    // the separation in scene units is m2v x the IPD, so the same rule with f0 = m2v.
+    const g = nearGuardK(st, rig.metersToVirtual, rig.convergenceDiopters);
+    rig.ipdFactor = k * g;
+    rig.parallaxFactor = k * g;
     st.rig = rig;
     return rig;
+  }
+  // The near guard (T.nearGuard): the factor on a world's eye separation, eased every frame; its target is re-read
+  // every T.nearGuardEveryFrames from the nearest content in frame. f0: the separation asked for (1 = the real IPD).
+  function nearGuardK(st, f0, diopters) {
+    const L = +T.nearGuard, N = st.ng || (st.ng = { k: 1, to: 1, z: 0, at: 0, n: 0 });
+    if (!(L > 0) || (typeof st.ad.nearSet !== 'function' && typeof st.ad.coreSet !== 'function')) { N.k = N.to = 1; return 1; }
+    if (N.n++ % Math.max(1, T.nearGuardEveryFrames | 0) === 0) {
+      const z = nearInFrame(st);
+      N.z = z;
+      const dv = z > 0 ? f0 * 0.5 * (1 / z - (+diopters || 0)) : 0; // in front of the glass, as a share of the IPD
+      N.to = dv > L ? L / dv : 1;
+      if (N.to < 0.98 && !N.noted) { N.noted = true; info(`near guard: content in frame at ${z.toPrecision(3)} units would stand ${dv.toFixed(2)} x the IPD in front of the glass (limit ${L}); the eye separation is scaled by ${N.to.toFixed(2)} while it is there`); }
+    }
+    const t = now(), dt = N.at ? t - N.at : 0;
+    N.at = t;
+    const tau = Math.max(1, (N.to < N.k ? +T.nearGuardDropMs || 0 : +T.nearGuardRiseMs || 0) / 3);
+    N.k += (N.to - N.k) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 1);
+    if (Math.abs(N.to - N.k) < 1e-3) N.k = N.to;
+    return clamp(N.k, 0, 1);
+  }
+  // The nearest content in the page camera's frame: the low T.nearGuardPct of the view depths of the adapter's
+  // points (nearSet: parts as coreSet's, thinned to ~60000 here). 0: nothing to read, or too little in frame.
+  function nearInFrame(st) {
+    let s = null, set = null;
+    try {
+      s = st.ad.sampler(st);
+      set = s && typeof st.ad.nearSet === 'function' ? st.ad.nearSet(st, s) : null;
+      // no points of a world: the subject's surface, as the glass reads it (coreSet; the stage is left out)
+      if (s && (!set || !set.parts || !set.parts.length) && typeof st.ad.coreSet === 'function') set = st.ad.coreSet(st, s, { d: st.conv.d || 0, F: st.verdict && st.verdict.done ? st.verdict.F : null });
+    } catch (e) { warnOnce('near-set', 'near guard: could not read the scene points', e); return 0; }
+    if (!set || !set.parts || !set.parts.length) return 0;
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1), near = s.near > 0 ? s.near : 0;
+    let total = 0;
+    for (const p of set.parts) total += p.k;
+    const step = Math.max(1, Math.ceil(total / 60000));
+    const N = st.ng;
+    if (!N.buf || N.buf.length < Math.ceil(total / step) + set.parts.length) N.buf = new Float32Array(Math.ceil(total / step) + set.parts.length);
+    const z = N.buf;
+    let n = 0;
+    for (const p of set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4 * step) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > near) || !isFinite(vz)) continue;
+        if (Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) > vz * tanH || Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) > vz * tanV) continue;
+        z[n++] = vz;
+      }
+    }
+    N.inFrame = n;
+    if (n < 50) return 0;
+    return selectKth(z, n, Math.min(n - 1, Math.floor(clamp(+T.nearGuardPct || 0.02, 0, 0.5) * (n - 1))));
   }
   // The camera rig's convergence plane (live: it follows the estimate / target).
   const rigDistance = (st) => Math.max(1e-6, (st.conv.d || 1) * site.convScale);
@@ -1429,11 +1546,12 @@ function dxrCore(cfg, cap, S) {
   // did not. Two such looks -> st.overlayTracked (never unset: the page has them). An automatic display
   // rig then goes back to the camera rig, through a fade.
   function overlayTick(st) {
-    if (st.overlayTracked || !st.canvas || !st.canvas.isConnected) return;
+    if (!st.canvas || !st.canvas.isConnected) return;
+    if (st.overlayTracked && T.overlayGlass === false) return;
     let s = null;
     try { s = st.ad.sampler(st); } catch (e) { s = null; }
     if (!s) return;
-    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0 });
+    const O = st.ovl || (st.ovl = { els: [], scanAt: -Infinity, pos: new WeakMap(), obs: new WeakMap(), self: new WeakSet(), cam: null, cr: null, looks: 0, pinned: new Set(), r: 1, rTo: 1, rAt: 0 });
     O.looks++;
     const cr = st.canvas.getBoundingClientRect(), t = now();
     if (!(cr.width > 0 && cr.height > 0)) return;
@@ -1447,17 +1565,20 @@ function dxrCore(cfg, cap, S) {
       // such a page never starts on the display rig (modelviewer.dev/examples/annotations, panel 2026-11-27).
       let host = null;
       try { const rn = st.canvas.getRootNode(); host = rn && rn.host ? rn.host : null; } catch (e) { host = null; }
-      if (host && !O.declared) {
-        O.declared = true;
+      if (host) {
         let hs = null;
-        try { hs = host.querySelector('[slot^="hotspot"]'); } catch (e) { hs = null; }
-        if (hs) {
-          st.overlayTracked = true;
-          info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs)})`);
-          if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
-          return;
+        try { hs = host.querySelectorAll('[slot^="hotspot"]'); } catch (e) { hs = null; }
+        if (hs && hs.length) {
+          for (let i = 0; i < hs.length && i < 80; i++) O.pinned.add(hs[i]);
+          if (!O.declared) {
+            O.declared = true;
+            st.overlayTracked = true;
+            info(`page overlays: the component declares hotspots over its 3D scene (${desc(hs[0])})`);
+            if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
+          }
         }
       }
+      for (const el of O.pinned) if (!el.isConnected) O.pinned.delete(el);
       const lists = [];
       if (root) lists.push(root.querySelectorAll('*'));
       if (host) { try { lists.push(host.querySelectorAll('*')); } catch (e) { /* ignore */ } }
@@ -1488,7 +1609,7 @@ function dxrCore(cfg, cap, S) {
       const b = el.getBoundingClientRect(), x = b.left + b.width / 2, y = b.top + b.height / 2, was = O.pos.get(el);
       const mv = was && Math.hypot(x - was[0], y - was[1]) > 2;
       O.pos.set(el, [x, y]);
-      if (!was || !still) continue;
+      if (!was || !still || O.pinned.has(el)) continue;
       if (mv && !camMoved) { O.self.add(el); O.obs.delete(el); continue; }   // moves on its own: a spinner, a CSS animation
       if (!camMoved || O.self.has(el)) continue;
       if (!mv) { O.obs.delete(el); continue; }                               // the camera moved, it did not: fixed UI
@@ -1501,14 +1622,74 @@ function dxrCore(cfg, cap, S) {
       if (!L) O.obs.set(el, (L = []));
       L.push([cp[12], cp[13], cp[14], dx, dy, dz]);
       if (L.length > 16) L.shift();
-      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { hit = el; break; }
+      if (L.length >= 5 && pinnedTo3D(L, st.conv.d || 1)) { O.pinned.add(el); O.obs.delete(el); if (!hit) hit = el; }
     }
     O.cam = Float64Array.from(cp); O.cr = { left: cr.left, top: cr.top, width: cr.width };
-    if (hit) {
+    if (hit && !st.overlayTracked) {
       st.overlayTracked = true;
       info(`page overlays: an element over the canvas is pinned to a point of the 3D scene (${desc(hit)})`);
       if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', 'page elements over the canvas follow the 3D scene (hotspots, labels)');
     }
+    if (st.overlayTracked) overlayFocus(st, s, cr, tanV, tanH);
+  }
+  // The focus at the labels (T.overlayGlass): where is the subject's surface under each label that shows? Read from
+  // the core set the glass was read from (coreGlass), in the page camera's frame: the nearest surface point within
+  // T.overlayGlassRadius (of the half height of the picture) of the label's centre. O.rTo: that depth as a ratio of
+  // the core glass, 1 when no label shows or none is over the subject.
+  function overlayFocus(st, s, cr, tanV, tanH) {
+    const O = st.ovl, G = st.glass;
+    if (!O) return;
+    O.n = 0;
+    if (T.overlayGlass === false || !O.pinned.size || !G || !G.set || !(G.d > 0) || !(G.lo > 0)) { O.rTo = 1; return; }
+    const vm = s.viewMatrix || invert4(s.cameraPose);
+    const H = [];
+    for (const el of O.pinned) {
+      if (!el.isConnected) continue;
+      const b = el.getBoundingClientRect();
+      if (!(b.width > 0 && b.height > 0)) continue;
+      const u = ((b.left + b.width / 2 - cr.left) / cr.width) * 2 - 1, v = 1 - ((b.top + b.height / 2 - cr.top) / cr.height) * 2;
+      if (Math.abs(u) > 1 || Math.abs(v) > 1) continue;
+      let op = 1;
+      try { const cs = getComputedStyle(el); op = cs.visibility === 'hidden' || cs.display === 'none' ? 0 : +cs.opacity; } catch (e) { op = 1; }
+      if (!(op > 0.05)) continue;
+      H.push({ u: u * tanH, v: v * tanV, w: op * Math.exp(-(u * u + v * v) / 0.72), d: Infinity });
+    }
+    if (!H.length) { O.rTo = 1; return; }
+    const rad = (+T.overlayGlassRadius || 0.04) * tanV, radial = T.glassMetric !== 'axial';
+    for (const p of G.set.parts) {
+      const m = p.m, q = p.pts, st4 = p.stride || 3;
+      for (let i = 0, end = p.k * st4; i < end; i += st4) {
+        const x = q[i], y = q[i + 1], w = q[i + 2];
+        const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+        const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+        if (!(vz > 0)) continue;
+        const vx = vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12], vy = vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13];
+        const tx = vx / vz, ty = vy / vz;
+        for (let j = 0; j < H.length; j++) {
+          const h = H[j];
+          if (Math.abs(tx - h.u) < rad && Math.abs(ty - h.v) < rad) { const d = radial ? Math.hypot(vx, vy, vz) : vz; if (d < h.d) h.d = d; }
+        }
+      }
+    }
+    const L = H.filter((h) => isFinite(h.d)).sort((a, b) => a.d - b.d);
+    if (!L.length) { O.rTo = 1; return; }
+    let tot = 0, acc = 0, med = L[L.length - 1].d;
+    for (const h of L) tot += h.w;
+    for (const h of L) { acc += h.w; if (acc >= tot / 2) { med = h.d; break; } }
+    O.n = L.length;
+    O.rTo = clamp(med, G.lo, G.hi > G.lo ? G.hi : G.lo) / G.d;
+    if (!O.noted) { O.noted = true; info(`focus at the labels: the surface under ${L.length} label(s) that show, ${med.toPrecision(3)} units (the core glass is at ${G.d.toPrecision(3)}, the subject from ${G.lo.toPrecision(3)} to ${(+G.hi).toPrecision(3)})`); }
+  }
+  // (every frame: the ratio eased to its target)
+  function overlayRatio(st) {
+    const O = st.ovl;
+    if (!O || !st.overlayTracked || T.overlayGlass === false) return 1;
+    const t = now(), dt = O.rAt ? t - O.rAt : 0;
+    O.rAt = t;
+    const tau = Math.max(1, (+T.overlayGlassMs || 0) / 3);
+    O.r += (O.rTo - O.r) * (dt > 0 ? 1 - Math.exp(-dt / tau) : 0);
+    if (Math.abs(O.rTo - O.r) < 1e-4) O.r = O.rTo;
+    return O.r > 0 ? O.r : 1;
   }
   // Do these rays (origin + unit direction, from different camera positions) meet at ONE point in front
   // of the cameras? Least squares: p minimises the sum of squared distances to the rays. A hotspot
@@ -1684,17 +1865,26 @@ function dxrCore(cfg, cap, S) {
     // overflows to Infinity and then always matches: the glass froze under a zoom, panel 2026-11-27).
     const G = st.glass || (st.glass = { key: null, d: 0, buf: null, n: 0, logged: false });
     const kn = 16 * (set.parts.length + 1);
-    let same = G.set === set && G.key && G.key.length === kn;
+    let same = G.set === set && G.key && G.key.length === kn && !G.dirty, camSame = !!G.key && G.key.length === kn;
     if (!G.key || G.key.length !== kn) G.key = new Float64Array(kn);
     const K = G.key;
-    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; K[i] = vm[i]; } }
+    for (let i = 0; i < 16; i++) { if (K[i] !== vm[i]) { same = false; camSame = false; K[i] = vm[i]; } }
+    const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan((s.verticalFov || 0.8) / 2), tanH = tanV * (s.aspect || 1);
+    if (G.tv !== tanV || G.th !== tanH) { same = false; camSame = false; G.tv = tanV; G.th = tanH; }
     for (let j = 0; j < set.parts.length; j++) { const m = set.parts[j].m, o = 16 * (j + 1); for (let i = 0; i < 16; i++) { if (K[o + i] !== m[i]) { same = false; K[o + i] = m[i]; } } }
     if (same) return G.d;
+    if (G.set !== set || !(G.d > 0)) camSame = false;
+    // only the subject moved: not more often than glassStillMs
+    const tNow = now();
+    if (camSame && tNow - (G.at || 0) < (+T.glassStillMs || 0)) { G.dirty = true; return G.d; }
+    const dt = tNow - (G.at || tNow); G.at = tNow; G.dirty = false;
     G.set = set;
     let total = 0;
     for (const p of set.parts) total += p.k;
     if (!G.buf || G.buf.length < total) G.buf = new Float32Array(total);
-    const z = G.buf, near = s.near || 0;
+    if (!G.bufF || G.bufF.length < total) G.bufF = new Float32Array(total);
+    const z = G.buf, zf = G.bufF, near = s.near || 0;
+    let nf = 0;
     const cp = s.cameraPose || invert4(vm), radial = T.glassMetric !== 'axial' && !!cp, cx = cp ? cp[12] : 0, cy = cp ? cp[13] : 0, cz = cp ? cp[14] : 0;
     let n = 0;
     for (const p of set.parts) {
@@ -1709,8 +1899,14 @@ function dxrCore(cfg, cap, S) {
         // camera stands or looks (inside the subject, past it, away from it).
         for (let i = 0, end = p.k * st4; i < end; i += st4) {
           const x = q[i], y = q[i + 1], w = q[i + 2];
-          const d = Math.hypot(m[0] * x + m[4] * y + m[8] * w + m[12] - cx, m[1] * x + m[5] * y + m[9] * w + m[13] - cy, m[2] * x + m[6] * y + m[10] * w + m[14] - cz);
-          if (isFinite(d)) { z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d; }
+          const X = m[0] * x + m[4] * y + m[8] * w + m[12], Y = m[1] * x + m[5] * y + m[9] * w + m[13], Z = m[2] * x + m[6] * y + m[10] * w + m[14];
+          const d = Math.hypot(X - cx, Y - cy, Z - cz);
+          if (isFinite(d)) {
+            z[n++] = d; if (d < zlo) zlo = d; if (d > zhi) zhi = d;
+            // in the page camera's frame?
+            const vz = -(vm[2] * X + vm[6] * Y + vm[10] * Z + vm[14]);
+            if (vz > 0 && Math.abs(vm[0] * X + vm[4] * Y + vm[8] * Z + vm[12]) <= vz * tanH && Math.abs(vm[1] * X + vm[5] * Y + vm[9] * Z + vm[13]) <= vz * tanV) zf[nf++] = d;
+          }
         }
       } else
       for (let i = 0, end = p.k * st4; i < end; i += st4) {
@@ -1723,11 +1919,42 @@ function dxrCore(cfg, cap, S) {
     const gf = clamp(+T.glassFront || 1 / 3, 0.02, 0.98), tr = clamp(+T.glassTrim || 0, 0, 0.3);
     let dz;
     if (T.glassRule === 'surface') dz = selectKth(z, n, Math.min(n - 1, Math.floor(gf * (n - 1))));
-    else { const lo = selectKth(z, n, Math.floor(tr * (n - 1))), hi = selectKth(z, n, Math.floor((1 - tr) * (n - 1))); G.lo = lo; G.hi = hi; dz = lo + gf * (hi - lo); }
+    else {
+      // The part in frame, when some of the subject is out of it (and enough of it is in to measure).
+      const inF = T.glassInFrame !== false && radial && nf >= 24 && nf < n;
+      const a = inF ? zf : z, an = inF ? nf : n;
+      let lo, hi;
+      if (inF) {
+        // BY WHAT IS ON SCREEN: the points are spread by surface area, and a near part fills far more of the frame
+        // than its area says (a wall the camera stands against is a handful of points and half the picture). Each
+        // point weighs 1 / d^2 (its apparent size), the more so the less of the subject is in frame: with all of it
+        // in frame the weights are equal, the rule as it was.
+        const v = a.subarray(0, an); v.sort();
+        const pw = 2 * (1 - nf / n);
+        let tot = 0;
+        for (let i = 0; i < an; i++) tot += Math.pow(Math.max(v[i], 1e-9), -pw);
+        // (between two points: in proportion, so the range does not step from one sample to the next)
+        let acc = 0; lo = v[0]; hi = v[an - 1];
+        let gotLo = false;
+        const tl = tr * tot, th = (1 - tr) * tot;
+        for (let i = 0; i < an; i++) {
+          const wi = Math.pow(Math.max(v[i], 1e-9), -pw), nx = acc + wi;
+          if (!gotLo && nx >= tl) { lo = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((tl - acc) / wi) : v[0]; gotLo = true; }
+          if (nx >= th) { hi = i > 0 ? v[i - 1] + (v[i] - v[i - 1]) * ((th - acc) / wi) : v[0]; break; }
+          acc = nx;
+        }
+      } else { lo = selectKth(a, an, Math.floor(tr * (an - 1))); hi = selectKth(a, an, Math.floor((1 - tr) * (an - 1))); }
+      G.lo = lo; G.hi = hi; G.inFrame = inF ? nf / n : 1;
+      dz = lo + gf * (hi - lo);
+      const nm = +T.glassNearMax;
+      if (nm > 0 && radial && dz > lo * (1 + nm)) { dz = lo * (1 + nm); G.capped = true; } else G.capped = false;
+    }
     // Not clamped by the page's clip planes: the glass is a place in the scene, and a page that moves
     // its far plane about (the supersplat viewer in fly mode sets far 0.01 for moments) dragged it to
     // 0.009 units: the whole scene shrank into the distance and came back (panel 2026-11-27).
-    const d = Math.max(dz, 1e-6);
+    let d = Math.max(dz, 1e-6);
+    const em = +T.glassEaseMs;
+    if (camSame && em > 0 && G.d > 0) d = G.d + (d - G.d) * (1 - Math.exp(-Math.max(dt, 0) / em));
     G.d = d; G.n = n;
     if (!G.logged) {
       G.logged = true;
@@ -1938,6 +2165,23 @@ function dxrCore(cfg, cap, S) {
     if (!none) { o[i][12] += t[0]; o[i][13] += t[1]; o[i][14] += t[2]; }
     return o[i];
   }
+  // THE BACKDROP (T.backdropDepth): the angles [about the page camera's up, about its right] by which eye i's
+  // background at infinity is turned so that it is seen as a wall T.backdropDepth portal heights behind the
+  // glass. The eye's own place (stereo AND look-around), so the wall behaves as a real one; null: leave it.
+  // Display rig only, and as the depth fade brings the eyes onto the page camera the angles go to that
+  // camera's own (the nominal viewer's), the same for both eyes.
+  function backdropShift(st, i) {
+    const bd = +T.backdropDepth;
+    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
+    const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
+    if (!(g > 0) || !(tv > 0)) return null;
+    const D = g + q[14] * k + bd * 2 * g * tv; // the eye to the wall
+    if (!(D > 0)) return null;
+    const o = st.bdA || (st.bdA = [0, 0]);
+    o[0] = Math.atan2(q[12] * k, D); o[1] = -Math.atan2(q[13] * k, D);
+    return o;
+  }
   // The live portal distance over the one the rig was pushed at (buildRigMode, T.zoomLocal): read from
   // the page camera AS IT IS NOW (the adapters call eyePose while they compose a frame, after the
   // page's controls moved the camera), so the picture's scale and the camera move in the same frame.
@@ -1967,8 +2211,22 @@ function dxrCore(cfg, cap, S) {
   //   (a) the camera WALKS (walkSignal): pointer lock on the canvas, first-person / fly controls the
   //       adapter recognises, or the page camera's motion over time.
   // Logged once, naming the signal: `open scene: walk: pointer lock on the canvas — fixed focus for the rest of this page`.
+  // The glide of a re-taken focus (T.convRetake): the scale distance, and with it the focus, moved every frame
+  // from the old distance to the new one, in equal ratios per unit time and eased at both ends.
+  function convGlideTick(st) {
+    const G = st.convGlide;
+    if (!G) return;
+    const S = st.rigScale;
+    if (!S || S.open || st.conv.src !== 'estimator') { st.convGlide = null; st.convOffSince = 0; return; }
+    const u = clamp((now() - G.t0) / Math.max(1, +T.convGlideMs || 1), 0, 1), e = u * u * (3 - 2 * u);
+    S.d = G.from * Math.pow(G.to / G.from, e);
+    st.conv.d = S.d;
+    if (u >= 1) { st.convGlide = null; st.convOffSince = 0; }
+  }
   function latchOpen(st, why) {
     if (st.openLatched || lockedObject(st)) return;
+    // decided as a bounded scene already: kept (T.lateOpen), unless the page is walked through
+    if (T.lateOpen !== 'any' && st.rigScale && !st.rigScale.open && !/^walk/.test(why)) { if (!st.lateOpenNoted) { st.lateOpenNoted = true; info(`open scene (${why}) after the scale was decided: the scale and the focus are kept`); } return; }
     st.openLatched = true; st.openWhy = why; st.openByWalk = /^walk/.test(why);
     info(`open scene: ${why} — fixed focus for the rest of this page`);
     demote(st, `open scene: ${why}`);
@@ -2168,6 +2426,21 @@ function dxrCore(cfg, cap, S) {
           info(`open scene: the ${Math.round(clamp(+T.convRoomPercentile || 0.7, 0.05, 0.95) * 100)}th-percentile depth in view is ${o.p.toPrecision(3)} units: the scene may not be metric; use Focus nearer / farther`);
         }
       } else if (!(d > 0) || !isFinite(d)) d = st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : Math.max((s.near > 0 && isFinite(s.near) ? s.near : 0) * 50, 1);
+    }
+    // ONE FOCUS (T.convFreeze): once the scale is decided on the estimator, that distance is the focus.
+    if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
+      const F = st.rigScale, rt = +T.convRetake;
+      if (rt > 0 && raw > 0 && !st.convGlide) {
+        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
+          if (!st.convOffSince) st.convOffSince = now();
+          else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
+            st.convGlide = { from: F.d, to: est, t0: now() };
+            info(`focus re-taken for a change of scene: ${F.d.toPrecision(3)} -> ${est.toPrecision(3)} units (in view there for ${((now() - st.convOffSince) / 1000).toFixed(1)} s), over ${(+T.convGlideMs / 1000).toFixed(1)} s`);
+          }
+        } else st.convOffSince = 0;
+      }
+      d = F.d; snap = true;
     }
     // Kept inside the page's clip range (convRange: only on the sides that are usable), except the FIXED
     // focus: it is a distance in front of the viewer, not a point of the scene, and a page that moves
@@ -2647,7 +2920,7 @@ function dxrCore(cfg, cap, S) {
     info, warnOnce, clamp, now, desc, realW, realH, CANVAS_W, CANVAS_H,
     newState, noteFlat, claims, considerActivation, canvasPlacement, cssEffect, flip, stand, monoDrawn, drew, yieldTo, notify, turnOff, save, standDownForGood, wake,
     realSizeFor, fitEyes, virtualizeCanvas, unvirtualizeCanvas,
-    buildRig, pivotOffset, eyePose, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
+    buildRig, pivotOffset, eyePose, backdropShift, sampleSurface, isStage, stageFrame, estimateSubjectDistance, estimateConvergence, invert4, fakeViews,
     makeCover, dropCover, takeOutCover, surfaces, surfaceOf, readGlEye: surfaces.readGlEye,
     rigMode, depthOf, convSource, convText, rampK, flatNote, statusOf, setEnabled,
   };
@@ -2684,5 +2957,9 @@ function dxrCore(cfg, cap, S) {
   if (S.foreign()) yieldTo(S.foreign());
   info(`core armed (v${VERSION})`, on() ? '' : '(OFF for this site)');
   notify();
-  return { ctl, three, playcanvas, babylon, globe, gl, webgl, claims: (c) => claims(c, 'WebGL') };
+  // THE BROWSER'S SWITCH, LIVE (v0.9.3; cap.listen, sentinel.js): 3D on / off for this site from the browser's
+  // shortcut, bubble or menu, applied to the document as it stands (the depth fades to the page's own picture,
+  // or back) instead of a reload. On while already on = look again (setEnabled wakes every canvas).
+  const hostEnabled = (v) => { setEnabled(!!v, { host: true }); return true; };
+  return { ctl, three, playcanvas, babylon, globe, gl, webgl, hostEnabled, claims: (c) => claims(c, 'WebGL') };
 }

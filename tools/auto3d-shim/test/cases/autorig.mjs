@@ -44,7 +44,9 @@ export function rigCase(id, name, url, want, why, extra) {
       if (x.store) { const st = p.store || [], k = st[0] && p.box[1] ? (st[0] * p.box[1]) / (st[1] * p.box[0]) : 0; t('the store is 2:1 against the canvas box (the shape the browser joins, browser-pvt#257)', Math.abs(k - 2) < 0.06, `store ${st[0]}x${st[1]} for a ${Math.round(p.box[0])}x${Math.round(p.box[1])} box: ${k.toFixed(3)}`); }
       if (x.verdict) t(`object test: object ${x.verdict.object}, object-like ${x.verdict.like}`, p.verdict && p.verdict.object === x.verdict.object && p.verdict.like === x.verdict.like, JSON.stringify(p.verdict));
       if (x.glass === 'display') t('core glass: read from the surface, the portal at it', p.glass && p.glass.d > 0 && Math.abs(-p.pz - p.glass.d) < 1e-3 * p.glass.d, JSON.stringify({ glass: p.glass, conv: p.conv, pz: p.pz, vdh: p.vdh }));
-      if (x.glass === 'camera') t('core glass on the camera rig: the convergence is the glass', p.glass && p.glass.d > 0 && Math.abs(1 / p.diopters - p.glass.d) < 1e-3 * p.glass.d, JSON.stringify({ glass: p.glass, conv: p.conv, diopters: p.diopters }));
+      if (x.glass === 'camera') t('core glass on the camera rig: the convergence is the glass (times the focus at the labels, if any)', p.glass && p.glass.d > 0 && Math.abs(1 / p.diopters - p.glass.d * (p.glass.focus || 1)) < 3e-3 * p.glass.d, JSON.stringify({ glass: p.glass, conv: p.conv, diopters: p.diopters }));
+      if (x.labels === true) t('focus at the labels: a label shows over the subject, the focus is the surface under it (inside the subject, not the core glass)', p.glass && p.glass.labels >= 1 && Math.abs(p.glass.focus - 1) > 0.005 && 1 / p.diopters >= p.glass.lo * 0.995 && 1 / p.diopters <= p.glass.hi * 1.005, JSON.stringify({ glass: p.glass, diopters: p.diopters }));
+      if (x.labels === false) t('focus at the labels switched off: the core glass', p.glass && p.glass.focus === 1, JSON.stringify({ glass: p.glass, diopters: p.diopters }));
       if (x.glass === 'none') t('no core glass', !p.glass, JSON.stringify(p.glass));
       if (x.stage) t(`the stage is left out (${x.stage})`, p.glass && new RegExp(x.stage).test(p.glass.note || ''), p.glass ? p.glass.note : 'no glass');
       if (x.front) t('a third of the surface in front: the glass is nearer than the target, by less than the subject', p.glass && p.glass.d < p.conv && p.conv - p.glass.d < 1.0, JSON.stringify({ glass: p.glass && p.glass.d, conv: p.conv }));
@@ -65,7 +67,9 @@ export default function cases({ P, NEW }) {
     rigCase('rig-object-late', 'the same, the subject added 1.5 s after load: decided after it arrives', TT + '?late=1500', 'display', 'a simple object', { fovDeg: 30, verdict: { object: true, like: true }, glass: 'display', ms: 14000 }),
     // Not certain: the camera rig, with the core focus.
     rigCase('rig-hotspot', 'product viewer with a DOM hotspot that follows a 3D point: camera rig, core focus', TT + '?hotspot=1', 'camera', 'follow the 3D scene',
-      { fovDeg: 30, glass: 'camera', overlay: true, until: 'R.rigScale && R.overlayTracked && S.rigMode === "camera" && R.glass', ms: 14000 }),
+      { fovDeg: 30, glass: 'camera', overlay: true, labels: true, until: 'R.rigScale && R.overlayTracked && S.rigMode === "camera" && R.glass && R.glass.labels && Math.abs(R.glass.focus - 1) > 0.005', ms: 16000 }),
+    rigCase('rig-hotspot-off', 'the same, overlayGlass false: the focus is the core glass (0.9.2)', TT + '?hotspot=1', 'camera', 'follow the 3D scene',
+      { fovDeg: 30, glass: 'camera', overlay: true, labels: false, cfg: { overlayGlass: false }, until: 'R.rigScale && R.overlayTracked && S.rigMode === "camera" && R.glass', ms: 14000 }),
     rigCase('rig-extra', 'product viewer with another prop off the frame: object-like, camera rig, core focus', TT + '?extra=1', 'camera', 'other part',
       { fovDeg: 30, verdict: { object: false, like: true }, glass: 'camera' }),
     // Not an object.

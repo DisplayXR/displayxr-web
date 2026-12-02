@@ -172,6 +172,21 @@ function dxrSentinel(cfg, cap) {
   let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
+  // ------------------------------------------------------------ the browser's switch, live (v0.9.3)
+  // cap.listen(fn), where the browser has it: fn({ enabled }) is the browser's 3D switch for this site (its
+  // shortcut, bubble, menu), and its return tells the browser whether this document took it as it stands (true)
+  // or needs a reload for it (false). Off is always taken live. On is live once the core is loaded, and "keep
+  // looking" before that; a document that was loaded BLOCKED never loaded the core and has stopped looking, so
+  // it asks for the reload.
+  function onHost(m) {
+    if (!m || typeof m.enabled !== 'boolean') return false;
+    if (core && typeof core.hostEnabled === 'function') { try { return !!core.hostEnabled(m.enabled); } catch (e) { return false; } }
+    if (m.enabled) return !blocked && !done;
+    if (!done) { done = true; disarm(); }
+    return true;
+  }
+  if (typeof cap.listen === 'function') { try { cap.listen(onHost); } catch (e) { /* an older browser: its switch reloads */ } }
+
   // ------------------------------------------------------------ the page's opt-out
   let opted = false;
   function optedOut() {

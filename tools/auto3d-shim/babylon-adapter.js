@@ -288,6 +288,7 @@ function dxrBabylon(core) {
         forEachBounds: (cb) => forEachBounds(st, cb),
       };
     },
+    coreSet: (st, s, ref) => coreSet(st, s, ref),
     fakeViewParams(st) { const r = rangeOf(st), v = rigFovOf(st); return { near: r.near, far: r.far, t: r.near * Math.tan(v / 2), aspect: st.L.w / (st.L.h || 1) }; },
     beforeActive(st) {
       st.L.w = realW(st.canvas); st.L.h = realH(st.canvas); st.L.pr = 1;
@@ -406,6 +407,7 @@ function dxrBabylon(core) {
     if (pick.cam !== st.rigOn) moveRig(st, pick.cam);
     applySize(st);
     syncRig(st);
+    hookSkies(st, scene);
     if (st.haveViews) st.stats.stereo++;
     else { st.stats.flat++; if (st.stats.twoView > 0) st.stats.flatAfterEyes++; }
   }
@@ -910,6 +912,55 @@ function dxrBabylon(core) {
     syncEyeTargets(st);
   }
 
+  // THE BACKDROP (core.backdropShift, v0.9.3): a mesh the page declares at infinity (infiniteDistance: a skybox,
+  // createDefaultSkybox) follows each eye, so it is the viewer's whole IPD behind an object on the glass. For each
+  // eye's draw of it, its world matrix is turned about its own centre (the eye) by the angles a wall a little behind
+  // the glass is seen at, and put back after the draw. A sky that is a big box or dome with a place of its own is
+  // a real place: left alone.
+  const skyMeshes = new WeakSet();
+  function hookSkies(st, scene) {
+    if ((st.skyScan = (st.skyScan | 0) + 1) % 60 !== 1) return;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      if (!m || !m.infiniteDistance || skyMeshes.has(m) || !m.onBeforeRenderObservable || !m.onAfterRenderObservable) continue;
+      skyMeshes.add(m);
+      const was = new Float64Array(16);
+      let on = false;
+      const back = () => { if (on) { on = false; try { writeMat(m.getWorldMatrix(), was); } catch (e) { /* recomputed next frame */ } } };
+      m.onBeforeRenderObservable.add(() => { back(); try { on = skyTurn(m, was); } catch (e) { on = false; } });
+      m.onAfterRenderObservable.add(back);
+    }
+  }
+  function skyTurn(m, was) {
+    const scene = m.getScene(), st = stateFor(m.getEngine());
+    if (!st || !st.active || !st.haveViews || st.scene !== scene || !m.infiniteDistance || m.parent) return false;
+    const cam = scene.activeCamera, i = cam ? cam.__dxrEye : undefined;
+    if (i !== 0 && i !== 1) return false;
+    const a = core.backdropShift(st, i);
+    if (!a) return false;
+    const W = m.getWorldMatrix(), w = W.m, C = cameraRH(st, st.tmp.mrh);
+    // the page camera's axes (right, up, back), unit
+    const c = st.tmp.sky || (st.tmp.sky = { c: new Float64Array(9), r: new Float64Array(9), t: new Float64Array(9), m: new Float64Array(9), o: new Float64Array(16) });
+    for (let j = 0; j < 3; j++) { const l = Math.hypot(C[4 * j], C[4 * j + 1], C[4 * j + 2]) || 1; for (let k = 0; k < 3; k++) c.c[3 * j + k] = C[4 * j + k] / l; }
+    // R = Ry(a0) x Rx(a1) on a direction in the camera's space (column-major 3x3), as the PlayCanvas adapter's
+    const cy = Math.cos(a[0]), sy = Math.sin(a[0]), cx = Math.cos(a[1]), sx = Math.sin(a[1]), R = c.r;
+    R[0] = cy; R[1] = 0; R[2] = -sy; R[3] = sy * sx; R[4] = cx; R[5] = cy * sx; R[6] = sy * cx; R[7] = -sx; R[8] = cy * cx;
+    // M = C x R x C^T, in the world
+    const mul3 = (A, B, o) => { for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) o[3 * col + row] = A[row] * B[3 * col] + A[3 + row] * B[3 * col + 1] + A[6 + row] * B[3 * col + 2]; return o; };
+    mul3(c.c, R, c.t);
+    const Ct = c.r; // R is consumed: reuse it for C^T
+    const cc = c.c, t0 = [cc[0], cc[3], cc[6], cc[1], cc[4], cc[7], cc[2], cc[5], cc[8]];
+    for (let k = 0; k < 9; k++) Ct[k] = t0[k];
+    mul3(c.t, Ct, c.m);
+    for (let k = 0; k < 16; k++) { was[k] = w[k]; c.o[k] = w[k]; }
+    const M = c.m;
+    for (let col = 0; col < 3; col++) { const x = w[4 * col], y = w[4 * col + 1], z = w[4 * col + 2]; c.o[4 * col] = M[0] * x + M[3] * y + M[6] * z; c.o[4 * col + 1] = M[1] * x + M[4] * y + M[7] * z; c.o[4 * col + 2] = M[2] * x + M[5] * y + M[8] * z; }
+    writeMat(W, c.o);
+    st.stats.skyTurns = (st.stats.skyTurns | 0) + 1;
+    return true;
+  }
+
   // The page camera's world matrix with the RUNTIME's camera convention (the eye looks down -Z):
   // world × H for a left-handed scene (H = diag(1, 1, -1)), as is for a right-handed one. The core's
   // eyePose (the display rig's pivot) and estimator read it.
@@ -980,6 +1031,61 @@ function dxrBabylon(core) {
         if (cb(c.x, c.y, c.z, r) === false) return;
       } catch (e) { /* a mesh mid-dispose */ }
     }
+  }
+
+  // ------------------------------------------------------------ the core surface (core.coreGlass; v0.9.3)
+  // As the three.js and PlayCanvas adapters': the subject's surface points by area, the stage left out
+  // (core.isStage), so a Babylon page gets the object test and, when it passes, the display rig. Positions and
+  // indices from the mesh's CPU copy (getVerticesData / getIndices); a skinned mesh, thin instances, or a mesh
+  // whose CPU copy was freed: its local box. World points are the scene's own (either handedness): the core
+  // measures distances from the camera position, which cameraRH leaves where it is.
+  const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
+  const coreCache = new WeakMap(); // state -> { at, key, set }
+  function coreSet(st, s, ref) {
+    const now = performance.now(), C = coreCache.get(st);
+    if (C && now - C.at < CORE_CHECK_MS) return C.set;
+    const scene = st.scene, mask = st.cam.layerMask;
+    if (!scene) return null;
+    const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
+    const found = [];
+    let key = '', skipped = 0, other = 0;
+    const list = scene.meshes || [];
+    for (let k = 0; k < list.length && k < 4000; k++) {
+      const m = list[k];
+      try {
+        if (!m || !m.isVisible || m.visibility === 0 || m.infiniteDistance || !(m.layerMask & mask) || (typeof m.isEnabled === 'function' && !m.isEnabled())) continue;
+        if (typeof m.getTotalVertices !== 'function' || !(m.getTotalVertices() > 0) || !m.getBoundingInfo) continue;
+        const bi = m.getBoundingInfo(), bs = bi.boundingSphere, bb = bi.boundingBox;
+        if (!bs || !bb) continue;
+        const c = bs.centerWorld, r = bs.radiusWorld, ex = bb.extendSizeWorld;
+        if (!(r > 0) || !isFinite(r) || !isFinite(c.x)) continue;
+        const sg = core.isStage(c.x, c.y, c.z, r, ex.x, ex.y, ex.z, F);
+        if (sg) { skipped++; if (sg === 2 || sg === 4) other++; continue; }
+        found.push({ m, bb });
+        key += `${m.uniqueId}:${m.getTotalVertices()};`;
+      } catch (e) { /* a mesh mid-dispose */ }
+    }
+    if (C && C.key === key) { C.at = now; return C.set; }
+    const t0 = performance.now(), cands = [];
+    let boxed = 0;
+    for (const e of found) {
+      const m = e.m, wm = m.getWorldMatrix().m;
+      let P = null, I = null;
+      if (!m.skeleton && !m.hasThinInstances) {
+        try { P = m.getVerticesData('position'); I = m.getIndices(); } catch (er) { P = null; }
+      }
+      if (!P || P.length < 9) {
+        boxed++;
+        const a = e.bb.minimum, b = e.bb.maximum;
+        cands.push({ m: wm, min: [a.x, a.y, a.z], max: [b.x, b.y, b.z] });
+        continue;
+      }
+      cands.push({ m: wm, P, I: I && I.length >= 3 ? I : null, name: m.name || '' });
+    }
+    const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
+    const set = parts.length ? { parts, other, note: `${found.length} mesh(es) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
+    coreCache.set(st, { at: now, key, set });
+    return set;
   }
 
   // ------------------------------------------------------------ math

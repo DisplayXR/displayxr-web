@@ -39,6 +39,9 @@
     save(p) { H.saves.push(JSON.parse(JSON.stringify(p))); },
     report(r) { H.reports.push({ ...r, t: performance.now() }); },
   };
+  // The browser's live switch (Auto3DAgent.SetEnabled -> cap.listen's callback); o.noListen: an older browser.
+  if (!o.noListen) cap.listen = (fn) => { H.listener = fn; };
+  H.setEnabled = (v) => (typeof H.listener === 'function' ? H.listener(Object.freeze({ enabled: !!v })) : 'no listener');
   const t0 = performance.now();
   const sentinel = (0, eval)(src.sentinel);
   sentinel(cfg, cap);

@@ -1576,6 +1576,64 @@ On the camera rig that is `metersToVirtual` (it scales both); on the display rig
 `ipdFactor = parallaxFactor = depth`. When a page is left 2D for
 a structural reason (WebGPU, post effects, several cameras), the HUD shows that reason too.
 
+### v0.9.3: comfort rules by geometry (in-frame glass, depth budget, backdrop, one focus, labels, near guard), Babylon surfaces, the live switch
+
+Tester reports on browser v1.11.1 (2026-11-30): zooming in on a subject strains, an environment
+background is too deep to fuse, a driving game's focus ticks sideways, labels do not meet their points,
+things passed close to in a scanned place come out too far. Every rule below is decided by what is in
+the picture; none is keyed to a site, and each has a tuning key that switches it off (the A/B cases).
+
+- **The glass follows what is in frame (`coreGlass`).** The third is taken over the part of the core in
+  the page camera's frame, each point weighted by its apparent size (1/d², the more so the less of the
+  subject is in frame); with the whole subject in frame the weights are equal and the rule is the
+  v0.8.0 one. The glass is never further than `glassNearMax` (0.25) x the nearest part beyond it. It
+  moves with the camera in the same frame; when only the subject moves it is re-read at most every
+  `glassStillMs` and eased over `glassEaseMs`.
+- **A depth budget (`depthBudget`, 0.5).** When the part in frame spans more than half the viewer's IPD
+  of disparity, nearest to furthest, `ipdFactor` and `parallaxFactor` are scaled down together by the
+  excess. At or under the budget the portal is the true one.
+- **The backdrop (`backdropDepth`, 1).** A background at infinity is drawn as a wall this many portal
+  heights behind the glass: each eye's background is turned by the angle that wall is seen at from
+  that eye. three.js: `scene.backgroundRotation` (r162+), set per eye draw and put back. PlayCanvas:
+  the sky's projection uniform (`matrix_projectionSkybox`) for an infinite skybox; a dome or box sky
+  mesh is a real place and is left alone. Babylon.js: a mesh the page declares at infinity
+  (`infiniteDistance`, as `createDefaultSkybox` makes) has its world matrix turned about the eye for
+  each eye's draw and put back after it; a sky box with a place of its own is left alone.
+- **Babylon.js `coreSet`.** The adapter reads mesh positions and indices (bounding box for skinned
+  meshes, thin instances, or a freed CPU copy): a Babylon page gets the object test and, when it
+  passes, the display rig. Before, every Babylon page stayed on the camera rig.
+- **One focus and one scale for a scene with no target (`convFreeze`, `lateOpen`, `convRetake`).** The
+  focus of an estimated scene is the distance its scale was decided at; after that decision only the
+  walk classifier latches a scene open. It is re-taken only when what is in view has been more than
+  `convRetake` (35 %) away for `convRetakeMs` (3 s): a change of scene, as one glide of focus and scale
+  together over `convGlideMs` (1.5 s). `convFreeze: false` is the v0.9.2 behaviour.
+- **The focus at the labels (`overlayGlass`).** A page element is drawn on the glass. On a page whose
+  overlays follow the scene, the focus is the surface under the labels that show (weighted median by
+  opacity and nearness to the centre), inside the subject's depth range, held as a ratio of the core
+  glass and reached over `overlayGlassMs`. One focus plane cannot meet labels at different depths.
+- **The near guard (`nearGuard`, 0.5).** On every camera rig: a world keeps its fixed focus, and a scaled
+  camera rig (a page target or the estimate) keeps the scale it decided once. When the nearest
+  content in frame (the low `nearGuardPct` of the depths of the adapter's points) would stand more than
+  half the IPD in front of the glass, the eye separation and the look-around are scaled so that it
+  stands at that limit: down in `nearGuardDropMs`, back in `nearGuardRiseMs`. Points come from the
+  optional adapter call `nearSet`. PlayCanvas implements it for splats, including compressed (SOG) and
+  streamed ones whose centres the engine frees: its own `generateCenters()` is asked again outside the
+  frame, one file at a time, and a thinned copy kept. Where there is no `nearSet`, or it has nothing,
+  the points are the subject's surface as the glass reads it (`coreSet`, the stage left out): a long
+  subject in a narrow window fails the object test, takes the camera rig, and a zoom then brings its
+  near side in front of the glass.
+- **The browser's switch, live (`cap.listen`, `hostEnabled`).** Where the host offers `cap.listen(fn)`,
+  `fn({ enabled })` switches 3D for the document as it stands (the fade to the page's own picture and
+  back) and returns whether it was taken live; a document loaded blocked returns false and the host
+  reloads. Hosts without `cap.listen` are unaffected.
+- **Harness:** `test/cases/comfort.mjs` (A/B per rule), `rig-hotspot` / `rig-hotspot-off`,
+  `comfort-near-guard` / `-off` (need a `.sog` in `SOG_DIR`), `spark-est-head` (the hold, the single
+  re-take, the glide) / `spark-est-head-live` (`convFreeze: false`), `p-live-switch*`. Full run on the
+  sources of this version: 341 cases, 338 pass; `bjs-cap` and `pc-cf-kill` failed in the full run and
+  pass alone.
+- **Known open:** `nearSet` for PlayCanvas splats only; no Babylon skybox cap; the focus at the labels
+  and the near guard were checked by capture, not seated.
+
 ### v0.9.2: a frame-buffer target per eye (three.js `WebGPURenderer`); the asset hub converts
 
 The v0.8.3 open item, understood. On three's frame-buffer path (`WebGPURenderer` with tone mapping or an
