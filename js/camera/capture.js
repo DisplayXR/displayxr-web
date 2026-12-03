@@ -178,11 +178,12 @@ export function stereoLabelHint(label) {
  *        deviceId | a page-supplied MediaStream
  * @param {{ format?: 'sbs'|'mono', calibration?: {baselineMm?: number, hfovDeg?: number, rectified?: boolean},
  *           mediaDevices?: MediaDevices, log?: Function, exclude?: false|Array<string|RegExp>,
- *           stereoWaitMs?: number }} [o]
+ *           stereoWaitMs?: number, frameRate?: number }} [o]
  *        `exclude`: devices no probe may open (see cameraExcluder); an explicit deviceId is the
  *        page's own choice and is opened regardless.
  *        `stereoWaitMs`: with labels visible and no stereo-named device listed, how long to wait
  *        for one before opening a plain lens (default defaultStereoWaitMs(); 0 = one re-read).
+ *        `frameRate`: the rate every open asks for (`ideal`), default CAMERA_FRAME_RATE (60).
  * @returns {Promise<{ stream: MediaStream, format: 'sbs'|'mono', width: number, height: number,
  *           deviceId: string|null, label: string, owned: boolean, skipped: Array<{label: string, error: string}>,
  *           calibration: object }>}
@@ -193,6 +194,12 @@ export async function openCamera(want = 'auto', o = {}) {
   const skipped = [];
   const cal = o.calibration || {};
   const isExcluded = cameraExcluder(o.exclude);
+  // `frameRate`: the rate every open here asks for (ideal), default CAMERA_FRAME_RATE. A call on a
+  // phone or tablet asks for 30: a DisplayXR Browser that honours the rate opens its 3D Camera with that
+  // cap, the runtime rectifies only the pairs taken, and head tracking keeps the full camera rate.
+  const rate = o.frameRate > 0 ? o.frameRate : CAMERA_FRAME_RATE;
+  const monoC = { ...MONO_CONSTRAINTS, frameRate: { ideal: rate } };
+  const probeC = { ...PROBE_CONSTRAINTS, frameRate: { ideal: rate } };
 
   if (want && typeof want === 'object' && typeof want.getVideoTracks === 'function') {
     const t = want.getVideoTracks()[0];
@@ -303,7 +310,7 @@ export async function openCamera(want = 'auto', o = {}) {
   const reopen = async (r) => {
     stop(r);
     try {
-      const again = await open({ ...(r.deviceId ? { deviceId: { exact: r.deviceId } } : {}), ...MONO_CONSTRAINTS });
+      const again = await open({ ...(r.deviceId ? { deviceId: { exact: r.deviceId } } : {}), ...monoC });
       return rejectOpened(again) ? null : again;
     } catch (err) {
       skip(r.label, err);
@@ -375,14 +382,14 @@ export async function openCamera(want = 'auto', o = {}) {
   if (typeof want === 'string' && !['auto', 'stereo', 'mono'].includes(want)) {
     let r;
     try {
-      r = await open({ deviceId: { exact: want }, ...PROBE_CONSTRAINTS });
+      r = await open({ deviceId: { exact: want }, ...probeC });
     } catch (err) {
       skip(want, err);
       throw Object.assign(new Error(`camera unavailable: ${err.message}`), { code: noCameraCode(skipped), skipped });
     }
     if (isPair(r)) return result(r, 'sbs');
     stop(r);
-    return result(await open({ deviceId: { exact: want }, ...MONO_CONSTRAINTS }), 'mono');
+    return result(await open({ deviceId: { exact: want }, ...monoC }), 'mono');
   }
 
   // Fast path: when labels are already visible (camera permission persisted), open a device that
@@ -397,7 +404,7 @@ export async function openCamera(want = 'auto', o = {}) {
       if (listedExcluded(d)) continue;
       let r = null;
       try {
-        r = await open({ deviceId: { exact: d.deviceId }, ...PROBE_CONSTRAINTS });
+        r = await open({ deviceId: { exact: d.deviceId }, ...probeC });
       } catch (err) {
         skip(d.label, err);
         continue;
@@ -471,7 +478,7 @@ export async function openCamera(want = 'auto', o = {}) {
         mono = await reopen(primed);
       } else if (primed && isPair(primed)) return result(primed, 'sbs');
       // The primed default is the fallback as is (one camera start); ask it for the usual mode.
-      else if (primed) mono = await withMode(primed, MONO_CONSTRAINTS);
+      else if (primed) mono = await withMode(primed, monoC);
     }
   }
 
@@ -486,14 +493,14 @@ export async function openCamera(want = 'auto', o = {}) {
     if (first) {
       if (first.deviceId) tried.add(first.deviceId);
       try {
-        mono = await open({ deviceId: { exact: first.deviceId }, ...MONO_CONSTRAINTS });
+        mono = await open({ deviceId: { exact: first.deviceId }, ...monoC });
         if (rejectOpened(mono)) mono = null;
       } catch (err) {
         skip(first.label, err);
       }
     } else {
       try {
-        mono = await openDefault(MONO_CONSTRAINTS);
+        mono = await openDefault(monoC);
       } catch (err) {
         skip('default', err);
       }
@@ -522,7 +529,7 @@ export async function openCamera(want = 'auto', o = {}) {
     if (listedExcluded(d)) continue; // the last resort never opens a sensor (a hand-tracking camera)
     let r = null;
     try {
-      r = await open({ deviceId: { exact: d.deviceId }, ...PROBE_CONSTRAINTS });
+      r = await open({ deviceId: { exact: d.deviceId }, ...probeC });
     } catch (err) {
       // NotReadableError = held by another process (e.g. an eye tracker). Skip, never fail.
       skip(d.label, err);
@@ -544,7 +551,7 @@ export async function openCamera(want = 'auto', o = {}) {
     }
     // No default could be used (excluded, busy): the first plain camera found is the fallback.
     if (!mono && !isPair(r)) {
-      mono = await withMode(r, MONO_CONSTRAINTS);
+      mono = await withMode(r, monoC);
       if (want === 'mono' || !shapeProbe) return result(mono, 'mono');
       continue;
     }

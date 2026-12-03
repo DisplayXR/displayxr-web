@@ -210,6 +210,13 @@ export interface CallOptions {
    */
   cameraExclude?: ReadonlyArray<string | RegExp> | false;
   /**
+   * The frame rate the call's camera is opened at (an `ideal` constraint), default 60. A call on a
+   * phone or tablet may pass 30: a DisplayXR Browser that honours the rate opens its 3D Camera with
+   * that cap, so the runtime rectifies only the pairs taken, while head tracking keeps the full
+   * camera rate. The self view and the sent video then update 30 times a second.
+   */
+  cameraFrameRate?: number;
+  /**
    * Cover each woven tile (and a stereo self view) across a resize or move until it is woven
    * again — the core's `rectCover: 'auto'` on its registration. Default `'auto'` with
    * `layout: 'none'` (your layout moves the tiles), `'off'` otherwise.
