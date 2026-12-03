@@ -33,6 +33,7 @@ interface CameraOptions
   CameraOptions.debug?: debug?:boolean
   CameraOptions.exclude?: exclude?:ReadonlyArray<string|RegExp>|false
   CameraOptions.format?: format?:CameraFormat
+  CameraOptions.frameRate?: frameRate?:number
   CameraOptions.prefer?: prefer?:CameraPreference
   CameraOptions.rectify?: rectify?:(stream:MediaStream,info:{width:number;height:number;deviceId:string|null;label:string})=>MediaStream|Promise<MediaStream>
   CameraOptions.stereoWaitMs?: stereoWaitMs?:number

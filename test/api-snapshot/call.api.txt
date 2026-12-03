@@ -132,6 +132,7 @@ interface CallOptions
   CallOptions.autoJoin?: autoJoin?:boolean
   CallOptions.camera?: camera?:'auto'|'stereo'|'mono'|(string &{})|MediaStream|StereoCamera
   CallOptions.cameraExclude?: cameraExclude?:ReadonlyArray<string|RegExp>|false
+  CallOptions.cameraFrameRate?: cameraFrameRate?:number
   CallOptions.cursor?: cursor?:'depth'|PairCursorOptions
   CallOptions.debug?: debug?:boolean
   CallOptions.format?: format?:CallFormat

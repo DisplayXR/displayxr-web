@@ -1152,3 +1152,31 @@ test('frame watch: warns once after 3 s under ~20 fps, recovers above ~28 fps, i
   }
   assert.deepEqual(hitch, []);
 });
+
+test('capture: frameRate sets the ideal rate of every open (default 60); the call option cameraFrameRate reaches it', async () => {
+  const rates = [];
+  const media = (w, h, stereo) => ({
+    async getUserMedia({ video }) {
+      rates.push(video.frameRate && video.frameRate.ideal);
+      const track = { kind: 'video', label: '3D Camera (DisplayXR)', readyState: 'live', getSettings: () => ({ width: w, height: h, deviceId: 'cam1', ...(stereo ? { displayxrStereo: { layout: 'side-by-side', rectified: true } } : {}) }), stop() {} };
+      return { getVideoTracks: () => [track], getTracks: () => [track] };
+    },
+    async enumerateDevices() {
+      return [{ kind: 'videoinput', deviceId: 'cam1', label: '3D Camera (DisplayXR)' }];
+    },
+  });
+  await openCamera('auto', { mediaDevices: media(2560, 720, true) });
+  assert.ok(rates.length > 0 && rates.every((r) => r === 60), `default: ${rates}`);
+  rates.length = 0;
+  await openCamera('auto', { mediaDevices: media(2560, 720, true), frameRate: 30 });
+  assert.ok(rates.length > 0 && rates.every((r) => r === 30), `frameRate 30: ${rates}`);
+  rates.length = 0;
+  await openCamera('mono', { mediaDevices: media(1280, 720, false), frameRate: 30 });
+  assert.ok(rates.length > 0 && rates.every((r) => r === 30), `mono at 30: ${rates}`);
+});
+
+test('normalizeCallOptions: cameraFrameRate keeps a positive number only', () => {
+  assert.equal(normalizeCallOptions({}).cameraFrameRate, undefined);
+  assert.equal(normalizeCallOptions({ cameraFrameRate: 30 }).cameraFrameRate, 30);
+  for (const bad of [0, -5, NaN, '30', null]) assert.equal(normalizeCallOptions({ cameraFrameRate: bad }).cameraFrameRate, undefined, String(bad));
+});

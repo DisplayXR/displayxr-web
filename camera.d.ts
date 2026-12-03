@@ -80,6 +80,8 @@ export interface CameraOptions {
    * tracking streams can crash the camera HAL on some devices and take the 3D camera down with it.
    */
   stereoWaitMs?: number;
+  /** The frame rate every open asks for (an `ideal` constraint), default 60. */
+  frameRate?: number;
   /** Verbose console logging. */
   debug?: boolean;
 }

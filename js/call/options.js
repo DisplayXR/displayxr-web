@@ -123,6 +123,8 @@ export function normalizeCallOptions(opts = {}) {
     name: sanitizeName(opts.name),
     // Devices no camera probe opens (openCamera's `exclude`); false = not even the built-in list.
     cameraExclude: opts.cameraExclude === false ? false : Array.isArray(opts.cameraExclude) ? [...opts.cameraExclude] : undefined,
+    // The rate the camera is opened at (`ideal`); undefined = the SDK default (60). A positive number only.
+    cameraFrameRate: Number.isFinite(opts.cameraFrameRate) && opts.cameraFrameRate > 0 ? opts.cameraFrameRate : undefined,
     // true: full chrome | 'tiles': badges + plates only | false: nothing. `chrome` = the full set.
     ui,
     chrome,

@@ -5,6 +5,22 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Call: `cameraFrameRate` option; reconnect faster after a network drop
+
+- **New call option `cameraFrameRate`** (`@displayxr/inline3d/call`, preview tier; also `frameRate` on
+  `openCamera` of `/camera`). The rate the camera is opened at (an `ideal` constraint); default 60, so
+  nothing changes unless a page asks. On a 3D tablet in a call, opening the DisplayXR Browser's 3D
+  Camera at 30 made the runtime rectify only the pairs taken (its camera thread fell from about 56 %
+  to 42 % of a core) and the panel weave about 20 % more frames; head tracking keeps the full camera
+  rate. The self view and the sent video update 30 times a second.
+- **Fix: a peer dropped by a network blip is redialled above its last generation** (call transport).
+  When signalling reported a peer as left and back, the offerer started again at generation 1 while
+  the other side could still hold a higher one from the recovery ladder, so the pair stayed down
+  for 30 s or more. Measured on a 4-way offline call with a 20–45 s Wi-Fi drop: 44 s → 21 s to all
+  connected (#418).
+
 ## 1.64.0 — 2026-12-02
 
 ### Change (splat, experimental tier): `addSplat` renders with PlayCanvas by default; Spark is the legacy engine
