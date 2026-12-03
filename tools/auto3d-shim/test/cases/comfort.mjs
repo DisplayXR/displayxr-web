@@ -68,6 +68,67 @@ export default function cases({ P, NEW, hasSog, SOG_DIR }) {
         t('between frames the rotation of the page is back (0, 0, 0)', r.now && r.now.every((v) => v === 0), JSON.stringify(r.now));
       },
     },
+    // THE WALL THROUGH THE DEPTH FADE (v0.9.5, tester 2026-12-02: "the background snaps into depth at once" at the end
+    // of the switch back). Through the fade (T.testRampK) the background is turned for each eye as the same wall seen
+    // from where the fade's eyes are: near the end (0.9) within a third of the angle at full depth, so nothing is left
+    // to snap. (Half way the angle is a little LARGER than at full depth: the fade is a dolly, the eyes are nearer the
+    // wall.) With backdropFade false (0.9.4) the background is at infinity for the whole fade.
+    {
+      ...base, id: 'comfort-backdrop-fade', name: 'three.js texture background, through the depth fade: each eye draw turns the background as the same wall, and near the end of the fade the angle is the one at full depth (no snap); A/B backdropFade false: untouched until the fade ends',
+      url: TT + '&bg=1', ready: 'window.__ready',
+      async run(page, h) {
+        await page.waitForFunction(waitRig('display'), { timeout: 30000, polling: 100 });
+        await h.sleep(600);
+        const eyes = () => page.evaluate("window.__bgDraws.filter((x) => x[0] === 'eye').slice(-2)");
+        const full = await eyes();
+        await page.evaluate("window.__dxrAuto3D.set('testRampK', 0.5)");
+        await h.sleep(500);
+        const half = await eyes();
+        await page.evaluate("window.__dxrAuto3D.set('testRampK', 0.9)");
+        await h.sleep(500);
+        const late = await eyes();
+        await page.evaluate("window.__dxrAuto3D.set('backdropFade', false)");
+        await h.sleep(500);
+        const old = await eyes();
+        return { full, half, late, old, now: await page.evaluate('window.__bgNow()') };
+      },
+      check(r, t) {
+        const dy = (d) => (d && d.length === 2 ? Math.abs(d[0][2] - d[1][2]) : NaN);
+        const f = dy(r.full), m = dy(r.half), l = dy(r.late);
+        t('at full depth the two eyes see the background a few degrees apart', r.ok && f > 1e-3 && f < 0.2, r.error || JSON.stringify(r.full));
+        t('half way through the fade: turned per eye, the same wall (0.5 to 1.7 x the angle at full depth)', m > 0.5 * f && m < 1.7 * f, `full ${f}, half ${m}; ${JSON.stringify(r.half)}`);
+        t('at 0.9 of the fade: within a third of the angle at full depth (nothing left to snap)', Math.abs(l - f) < f / 3, `full ${f}, at 0.9 ${l}; ${JSON.stringify(r.late)}`);
+        t('A/B backdropFade false: no rotation during the fade (0.9.4)', r.old && r.old.length === 2 && r.old.every((x) => x[1] === 0 && x[2] === 0 && x[3] === 0), JSON.stringify(r.old));
+        t('between frames the rotation of the page is back (0, 0, 0)', r.now && r.now.every((v) => v === 0), JSON.stringify(r.now));
+      },
+    },
+    // A RE-TAKE NEVER LEAVES WHAT IS NEAR FAR IN FRONT (v0.9.5, T.convNearCap): a chase view, the subject 8 units
+    // ahead; scenery appears 50 units behind it. The focus moves out to 1.5 x the subject at most. A/B convNearCap 0:
+    // it goes to the middle of the scenery, the subject several times the IPD in front (0.9.4).
+    ...[['comfort-retake-near', true], ['comfort-retake-near-off', false]].map(([id, on]) => ({
+      shim: NEW, expect: 'convert', fovDeg: 40, fake: FAKE, id,
+      name: on ? 'chase view, far scenery appears behind a near subject: the re-taken focus stops at 1.5 x the subject (it stands half the IPD in front at most)' : 'A/B convNearCap 0: the focus goes to the scenery, the subject far in front (0.9.4)',
+      url: P + 'three-chase.html', ready: 'window.__ready', cfg: { rig: 'auto', coreGlass: true, eyeScale: 1, ...(on ? {} : { convNearCap: 0 }) },
+      async run(page, h) {
+        const read = "(() => { const R = window.__dxrAuto3D.state().renderers.find((x) => x.active); return R && R.rigScale ? { src: R.convergenceSource, d: R.convergence, scale: R.rigScale.d } : null; })()";
+        await page.waitForFunction(`(() => { const x = ${read}; return !!(x && x.src === 'estimator' && x.d > 0); })()`, { timeout: 30000, polling: 100 });
+        await h.sleep(1000);
+        const before = await page.evaluate(read);
+        await page.evaluate('window.__addScenery()');
+        await h.sleep(7000); // convRetakeMs 3000 + convGlideMs 1500, and the estimator's cadence
+        return { before, after: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const b = r.before, a = r.after;
+        t('converted on the estimator, the focus near the subject (7 to 10 units)', r.ok && b && b.src === 'estimator' && b.d > 7 && b.d < 10, r.error || JSON.stringify(b));
+        if (!b || !a) return;
+        const cap = /focus kept near/.test(r.log.join('\n'));
+        if (on) {
+          t('after the scenery: the focus is at most 1.5 x the subject (12.6 units), and the scale with it', a.d <= 12.6 && a.d >= b.d - 1e-6 && Math.abs(a.scale - a.d) < 0.02 * a.d, JSON.stringify(a));
+          t('logged once', cap && r.log.filter((l) => /focus kept near/.test(l)).length === 1, r.log.filter((l) => /focus (kept|re-taken)/.test(l)).join(' | '));
+        } else t('no cap: the focus went out to the scenery (beyond 25 units)', a.d > 25 && !cap, JSON.stringify(a));
+      },
+    })),
     {
       ...base, id: 'comfort-backdrop-three-off', name: 'A/B: backdropDepth 0: the background is drawn at infinity, untouched',
       url: TT + '&bg=1', ready: 'window.__ready', cfg: { ...CFG, backdropDepth: 0 },

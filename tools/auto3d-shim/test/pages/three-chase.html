@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- TEST PAGE (comfort-retake-near) — a chase view with no camera target: a small subject 8 units ahead of the
+     page camera, drawn every frame. The estimator decides the focus on it (about 8). window.__addScenery() then
+     puts large scenery 50 units behind it: the middle of what is in view moves out to about 50 while the subject
+     stays where it is (bruno-simon.com after a crash, tester 2026-12-02). window.__ready after 30 frames. -->
+<html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>three chase view (test)</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242c}canvas{display:block}</style>
+<script type="importmap">{ "imports": { "three": "/deps/three/three.module.js" } }</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a3040);
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 400);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444466, 1.4));
+const mk = (s, color, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), new THREE.MeshStandardMaterial({ color })); m.position.set(x, y, z); scene.add(m); return m; };
+const car = mk(1.2, 0xff5533, 0, -0.5, -8);
+mk(1, 0x2fb4ff, 2.4, -0.5, -9); mk(1, 0x2fb4ff, -2.4, -0.5, -9);
+window.__addScenery = () => { for (let i = 0; i < 8; i++) mk(14, 0x6a7f55, -42 + 12 * i, 4, -50 - (i % 3) * 4); };
+let n = 0;
+(function frame() {
+  requestAnimationFrame(frame);
+  car.rotation.y += 0.01;
+  renderer.render(scene, camera);
+  if (++n === 30) window.__ready = true;
+})();
+</script>
+</body></html>

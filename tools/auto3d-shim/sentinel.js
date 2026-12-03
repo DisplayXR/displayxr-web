@@ -167,7 +167,7 @@ function dxrSentinel(cfg, cap) {
   // ------------------------------------------------------------ state
   const en = cfg.engines || {};
   const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
-  const blocked = cfg.decision === 'block' && !cfg.dev;
+  let blocked = cfg.decision === 'block' && !cfg.dev; // (the browser's switch on lifts it while no engine was refused: onHost)
   let core = null;     // what dxrCore returned, once loaded
   let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
@@ -176,13 +176,24 @@ function dxrSentinel(cfg, cap) {
   // cap.listen(fn), where the browser has it: fn({ enabled }) is the browser's 3D switch for this site (its
   // shortcut, bubble, menu), and its return tells the browser whether this document took it as it stands (true)
   // or needs a reload for it (false). Off is always taken live. On is live once the core is loaded, and "keep
-  // looking" before that; a document that was loaded BLOCKED never loaded the core and has stopped looking, so
-  // it asks for the reload.
+  // looking" before that; a document that was loaded BLOCKED and has REFUSED an engine for it never loaded the
+  // core and has stopped looking, so it asks for the reload.
+  // ONLY THAT DOCUMENT (v0.9.5, tester 2026-12-02: "turning 3D back on reloads the page" on two sites). The browser
+  // asks every frame of the tab and reloads when any one answers false. Until 0.9.4 a document with no core ended
+  // its detection on "off" and then answered false to "on": the embedding page of an example in an iframe, an
+  // analytics frame, any frame with no 3D in it, and with it the whole tab. Now "off" before a core only notes the
+  // choice (detection goes on; a core loaded later is told at once), and "on" is refused only where a reload would
+  // change something: an engine was found while blocked (needReload). A document that opted out, owns XR itself,
+  // or has no engine has nothing a reload would convert, and answers true.
+  let hostSaid = null;    // the browser's last live switch for this document, before a core was there to take it
+  let needReload = false; // an engine was found while blocked: only a reload converts this document
   function onHost(m) {
     if (!m || typeof m.enabled !== 'boolean') return false;
     if (core && typeof core.hostEnabled === 'function') { try { return !!core.hostEnabled(m.enabled); } catch (e) { return false; } }
-    if (m.enabled) return !blocked && !done;
-    if (!done) { done = true; disarm(); }
+    hostSaid = m.enabled;
+    if (!m.enabled) return true;
+    if (needReload) return false;
+    blocked = false;
     return true;
   }
   if (typeof cap.listen === 'function') { try { cap.listen(onHost); } catch (e) { /* an older browser: its switch reloads */ } }
@@ -226,11 +237,14 @@ function dxrSentinel(cfg, cap) {
       return null;
     }
     if (!engine) return null;
-    if (blocked) { done = true; disarm(); reportOff(engine); return null; }
+    if (blocked) { done = true; needReload = true; disarm(); reportOff(engine); return null; }
     let make = null;
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
+    // the browser's switch came before the core (onHost): the core starts from the stored decision it was loaded
+    // with (cfg.decision), so it is told the live one
+    if (hostSaid !== null && typeof core.hostEnabled === 'function') { try { core.hostEnabled(hostSaid); } catch (e) { /* as loaded */ } }
     engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }

@@ -128,6 +128,52 @@ export default function cases({ P, NEW, productShim }) {
         t('cap.loadCore() never called, no session', H && H.loadCore === 0 && r.P.fake.sessions === 0, JSON.stringify({ loadCore: H && H.loadCore, fake: r.P && r.P.fake }));
       },
     },
+    // ONLY A DOCUMENT THAT REFUSED AN ENGINE ASKS FOR THE RELOAD (v0.9.5, tester 2026-12-02: the switch back on
+    // reloaded the page on sites with a frame that has no 3D in it; the browser reloads when ANY frame answers false).
+    {
+      id: 'p-live-switch-no-engine', name: 'product mode, a document with no engine (a frame of the tab): off is taken, and on again is taken too (no reload); the core is never loaded',
+      url: P + 'plain-2000.html', shim: productShim({ decision: 'allow' }),
+      async run(page, h) {
+        await h.sleep(1500);
+        const off = await page.evaluate('window.__dxrFakeHost.setEnabled(false)');
+        const on = await page.evaluate('window.__dxrFakeHost.setEnabled(true)');
+        return { on, off, P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const H = r.P && r.P.host;
+        t('off -> true, on -> true', r.ok && r.on === true && r.off === true, r.error || JSON.stringify({ on: r.on, off: r.off }));
+        t('cap.loadCore() never called, no session', H && H.loadCore === 0 && r.P.fake.sessions === 0, JSON.stringify({ loadCore: H && H.loadCore, fake: r.P && r.P.fake }));
+      },
+    },
+    {
+      id: 'p-live-switch-off-early', name: 'product mode, switched off before the engine was found: the core loads switched off (no session); on again is taken live and the page converts',
+      url: P + 'three-keyframes.html', shim: [...productShim({ decision: 'allow' }), 'window.__dxrEarly = window.__dxrFakeHost.setEnabled(false);'],
+      async run(page, h) {
+        await page.waitForFunction('window.__frozen', { timeout: 30000, polling: 100 });
+        await h.sleep(1500);
+        const mid = await page.evaluate(read), early = await page.evaluate('window.__dxrEarly');
+        const on = await page.evaluate('window.__dxrFakeHost.setEnabled(true)');
+        await page.waitForFunction("window.__dxrFakeHost.reports.some((r) => r.status === 'live')", { timeout: 20000, polling: 100 }).catch(() => {});
+        return { early, on, mid, P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const M = r.mid, H = r.P && r.P.host;
+        t('off before the engine -> true; nothing converted while off (no session, no live report)', r.ok && r.early === true && M && M.fake.sessions === 0 && !M.host.reports.some((x) => x.status === 'live' || x.status === 'converting'), r.error || JSON.stringify({ early: r.early, mid: M && { fake: M.fake, reports: M.host.reports } }));
+        t('on -> true (no reload), and the page went live', r.on === true && H && H.reports.some((x) => x.status === 'live'), JSON.stringify({ on: r.on, reports: H && H.reports }));
+      },
+    },
+    {
+      id: 'p-live-switch-blocked-early', name: 'product mode, loaded BLOCKED and switched on before any engine was refused: taken live (no reload), the page converts',
+      url: P + 'three-keyframes.html', shim: [...productShim({ decision: 'block' }), 'window.__dxrEarly = window.__dxrFakeHost.setEnabled(true);'],
+      async run(page, h) {
+        await page.waitForFunction("window.__dxrFakeHost.reports.some((r) => r.status === 'live')", { timeout: 30000, polling: 100 }).catch(() => {});
+        return { early: await page.evaluate('window.__dxrEarly'), P: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const H = r.P && r.P.host;
+        t('on before any engine -> true, and the page went live', r.ok && r.early === true && H && H.reports.some((x) => x.status === 'live'), r.error || JSON.stringify({ early: r.early, reports: H && H.reports }));
+      },
+    },
     {
       id: 'p-live-switch-old-host', name: 'product mode, a browser without cap.listen: the sentinel registers nothing and converts as before',
       url: P + 'three-keyframes.html', shim: productShim({ decision: 'allow', noListen: true }),

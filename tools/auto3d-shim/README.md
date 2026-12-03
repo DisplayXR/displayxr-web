@@ -356,6 +356,29 @@ shown in 3D:
 Tests: `p-live-switch-fast` (cover down about 230 ms after the layer with `wovenState`), `p-live-switch-fast-old`
 (1200 ms without it), `chip-resume`, `chip-resume-off`.
 
+### Three fixes from the first tester pass on the comfort rules (v0.9.5)
+
+All three were reported on a 3D panel on 2026-12-02 against v0.9.4.
+
+- **The switch back on reloaded the page** where the 3D lives in an iframe (an examples page, an embedded viewer).
+  The browser asks every frame of the tab and reloads when any one answers false. A document with no core ended
+  its detection on "off" and then answered false to "on", so a main frame with no engine in it reloaded the tab.
+  Now "off" before a core only notes the choice, a core loaded later is told at once, and "on" is refused only by a
+  document that was loaded blocked AND refused an engine for it: the one case a reload changes anything.
+- **The background snapped into depth at the end of the fade.** The wall of the backdrop rule (`backdropDepth`) was
+  applied on the display rig only, and the depth fade's rigs are that rig in camera form: the background was at
+  infinity for the whole fade and jumped to the wall in the frame the fade ended. The same wall is now seen from
+  the fade's eyes too (`backdropFade: false` is 0.9.4).
+- **A re-taken focus left what is near far in front** (`convNearCap`, 0.5). In a chase view the estimate is the
+  middle of everything in view, and the scale goes with the focus: scenery behind the subject took the focus from
+  21 to 110 units while the car stayed about 28 away, about 3 x the IPD in front of the glass. A re-take to a
+  farther focus now stops at (1 + `convNearCap`) x the nearest compact thing in frame, where that thing stands
+  `convNearCap` x the IPD in front. A re-take to a nearer focus is unchanged. On the same drive the focus now stays
+  between 17 and 43 units.
+
+Tests: `p-live-switch-no-engine`, `p-live-switch-off-early`, `p-live-switch-blocked-early`, `comfort-backdrop-fade`,
+`comfort-retake-near`, `comfort-retake-near-off` (page `three-chase.html`).
+
 ## What each adapter converts, and where it stands down
 
 ### three.js (r105+ `WebGLRenderer`; r178+ `WebGPURenderer`)

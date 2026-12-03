@@ -113,6 +113,14 @@ function dxrCore(cfg, cap, S) {
     // scale GLIDE there together over convGlideMs, every frame (the depth budget is the same before, during and after;
     // nothing steps). convRetake 0: never.
     convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
+    // A RE-TAKE NEVER LEAVES WHAT IS NEAR FAR IN FRONT (v0.9.5, tester 2026-12-02: a driving game, "the depth suddenly
+    // became very exaggerated"). The estimate is the middle of everything in view, and the scale goes with the focus:
+    // in a chase view the scenery behind the subject took the focus from 21 to 110 units while the car stayed 25
+    // units away, five times its depth and 3 x the IPD in front of the glass. A re-take to a FARTHER focus stops at
+    // (1 + convNearCap) x the nearest compact thing in frame (the estimator's own items: a bound wholly ahead of the
+    // camera, its centre in frame, not a speck), where that thing stands convNearCap x the IPD in front, the near
+    // guard's own limit. A re-take to a nearer focus is as before. 0: no cap (0.9.4).
+    convNearCap: 0.5,
     surroundRuns: 2,      // ... on this many consecutive estimates
     // EYES ANCHORED ON THE PAGE CAMERA (v0.7.12, David: "keep the page's original camera; add only IPD +
     // convergence"). The display's nominal viewer maps exactly onto the page camera; only the head's
@@ -2189,10 +2197,15 @@ function dxrCore(cfg, cap, S) {
   // background at infinity is turned so that it is seen as a wall T.backdropDepth portal heights behind the
   // glass. The eye's own place (stereo AND look-around), so the wall behaves as a real one; null: leave it.
   // Display rig only, and as the depth fade brings the eyes onto the page camera the angles go to that
-  // camera's own (the nominal viewer's), the same for both eyes.
+  // camera's own (the nominal viewer's), the same for both eyes. THROUGH the fade too (v0.9.5, tester 2026-12-02:
+  // "at the very end of the switch back, the background snaps into depth at once"): the fade's rigs are the display
+  // rig in camera form (rigFlatten: st.rigs.morph), and with the wall only on the display rig itself the background
+  // was at infinity for the whole fade and jumped to the wall in the frame the fade ended. The eyes are in the page
+  // camera's space on either form and the glass keeps its distance through the fade, so the same angles hold.
   function backdropShift(st, i) {
     const bd = +T.backdropDepth;
-    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const fade = T.backdropFade !== false && !st.morph && st.rigs && st.rig === st.rigs.morph; // (as eyeScale)
+    if (!(bd > 0) || !st.rig || !(st.rig.type === 'display' || fade) || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
     const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
     const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
     if (!(g > 0) || !(tv > 0)) return null;
@@ -2431,6 +2444,7 @@ function dxrCore(cfg, cap, S) {
       st.inView = st.openLatched ? -1 : o.inView | 0; // setScaleOnce: nothing in view yet = keep waiting
       if (!st.openLatched) {
         if (o.near > 0) st.nearSurf = o.near; // the nearest surface in view (anchorEyes' lean clamp)
+        st.nearIn = o.nearIn > 0 ? o.nearIn : 0; // the nearest compact thing in frame (T.convNearCap)
         if (o.extent > 0) st.sceneExtent = o.extent; // the bounded items' size (walkTick's scale)
         // Surrounded (v0.7.12): on T.surroundRuns consecutive estimates, so one odd frame does not latch.
         st.surroundRuns = !o.open && o.surround && T.openSurround !== false ? (st.surroundRuns || 0) + 1 : 0;
@@ -2451,7 +2465,12 @@ function dxrCore(cfg, cap, S) {
     if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
       const F = st.rigScale, rt = +T.convRetake;
       if (rt > 0 && raw > 0 && !st.convGlide) {
-        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        let est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        const nc = +T.convNearCap;
+        if (nc > 0 && est > F.d && st.nearIn > 0 && est > (1 + nc) * st.nearIn) {
+          est = Math.max(F.d, (1 + nc) * st.nearIn);
+          if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${raw.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; a re-take stops at ${((1 + nc) * st.nearIn).toPrecision(3)} units`); }
+        }
         if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
           if (!st.convOffSince) st.convOffSince = now();
           else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
@@ -2601,7 +2620,7 @@ function dxrCore(cfg, cap, S) {
       const z = -(vm[2] * wx + vm[6] * wy + vm[10] * wz + vm[14]);
       if (z <= near) return true;
       if (Math.abs(vx) - wr > z * tanV * aspect * 1.2 || Math.abs(vy) - wr > z * tanV * 1.2) return true; // out of view
-      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume });
+      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume, vx, vy });
       if (!inVolume) bounded++;
       return true;
     });
@@ -2611,6 +2630,13 @@ function dxrCore(cfg, cap, S) {
       let nr = Infinity;
       for (const it of items) if (!it.v) nr = Math.min(nr, Math.max(it.z - it.r, near));
       out.near = isFinite(nr) ? nr : 0;
+      // The nearest COMPACT thing in frame (T.convNearCap): wholly ahead of the camera and small against its distance
+      // (not a floor, a dome, a terrain tile), its centre inside the frame, at least 1 % of the frame's half height.
+      // The low 2 % of them by depth, so one stray item does not decide.
+      const cz = [];
+      for (const it of items) if (!it.v && it.r < 0.5 * it.z && it.r >= 0.01 * it.z * tanV && Math.abs(it.vx) <= it.z * tanV * aspect && Math.abs(it.vy) <= it.z * tanV) cz.push(it.z);
+      cz.sort((a, b) => a - b);
+      out.nearIn = cz.length ? cz[Math.floor(0.02 * (cz.length - 1))] : 0;
       out.extent = B[3] >= B[0] ? Math.hypot(B[3] - B[0], B[4] - B[1], B[5] - B[2]) / 2 : 0;
       const inside = px >= B[0] && px <= B[3] && py >= B[1] && py <= B[4] && pz >= B[2] && pz <= B[5];
       const nSides = ((sides & 1) && 1) + ((sides & 2) && 1) + ((sides & 4) && 1) + ((sides & 8) && 1);
