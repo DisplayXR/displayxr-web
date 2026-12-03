@@ -582,6 +582,37 @@ test('transport: a peer beyond maxPeers is refused; the others get connections',
   assert.ok(sig.sent.some((m) => m.data.kind === 'bye'));
 });
 
+test('transport: a peer dropped and seen again is offered above the last generation', async () => {
+  FakePC.all = [];
+  const sig = fakeSignaling({ existing: ['zz111111'] });
+  const t = new MeshTransport({ signaling: sig, id: 'aa000000', maxPeers: 4, RTCPeerConnection: FakePC });
+  await t.start({ room: 'r'.repeat(22), localStream: null });
+  // The recovery ladder rebuilt twice during an outage: the far end may now hold gen 3.
+  const rec = t.peers.get('zz111111');
+  t._build(rec, 2);
+  t._build(rec, 3);
+  await new Promise((r) => setTimeout(r, 10)); // their offers go out
+  // Signalling says it left while the pair is down (dropped), then it is back.
+  sig.hooks.onPeerLeft('zz111111');
+  assert.equal(t.size, 0);
+  sig.sent.length = 0;
+  sig.hooks.onPeerJoined('zz111111');
+  await new Promise((r) => setTimeout(r, 10));
+  const offers = sig.sent.filter((m) => m.data.kind === 'offer');
+  t.stop(); // before asserting: a failure must not leave the redial timers running
+  assert.deepEqual(offers.map((m) => m.data.gen), [4], 'a gen-1 offer would be ignored or hit the stale connection');
+
+  // The answerer side keeps no memory: an offerer that rejoins with a new transport starts at 1.
+  const sig2 = fakeSignaling();
+  const a = new MeshTransport({ signaling: sig2, id: 'zz000000', maxPeers: 4, RTCPeerConnection: FakePC });
+  await a.start({ room: 'r'.repeat(22), localStream: null });
+  await sig2.hooks.onSignal('aa111111', { kind: 'offer', gen: 5, sdp: SDP });
+  sig2.hooks.onPeerLeft('aa111111');
+  await sig2.hooks.onSignal('aa111111', { kind: 'offer', gen: 1, sdp: SDP });
+  a.stop();
+  assert.equal(sig2.sent.filter((m) => m.data.kind === 'answer').at(-1).data.gen, 1);
+});
+
 test('transport: stale-generation candidates and answers are dropped; an answerer builds on offer', async () => {
   FakePC.all = [];
   const sig = fakeSignaling();

@@ -100,6 +100,8 @@ export class MeshTransport {
     this.log = log || (() => {});
     /** @type {Map<string, any>} */
     this.peers = new Map();
+    /** @type {Map<string, number>} the last generation this side offered a peer it has dropped */
+    this._droppedGen = new Map();
     this.session = null;
     this.ready = false;
     this._pending = [];
@@ -198,7 +200,9 @@ export class MeshTransport {
     }
     const r = this._newRecord(pid);
     this.cb.onPeer?.(pid);
-    if (r.offerer) this._build(r, 1);
+    // A peer dropped and seen again (a network blip) may still hold its connection at our last
+    // generation: offer above it, or that stale connection swallows the offer.
+    if (r.offerer) this._build(r, (this._droppedGen.get(pid) || 0) + 1);
     else r.waitTimer = setTimeout(() => this._askRestart(r), ANSWERER_WAIT_MS);
   }
 
@@ -550,6 +554,7 @@ export class MeshTransport {
     clearTimeout(rec.waitTimer);
     this._closePc(rec);
     this.peers.delete(rec.id);
+    if (rec.offerer) this._droppedGen.set(rec.id, rec.gen);
     if (rec.contentStream) {
       rec.contentStream = null;
       this.cb.onContentStream?.(rec.id, null);
