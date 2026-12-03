@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.4 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -114,16 +114,20 @@ function dxrSentinel(cfg, cap) {
 
   const en = cfg.engines || {};
   const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
-  const blocked = cfg.decision === 'block' && !cfg.dev;
+  let blocked = cfg.decision === 'block' && !cfg.dev; // (the browser's switch on lifts it while no engine was refused: onHost)
   let core = null;     // what dxrCore returned, once loaded
   let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
+  let hostSaid = null;    // the browser's last live switch for this document, before a core was there to take it
+  let needReload = false; // an engine was found while blocked: only a reload converts this document
   function onHost(m) {
     if (!m || typeof m.enabled !== 'boolean') return false;
     if (core && typeof core.hostEnabled === 'function') { try { return !!core.hostEnabled(m.enabled); } catch (e) { return false; } }
-    if (m.enabled) return !blocked && !done;
-    if (!done) { done = true; disarm(); }
+    hostSaid = m.enabled;
+    if (!m.enabled) return true;
+    if (needReload) return false;
+    blocked = false;
     return true;
   }
   if (typeof cap.listen === 'function') { try { cap.listen(onHost); } catch (e) { /* an older browser: its switch reloads */ } }
@@ -162,11 +166,12 @@ function dxrSentinel(cfg, cap) {
       return null;
     }
     if (!engine) return null;
-    if (blocked) { done = true; disarm(); reportOff(engine); return null; }
+    if (blocked) { done = true; needReload = true; disarm(); reportOff(engine); return null; }
     let make = null;
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
+    if (hostSaid !== null && typeof core.hostEnabled === 'function') { try { core.hostEnabled(hostSaid); } catch (e) { /* as loaded */ } }
     engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }
@@ -607,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.4'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.5'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -645,6 +650,7 @@ function dxrCore(cfg, cap, S) {
     surroundSides: 3,
     convFreeze: true, lateOpen: 'walk',
     convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
+    convNearCap: 0.5,
     surroundRuns: 2,      // ... on this many consecutive estimates
     eyeAnchor: true,      // false: the runtime's views as they come (≤ 0.7.11), harness A/B
     eyeLeanMax: 0.5,
@@ -2143,7 +2149,8 @@ function dxrCore(cfg, cap, S) {
   }
   function backdropShift(st, i) {
     const bd = +T.backdropDepth;
-    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const fade = T.backdropFade !== false && !st.morph && st.rigs && st.rig === st.rigs.morph; // (as eyeScale)
+    if (!(bd > 0) || !st.rig || !(st.rig.type === 'display' || fade) || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
     const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
     const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
     if (!(g > 0) || !(tv > 0)) return null;
@@ -2299,6 +2306,7 @@ function dxrCore(cfg, cap, S) {
       st.inView = st.openLatched ? -1 : o.inView | 0; // setScaleOnce: nothing in view yet = keep waiting
       if (!st.openLatched) {
         if (o.near > 0) st.nearSurf = o.near; // the nearest surface in view (anchorEyes' lean clamp)
+        st.nearIn = o.nearIn > 0 ? o.nearIn : 0; // the nearest compact thing in frame (T.convNearCap)
         if (o.extent > 0) st.sceneExtent = o.extent; // the bounded items' size (walkTick's scale)
         st.surroundRuns = !o.open && o.surround && T.openSurround !== false ? (st.surroundRuns || 0) + 1 : 0;
         if (st.surroundRuns >= Math.max(1, T.surroundRuns | 0)) latchOpen(st, `surrounded: ${o.surround}`);
@@ -2315,7 +2323,12 @@ function dxrCore(cfg, cap, S) {
     if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
       const F = st.rigScale, rt = +T.convRetake;
       if (rt > 0 && raw > 0 && !st.convGlide) {
-        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        let est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        const nc = +T.convNearCap;
+        if (nc > 0 && est > F.d && st.nearIn > 0 && est > (1 + nc) * st.nearIn) {
+          est = Math.max(F.d, (1 + nc) * st.nearIn);
+          if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${raw.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; a re-take stops at ${((1 + nc) * st.nearIn).toPrecision(3)} units`); }
+        }
         if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
           if (!st.convOffSince) st.convOffSince = now();
           else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
@@ -2416,7 +2429,7 @@ function dxrCore(cfg, cap, S) {
       const z = -(vm[2] * wx + vm[6] * wy + vm[10] * wz + vm[14]);
       if (z <= near) return true;
       if (Math.abs(vx) - wr > z * tanV * aspect * 1.2 || Math.abs(vy) - wr > z * tanV * 1.2) return true; // out of view
-      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume });
+      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume, vx, vy });
       if (!inVolume) bounded++;
       return true;
     });
@@ -2425,6 +2438,10 @@ function dxrCore(cfg, cap, S) {
       let nr = Infinity;
       for (const it of items) if (!it.v) nr = Math.min(nr, Math.max(it.z - it.r, near));
       out.near = isFinite(nr) ? nr : 0;
+      const cz = [];
+      for (const it of items) if (!it.v && it.r < 0.5 * it.z && it.r >= 0.01 * it.z * tanV && Math.abs(it.vx) <= it.z * tanV * aspect && Math.abs(it.vy) <= it.z * tanV) cz.push(it.z);
+      cz.sort((a, b) => a - b);
+      out.nearIn = cz.length ? cz[Math.floor(0.02 * (cz.length - 1))] : 0;
       out.extent = B[3] >= B[0] ? Math.hypot(B[3] - B[0], B[4] - B[1], B[5] - B[2]) / 2 : 0;
       const inside = px >= B[0] && px <= B[3] && py >= B[1] && py <= B[4] && pz >= B[2] && pz <= B[5];
       const nSides = ((sides & 1) && 1) + ((sides & 2) && 1) + ((sides & 4) && 1) + ((sides & 8) && 1);
