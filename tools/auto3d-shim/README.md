@@ -373,7 +373,9 @@ All three were reported on a 3D panel on 2026-12-02 against v0.9.4.
   middle of everything in view, and the scale goes with the focus: scenery behind the subject took the focus from
   21 to 110 units while the car stayed about 28 away, about 3 x the IPD in front of the glass. A re-take to a
   farther focus now stops at (1 + `convNearCap`) x the nearest compact thing in frame, where that thing stands
-  `convNearCap` x the IPD in front. A re-take to a nearer focus is unchanged. On the same drive the focus now stays
+  `convNearCap` x the IPD in front. The first focus is held to the same limit where a re-take would move it anyway
+  (more than `convRetake` beyond it), and a focus already that far beyond it is re-taken back in (in the browser on a panel, a first focus was taken at 78 units with the car 36 away and stayed
+  there for a minute). A re-take to a nearer focus is unchanged. On the same drive the focus now stays
   between 17 and 43 units.
 
 Tests: `p-live-switch-no-engine`, `p-live-switch-off-early`, `p-live-switch-blocked-early`, `comfort-backdrop-fade`,

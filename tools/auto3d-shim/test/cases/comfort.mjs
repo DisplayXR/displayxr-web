@@ -129,6 +129,24 @@ export default function cases({ P, NEW, hasSog, SOG_DIR }) {
         } else t('no cap: the focus went out to the scenery (beyond 25 units)', a.d > 25 && !cap, JSON.stringify(a));
       },
     })),
+    // THE FIRST FOCUS IS HELD TO THE SAME LIMIT (panel 2026-12-03: a chase view whose focus was decided with far ground
+    // in the middle of the frame stood its vehicle 2 x the limit in front for a minute, until a re-take).
+    ...[['comfort-first-near', true], ['comfort-first-near-off', false]].map(([id, on]) => ({
+      shim: NEW, expect: 'convert', fovDeg: 40, fake: FAKE, id,
+      name: on ? 'chase view with far scenery from the first frame: the first focus is at most 1.5 x the subject' : 'A/B convNearCap 0: the first focus is out at the scenery',
+      url: P + 'three-chase.html?scenery=1', ready: 'window.__ready', cfg: { rig: 'auto', coreGlass: true, eyeScale: 1, ...(on ? {} : { convNearCap: 0 }) },
+      async run(page, h) {
+        const read = "(() => { const R = window.__dxrAuto3D.state().renderers.find((x) => x.active); return R && R.rigScale ? { src: R.convergenceSource, d: R.convergence, scale: R.rigScale.d } : null; })()";
+        await page.waitForFunction(`(() => { const x = ${read}; return !!(x && x.src === 'estimator' && x.scale > 0); })()`, { timeout: 30000, polling: 100 });
+        await h.sleep(2500);
+        return { a: await page.evaluate(read) };
+      },
+      check(r, t) {
+        const a = r.a, cap = /focus kept near/.test(r.log.join(' | '));
+        if (on) t('the first focus is at most 1.5 x the subject (12.6 units), the scale with it; logged', r.ok && a && a.d <= 12.6 && a.d > 7 && Math.abs(a.scale - a.d) < 0.02 * a.d && cap, r.error || JSON.stringify(a));
+        else t('no cap: the first focus is out at the scenery (beyond 25 units)', r.ok && a && a.d > 25 && !cap, r.error || JSON.stringify(a));
+      },
+    })),
     {
       ...base, id: 'comfort-backdrop-three-off', name: 'A/B: backdropDepth 0: the background is drawn at infinity, untouched',
       url: TT + '&bg=1', ready: 'window.__ready', cfg: { ...CFG, backdropDepth: 0 },

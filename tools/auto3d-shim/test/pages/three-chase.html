@@ -21,6 +21,7 @@ const mk = (s, color, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeomet
 const car = mk(1.2, 0xff5533, 0, -0.5, -8);
 mk(1, 0x2fb4ff, 2.4, -0.5, -9); mk(1, 0x2fb4ff, -2.4, -0.5, -9);
 window.__addScenery = () => { for (let i = 0; i < 8; i++) mk(14, 0x6a7f55, -42 + 12 * i, 4, -50 - (i % 3) * 4); };
+if (new URLSearchParams(location.search).get('scenery') === '1') window.__addScenery(); // there from the first frame (comfort-first-near)
 let n = 0;
 (function frame() {
   requestAnimationFrame(frame);
