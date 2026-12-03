@@ -858,7 +858,12 @@ function dxrCore(cfg, cap, S) {
       const late = t - W.t0 >= waitMs; // from this activation's first estimate (the flip)
       if (!(consistent && quiet) && !late) return;
       if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !objectVerdict(st)) return; // v0.9.2: also when late (the verdict caps itself): the rig is never decided ahead of it
-      const d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
+      let d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
+      const nc = +T.convNearCap, cap = nc > 0 && st.nearIn > 0 ? (1 + nc) * st.nearIn : 0;
+      if (med > 0 && cap > 0 && d > (1 + Math.max(0, +T.convRetake || 0)) * cap) {
+        if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${d.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; the focus is taken at ${cap.toPrecision(3)} units`); }
+        d = cap;
+      }
       st.rigScale = { d, basis: consistent && quiet ? `estimator: ${xs.length} consistent samples` : `estimator after ${(waitMs / 1000).toFixed(0)} s${med > 0 ? (quiet ? ', samples not consistent' : ', page still loading') : ', no estimate'}` };
     }
     decideAutoRig(st, src);
@@ -1716,8 +1721,8 @@ function dxrCore(cfg, cap, S) {
       if (rt > 0 && raw > 0 && !st.convGlide) {
         let est = clamp(raw, convRange(s)[0], convRange(s)[1]);
         const nc = +T.convNearCap;
-        if (nc > 0 && est > F.d && st.nearIn > 0 && est > (1 + nc) * st.nearIn) {
-          est = Math.max(F.d, (1 + nc) * st.nearIn);
+        if (nc > 0 && st.nearIn > 0 && est > (1 + nc) * st.nearIn) {
+          est = (1 + nc) * st.nearIn; // also when the focus already stands beyond it: it comes back in
           if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${raw.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; a re-take stops at ${((1 + nc) * st.nearIn).toPrecision(3)} units`); }
         }
         if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
