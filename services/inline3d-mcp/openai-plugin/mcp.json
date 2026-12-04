@@ -3,7 +3,12 @@
   "mcpServers": {
     "displayxr-inline3d": {
       "type": "streamable-http",
-      "url": "https://mcp.displayxr.org/mcp"
+      "url": "https://mcp.displayxr.org/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": { "type": "none" }
+        }
+      }
     }
   }
 }

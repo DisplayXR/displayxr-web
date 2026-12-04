@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "displayxr-inline-3d",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Build and check web pages that show 3D on Spatial Displays: an authoring guide, a starter template, a page checker that runs the page in a simulated DisplayXR Browser and in plain 2D, and a glTF/GLB model check. No sign-in.",
   "author": {
     "name": "DisplayXR",
