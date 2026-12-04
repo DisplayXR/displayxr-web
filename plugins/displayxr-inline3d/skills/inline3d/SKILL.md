@@ -19,7 +19,7 @@ this skill does not copy them). The `.d.ts` files there carry the full API with 
 | an SBS 3D video element | `wall.addVideo(canvas, videoEl)` | VP9/WebM plays everywhere; `.mp4` may not |
 | a video with transport UI | `addPlayer(wall, canvas, src, opts)` from `/player` | canvas must sit in a container; `format: 'mono'` for 2D titles |
 | a glTF/GLB model | `addModel(wall, canvas, url, opts)` from `/model` | PlayCanvas by default; `engine: 'three'` for three.js; Draco/KTX2 decoders are files YOU serve |
-| a Gaussian splat (.sog/.ply) | `addSplat(wall, canvas, src, { engine: 'playcanvas' })` from `/splat/playcanvas` | the page behind the tile shows around the splat (§4: keep it soft, or pass an opaque `clearColor`); Spark (three) is the `/splat` default; PlayCanvas adds `setSource`, effects, streaming |
+| a Gaussian splat (.sog/.ply) | `addSplat(wall, canvas, src)` from `/splat/playcanvas` (loads neither three nor Spark) | the page behind the tile shows around the splat (§4: keep it soft, or pass an opaque `clearColor`); PlayCanvas is the default engine (SDK 1.64.0+), even from `/splat`, and adds `setSource`, effects, streaming; `handle.viewer` / `handle.mesh` are null until `await handle.ready`; `engine: 'spark'` is legacy (only for a page that reaches into `viewer.scene` or the Spark mesh, and it reads SOG v2 only); `.spz` / `.splat` / `.ksplat` / `.rad` still fall back to Spark with a console warning: convert them to `.sog` |
 | your own three.js / WebGL scene | `wall.addScene(canvas, onFrame, opts)` + `EyeCamera` from `/three` | you render each eye into `layer.getViewport(view)` |
 
 `addModel` / `addSplat` / `addPlayer` take the wall and work with an unsupported one (they draw the
@@ -196,7 +196,7 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
 canvas, in 3D and 2D alike: `canvas.addEventListener('pointerdown', …)`. There are no controllers and
 no `select` events. **Tracked hands** (DisplayXR Browser 1.8.0+ on Windows with a hand tracker; none
 anywhere else, so always give the same action a tap too) come from `@displayxr/inline3d/hands`
-(import-map entry `…/inline3d@1.61.0/js/inline3d-hands.js`; types in `hands.d.ts`):
+(import-map entry `…/inline3d@1.65.1/js/inline3d-hands.js`; types in `hands.d.ts`):
 - a model or splat: `addModel(wall, canvas, url, { hands: true })` (pinch to turn, two pinches to zoom);
 - your own scene: `watchHands(wall, (f) => { const h = f.right || f.left; … })` after `addScene`.
   Each frame gives `f.left` / `f.right` (null when not seen), with `wrist`, `thumbTip`, `indexTip`,
@@ -209,16 +209,16 @@ anywhere else, so always give the same action a tap too) come from `@displayxr/i
 
 ## 6. Pins (exact versions, no `^`)
 
-`@displayxr/inline3d` **1.61.0**, `playcanvas` **2.24.0** (exact; `>=2.22.3 <3` is the supported
-range), `three` **0.180.0**. CDN import maps pin the same: `https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.61.0/js/inline3d.js`,
-`https://cdn.jsdelivr.net/npm/playcanvas@2.24.0/build/playcanvas.mjs`,
+`@displayxr/inline3d` **1.65.1**, `playcanvas` **2.24.3** (exact; `>=2.24.1 <3` for SOG v3 `.sog` files, which 2.24.0 draws smeared with no error; `>=2.22.3 <3` is the SDK's peer
+range), `three` **0.180.0**. CDN import maps pin the same: `https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.65.1/js/inline3d.js`,
+`https://cdn.jsdelivr.net/npm/playcanvas@2.24.3/build/playcanvas.mjs`,
 `https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js`. If a newer SDK is installed, its
 `CHANGELOG.md` says what changed; prefer the installed version's docs over this list.
 
 ## 7. Before you say done: run the checker
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
+npx -y @displayxr/inline3d-tools@0.1.12 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
 ```
 
 This runs the exact-pinned `@displayxr/inline3d-tools` package from npm (the first run downloads it;
