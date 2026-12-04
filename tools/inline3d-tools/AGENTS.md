@@ -15,11 +15,11 @@ sandboxed agent, prefer the MCP server** (below): MCP servers run outside the sa
 sandbox. Otherwise run them as shell commands:
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
-npx -y @displayxr/inline3d-tools@0.1.11 assets <file.glb> [--target tablet|desktop]
-npx -y @displayxr/inline3d-tools@0.1.11 assets prep <in> <out.glb> [--metres 0.01] [--decimate 0.5]
-npx -y @displayxr/inline3d-tools@0.1.11 scaffold <esm|vite> <target-dir> --title "<page title>"
-npx -y @displayxr/inline3d-tools@0.1.11 gen providers | gen run <adapter> ... --confirm-paid | gen provenance --file ...
+npx -y @displayxr/inline3d-tools@0.1.12 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
+npx -y @displayxr/inline3d-tools@0.1.12 assets <file.glb> [--target tablet|desktop]
+npx -y @displayxr/inline3d-tools@0.1.12 assets prep <in> <out.glb> [--metres 0.01] [--decimate 0.5]
+npx -y @displayxr/inline3d-tools@0.1.12 scaffold <esm|vite> <target-dir> --title "<page title>"
+npx -y @displayxr/inline3d-tools@0.1.12 gen providers | gen run <adapter> ... --confirm-paid | gen provenance --file ...
 ```
 
 or, with the MCP server configured (`inline3d-tools mcp`; config snippets for Codex, Cursor and
@@ -49,7 +49,7 @@ this file does not copy them). The `.d.ts` files there carry the full API with J
 | an SBS 3D video element | `wall.addVideo(canvas, videoEl)` | VP9/WebM plays everywhere; `.mp4` may not |
 | a video with transport UI | `addPlayer(wall, canvas, src, opts)` from `/player` | canvas must sit in a container; `format: 'mono'` for 2D titles |
 | a glTF/GLB model | `addModel(wall, canvas, url, opts)` from `/model` | PlayCanvas by default; `engine: 'three'` for three.js; Draco/KTX2 decoders are files YOU serve |
-| a Gaussian splat (.sog/.ply) | `addSplat(wall, canvas, src, { engine: 'playcanvas' })` from `/splat/playcanvas` | the page behind the tile shows around the splat (§4: keep it soft, or pass an opaque `clearColor`); Spark (three) is the `/splat` default; PlayCanvas adds `setSource`, effects, streaming |
+| a Gaussian splat (.sog/.ply) | `addSplat(wall, canvas, src)` from `/splat/playcanvas` (loads neither three nor Spark) | the page behind the tile shows around the splat (§4: keep it soft, or pass an opaque `clearColor`); PlayCanvas is the default engine (SDK 1.64.0+), even from `/splat`, and adds `setSource`, effects, streaming; `handle.viewer` / `handle.mesh` are null until `await handle.ready`; `engine: 'spark'` is legacy (only for a page that reaches into `viewer.scene` or the Spark mesh, and it reads SOG v2 only); `.spz` / `.splat` / `.ksplat` / `.rad` still fall back to Spark with a console warning: convert them to `.sog` |
 | your own three.js / WebGL scene | `wall.addScene(canvas, onFrame, opts)` + `EyeCamera` from `/three` | you render each eye into `layer.getViewport(view)` |
 
 `addModel` / `addSplat` / `addPlayer` take the wall and work with an unsupported one (they draw the
@@ -226,7 +226,7 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
 canvas, in 3D and 2D alike: `canvas.addEventListener('pointerdown', …)`. There are no controllers and
 no `select` events. **Tracked hands** (DisplayXR Browser 1.8.0+ on Windows with a hand tracker; none
 anywhere else, so always give the same action a tap too) come from `@displayxr/inline3d/hands`
-(import-map entry `…/inline3d@1.61.0/js/inline3d-hands.js`; types in `hands.d.ts`):
+(import-map entry `…/inline3d@1.65.1/js/inline3d-hands.js`; types in `hands.d.ts`):
 - a model or splat: `addModel(wall, canvas, url, { hands: true })` (pinch to turn, two pinches to zoom);
 - your own scene: `watchHands(wall, (f) => { const h = f.right || f.left; … })` after `addScene`.
   Each frame gives `f.left` / `f.right` (null when not seen), with `wrist`, `thumbTip`, `indexTip`,
@@ -239,16 +239,16 @@ anywhere else, so always give the same action a tap too) come from `@displayxr/i
 
 ### 6. Pins (exact versions, no `^`)
 
-`@displayxr/inline3d` **1.61.0**, `playcanvas` **2.24.0** (exact; `>=2.22.3 <3` is the supported
-range), `three` **0.180.0**. CDN import maps pin the same: `https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.61.0/js/inline3d.js`,
-`https://cdn.jsdelivr.net/npm/playcanvas@2.24.0/build/playcanvas.mjs`,
+`@displayxr/inline3d` **1.65.1**, `playcanvas` **2.24.3** (exact; `>=2.24.1 <3` for SOG v3 `.sog` files, which 2.24.0 draws smeared with no error; `>=2.22.3 <3` is the SDK's peer
+range), `three` **0.180.0**. CDN import maps pin the same: `https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.65.1/js/inline3d.js`,
+`https://cdn.jsdelivr.net/npm/playcanvas@2.24.3/build/playcanvas.mjs`,
 `https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js`. If a newer SDK is installed, its
 `CHANGELOG.md` says what changed; prefer the installed version's docs over this list.
 
 ### 7. Before you say done: run the checker
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
+npx -y @displayxr/inline3d-tools@0.1.12 check <url | dir | page.html> [--root <project>] [--max-texture 4096]
 ```
 
 This runs the exact-pinned `@displayxr/inline3d-tools` package from npm (the first run downloads it;
@@ -276,8 +276,8 @@ The templates ship in the exact-pinned `@displayxr/inline3d-tools` npm package; 
 command copies them (the first run downloads the package; the user may be asked to approve the command):
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 scaffold esm  <target-dir> --title "<page title>"
-npx -y @displayxr/inline3d-tools@0.1.11 scaffold vite <target-dir> --title "<page title>" [--name <npm-name>]
+npx -y @displayxr/inline3d-tools@0.1.12 scaffold esm  <target-dir> --title "<page title>"
+npx -y @displayxr/inline3d-tools@0.1.12 scaffold vite <target-dir> --title "<page title>" [--name <npm-name>]
 ```
 
 It never overwrites an existing file (`--force` replaces). What it writes:
@@ -287,7 +287,7 @@ It never overwrites an existing file (`--force` replaces). What it writes:
 | `app.js` | the page logic (shared by both flavours): a three.js scene on `addScene` with `EyeCamera`, display rig, validate-before-clear with last-good replay, buffer sized 2× the box (dpr ≤ 2, clamped to the GPU), cover removed on `handle.firstWoven` + a 4 s timeout + `catch`, a mono 2D fallback |
 | `style.css` | page styles; the canvas and its ancestors carry no CSS effects |
 | `index.html` (esm) | no build step: an import map with exact CDN pins |
-| `index.html` + `package.json` (vite) | Vite: exact npm pins (`@displayxr/inline3d` 1.61.0, `three` 0.180.0) |
+| `index.html` + `package.json` (vite) | Vite: exact npm pins (`@displayxr/inline3d` 1.65.1, `three` 0.180.0) |
 
 ### Steps
 
@@ -307,7 +307,7 @@ It never overwrites an existing file (`--force` replaces). What it writes:
      console.warn('inline 3D unavailable, showing 2D', err);          // log it, then the viewer draws 2D
      return null;
    });
-   const handle = addModel(wall, canvas, './assets/model.glb');     // addSplat(wall, canvas, './scene.sog', { engine: 'playcanvas' })
+   const handle = addModel(wall, canvas, './assets/model.glb');     // addSplat(wall, canvas, './scene.sog')
    // the page behind the tile shows around the subject: keep it a soft colour (or pass clearColor)
    Promise.race([handle.firstWoven, new Promise((r) => setTimeout(r, 4000))]).finally(dropCover);
    ```
@@ -317,10 +317,10 @@ It never overwrites an existing file (`--force` replaces). What it writes:
    comes off on `player.firstWoven` + the timeout, never on `'ready'` / `loadeddata`. On an SDK
    without `player.firstWoven`, wait for the first frame and then ~1200 ms more.
 
-   Add `"playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.0/build/playcanvas.mjs"` and
-   `"@displayxr/inline3d/model": "https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.61.0/js/inline3d-model-entry.js"`
+   Add `"playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.3/build/playcanvas.mjs"` and
+   `"@displayxr/inline3d/model": "https://cdn.jsdelivr.net/npm/@displayxr/inline3d@1.65.1/js/inline3d-model-entry.js"`
    (or `.../js/inline3d-splat-pc-entry.js` for `/splat/playcanvas`) to the import map, or
-   `"playcanvas": "2.24.0"` to `package.json`. Images and video use `wall.addImage(canvas, 'pic_2x1.jpg')`
+   `"playcanvas": "2.24.3"` to `package.json`. Images and video use `wall.addImage(canvas, 'pic_2x1.jpg')`
    / `wall.addVideo(canvas, videoEl)` in the 3D branch and an `<img>` of the left half (or a mono
    video) in the 2D branch. Check each export against the installed `.d.ts` before using it.
    A camera-rig world or game: set its depth by the rule in "Building on @displayxr/inline3d" §2.
@@ -329,8 +329,8 @@ It never overwrites an existing file (`--force` replaces). What it writes:
 5. **Run the checker before saying done**, and fix every FAIL:
 
    ```sh
-   npx -y @displayxr/inline3d-tools@0.1.11 check <target-dir>              # esm
-   npx -y @displayxr/inline3d-tools@0.1.11 check http://localhost:5173/    # vite dev server
+   npx -y @displayxr/inline3d-tools@0.1.12 check <target-dir>              # esm
+   npx -y @displayxr/inline3d-tools@0.1.12 check http://localhost:5173/    # vite dev server
    ```
 
 The untouched template passes every check (verdict PASS). If your change makes a check fail, the
@@ -347,17 +347,17 @@ Tools, in the order to reach for them:
 
 | Tool | When | Install |
 |---|---|---|
-| `inline3d-tools assets` | always, last | `npx -y @displayxr/inline3d-tools@0.1.11 assets` (exact pin, from npm; Node only) |
+| `inline3d-tools assets` | always, last | `npx -y @displayxr/inline3d-tools@0.1.12 assets` (exact pin, from npm; Node only) |
 | glTF-Transform CLI | glTF/GLB in, glTF/GLB out: inspect, resize, compress, simplify, centre | `npx -y @gltf-transform/cli@4.3.0` (pinned; nothing installed globally) |
 | Blender (headless) | any other format (FBX, OBJ, STL, PLY, DAE, .blend), units/axis fixes, heavy decimation | **only if already installed**; never install it |
-| `inline3d-tools gen` | no asset exists and the user wants one generated | `npx -y @displayxr/inline3d-tools@0.1.11 gen`; needs the user's own API key in the environment; every call is paid and needs the user's yes |
+| `inline3d-tools gen` | no asset exists and the user wants one generated | `npx -y @displayxr/inline3d-tools@0.1.12 gen`; needs the user's own API key in the environment; every call is paid and needs the user's yes |
 
 ### 1. Get it
 
 In order of preference:
 
 1. **The user's own asset** (in the project, or a path they gave). Record it:
-   `npx -y @displayxr/inline3d-tools@0.1.11 gen provenance --file assets/x.glb --source "supplied by the user" --license "user's"`.
+   `npx -y @displayxr/inline3d-tools@0.1.12 gen provenance --file assets/x.glb --source "supplied by the user" --license "user's"`.
 2. **A library asset with a clear licence** (CC0 / CC-BY). Record the URL, author and licence;
    CC-BY needs visible credit on the page (credit CC0 too, it costs nothing). Where to look:
    - **Poly Pizza** (`https://poly.pizza`, low-poly, many CC0 and **rigged and animated** characters
@@ -397,7 +397,7 @@ fetches decoders from a CDN). Other fixes: `$GT simplify in.glb out.glb --ratio 
 **Anything else (Blender, if present).** Detect it, don't install it:
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 assets prep in.fbx out.glb [--metres 0.01] [--decimate 0.5] [--blender <path>]
+npx -y @displayxr/inline3d-tools@0.1.12 assets prep in.fbx out.glb [--metres 0.01] [--decimate 0.5] [--blender <path>]
 ```
 
 It looks for Blender (`--blender`, `$BLENDER`, `PATH`, the default install location), never installs
@@ -414,8 +414,8 @@ helmet is ~0.3 m, not 2 m).
 ### 3. Check it (before the page uses it)
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 assets out.glb            # tablet budget (default)
-npx -y @displayxr/inline3d-tools@0.1.11 assets out.glb --target desktop
+npx -y @displayxr/inline3d-tools@0.1.12 assets out.glb            # tablet budget (default)
+npx -y @displayxr/inline3d-tools@0.1.12 assets out.glb --target desktop
 ```
 
 It reports: missing external files, decoders the page must provide, triangles (both eyes draw
@@ -429,7 +429,7 @@ animations. Fix every FAIL; act on WARNs or say why not. Then run the page check
 ### 4. Generate it (optional, paid, the user's keys)
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 gen providers     # which adapters have a key (names only)
+npx -y @displayxr/inline3d-tools@0.1.12 gen providers     # which adapters have a key (names only)
 ```
 
 Adapters: `meshy` and `tripo` (text-to-3d, image-to-3d → GLB), `openai` (image → PNG, for
@@ -450,7 +450,7 @@ textures, posters and backdrops). Each reads its key from the environment (`MESH
   shippable.
 
 ```sh
-npx -y @displayxr/inline3d-tools@0.1.11 gen run meshy --kind text-to-3d --prompt "a brass desk lamp, PBR" --out assets/lamp-raw.glb --confirm-paid
+npx -y @displayxr/inline3d-tools@0.1.12 gen run meshy --kind text-to-3d --prompt "a brass desk lamp, PBR" --out assets/lamp-raw.glb --confirm-paid
 ```
 
 ### 5. ASSETS.md
