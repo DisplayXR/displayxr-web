@@ -42,7 +42,7 @@
 
 import { lift } from '../../js/lift/lift.js';
 import { liftCapabilities } from '../../js/lift/native.js';
-import { resolveMediaAt } from '../../js/lift/placement.js';
+import { resolveMediaAt, findMainMedia } from '../../js/lift/placement.js';
 import { probeWorkers, workerState, forceWorkerMode } from './workers.js';
 import { decideLift, LIFT_STATES } from './decide.js';
 
@@ -130,6 +130,21 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     return liftElement(el, await decide(hint), mode);
   }
 
+  /** Convert the document's main video (no pick point), or turn it back if it is already converted. */
+  async function convertMain(mediaType, hint) {
+    if (mediaType && mediaType !== 'video' && mediaType !== 'image') return { ok: false, reason: 'bad-media-type' };
+    const el = findMainMedia(mediaType || 'video', document);
+    if (!el) return { ok: false, reason: 'no-media-in-document' };
+    if (lifts.has(el)) {
+      removeHandle(el);
+      return { ok: true, action: 'removed' };
+    }
+    if (el.tagName === 'VIDEO' && el.mediaKeys) return { ok: false, reason: 'encrypted-media' };
+    if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
+    const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
+    return liftElement(el, await decide(hint), mode);
+  }
+
   async function liftElement(el, caps, mode) {
     lastCaps = caps;
     // The runtime's converter takes the element — while it warms too. When it does not (`unavailable`:
@@ -194,6 +209,26 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
       const p = chain.then(() => convert(+x, +y, mediaType, hint)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
       chain = p;
       return p;
+    },
+    /**
+     * Convert this document's main video (or image) with no pick point — for a browser command or
+     * menu entry that works where the page cancels `contextmenu` or an overlay hides the element.
+     * Same results as convertAt, plus reason 'no-media-in-document'. A cross-origin frame has its
+     * own __dxrLift: the browser asks each frame's mainMedia() and calls convertMain in the winner.
+     */
+    convertMain(mediaType, hint) {
+      const p = chain.then(() => convertMain(mediaType, hint)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
+      chain = p;
+      return p;
+    },
+    /** What convertMain would pick, without converting: {found, element (tag name), area, playing, encrypted, lifted, duration (s; -1 live, 0 unknown)}. */
+    mainMedia(mediaType) {
+      const el = findMainMedia(mediaType || 'video', document);
+      if (!el) return { found: false };
+      const r = el.getBoundingClientRect();
+      const d = el.tagName === 'VIDEO' ? el.duration : NaN;
+      // Flat JSON only (strings, numbers, booleans): the browser reads it across the isolated-world boundary.
+      return { found: true, element: el.tagName.toLowerCase(), area: Math.round(r.width * r.height), playing: el.tagName === 'VIDEO' && !el.paused && !el.ended, encrypted: !!el.mediaKeys, lifted: lifts.has(el), duration: d === Infinity ? -1 : Number.isFinite(d) ? d : 0 };
     },
     /**
      * The browser's coarse lift state changed: 'waiting' | 'ready' | 'unavailable'. Called by the
