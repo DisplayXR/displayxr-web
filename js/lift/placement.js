@@ -4,7 +4,9 @@
 //   • resolveMediaAt(x, y) — elementsFromPoint, then walk to the real <video>/<img>/<canvas>
 //     (`findImgInParentsAndSiblings`: own subtree first, then siblings, at most 5 levels up, so a
 //     click on a caption, a hover plate or YouTube's overlay stack still finds the media), with the
-//     same size (≥ 50 px) and aspect (0.2..5) filters that keep icons and UI strips out.
+//     same size (≥ 50 px) and aspect (0.2..5) filters that keep icons and UI strips out. Videos
+//     stacked under the point (content + ad) resolve to the main one (videoRank).
+//   • findMainMedia() — the page's main video with no point, for a browser command.
 //   • mountCanvas(el) — Immersity Lens's layout modes, reduced to where the host goes:
 //       standard     host is the element's next sibling (its own container)
 //       picture      <img> inside <picture>: host goes next to the <picture>, not inside it
@@ -94,24 +96,85 @@ export function findMediaInParentsAndSiblings(start, x, y) {
  * hit inside a video player's chrome (YouTube's `.html5-video-player`, or any element whose
  * container holds exactly the video) resolves to that video.
  */
-export function resolveMediaAt(x, y, doc = document) {
-  const stack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(x, y) : [];
-  const expanded = [];
+const MAX_SHADOW_DEPTH = 4;
+
+/** Hit-test stack at (x, y), with OPEN shadow roots entered (nested, up to MAX_SHADOW_DEPTH). */
+function hitStack(root, x, y, depth = 0) {
+  const stack = typeof root.elementsFromPoint === 'function' ? root.elementsFromPoint(x, y) : [];
+  const out = [];
   for (const el of stack) {
-    if (el.shadowRoot && typeof el.shadowRoot.elementsFromPoint === 'function') {
-      for (const inner of el.shadowRoot.elementsFromPoint(x, y)) if (inner !== el) expanded.push(inner);
+    if (depth < MAX_SHADOW_DEPTH && el.shadowRoot && el.shadowRoot !== root) {
+      for (const inner of hitStack(el.shadowRoot, x, y, depth + 1)) if (inner !== el && !out.includes(inner)) out.push(inner);
     }
-    expanded.push(el);
+    if (!out.includes(el)) out.push(el);
   }
-  for (const el of expanded) if (mediaUsable(el) && contains(el, x, y)) return el;
+  return out;
+}
+
+/**
+ * How likely a <video> is the page's main content (higher wins; ties go to the larger one): playing
+ * beats paused, and a long or live stream beats a short clip. Players stack an ad <video> on the
+ * content one at the same rect; the ad is short, and the content one is the one left playing.
+ */
+export function videoRank(v) {
+  if (!v || v.tagName !== 'VIDEO') return 0;
+  const playing = !v.paused && !v.ended && v.readyState >= 2;
+  const d = v.duration;
+  const long = d === Infinity || (Number.isFinite(d) && d > 60);
+  return (playing ? 4 : 0) + (long ? 2 : 0) + (v.readyState >= 1 ? 1 : 0);
+}
+
+const betterVideo = (a, b) => videoRank(b) - videoRank(a) || area(b) - area(a);
+
+export function resolveMediaAt(x, y, doc = document) {
+  const expanded = hitStack(doc, x, y);
+  const first = expanded.find((el) => mediaUsable(el) && contains(el, x, y));
+  if (first) {
+    if (first.tagName !== 'VIDEO') return first;
+    // Several videos under the point (content + ad, or a preview layer): the main one, not the topmost.
+    const videos = expanded.filter((el) => el.tagName === 'VIDEO' && mediaUsable(el) && contains(el, x, y));
+    return videos.sort(betterVideo)[0];
+  }
   for (const el of expanded) {
     const player = el.closest && el.closest('.html5-video-player, [data-player], .video-js, .jwplayer, .plyr');
     if (player) {
-      const v = player.querySelector('video');
-      if (v && mediaUsable(v)) return v;
+      const v = [...player.querySelectorAll('video')].filter(mediaUsable).sort(betterVideo)[0];
+      if (v) return v;
     }
   }
   return expanded.length ? findMediaInParentsAndSiblings(expanded[0], x, y) : null;
+}
+
+/** Every element of `tag` in `root` and its OPEN shadow roots (nested, up to MAX_SHADOW_DEPTH). */
+function deepQuery(root, tag, depth = 0, out = []) {
+  if (!root.querySelectorAll) return out;
+  for (const el of root.querySelectorAll(tag)) out.push(el);
+  if (depth < MAX_SHADOW_DEPTH) for (const el of root.querySelectorAll('*')) if (el.shadowRoot) deepQuery(el.shadowRoot, tag, depth + 1, out);
+  return out;
+}
+
+/** Area of `el` inside the viewport (0 when off screen). */
+function viewportArea(el, view) {
+  const r = el.getBoundingClientRect();
+  const w = Math.min(r.right, view.w) - Math.max(r.left, 0);
+  const h = Math.min(r.bottom, view.h) - Math.max(r.top, 0);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+
+/**
+ * The page's main media with no pick point: for a browser command ("Convert this page's video")
+ * that works where the page cancels `contextmenu` or an overlay hides the element from the menu.
+ * Looks in this document and its open shadow roots (a cross-origin frame runs its own copy).
+ * Video: highest videoRank, then largest on-screen area. Returns null when nothing usable is on screen.
+ */
+export function findMainMedia(mediaType = 'video', doc = document) {
+  const tag = mediaType === 'image' ? 'img' : 'video';
+  const win = doc.defaultView || globalThis;
+  const view = { w: win.innerWidth || 0, h: win.innerHeight || 0 };
+  const cands = deepQuery(doc, tag).filter((el) => mediaUsable(el) && viewportArea(el, view) > 0);
+  if (!cands.length) return null;
+  cands.sort((a, b) => videoRank(b) - videoRank(a) || viewportArea(b, view) - viewportArea(a, view));
+  return cands[0];
 }
 
 // ── fitting ──────────────────────────────────────────────────────────────────────────────────

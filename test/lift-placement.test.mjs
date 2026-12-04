@@ -50,3 +50,52 @@ test('isContentSized: Immersity Lens filters (>=50 px, aspect 0.2..5)', () => {
   assert.equal(isContentSized(600, 60), false, 'aspect 10 is a UI strip');
   assert.equal(isContentSized(250, 50), true);
 });
+
+// ---- picking the main video: stacked ad + content, nested shadow roots, no pick point ----
+import { resolveMediaAt, findMainMedia, videoRank } from '../js/lift/placement.js';
+
+function fakeEl(tag, rect, extra = {}) {
+  const r = { left: rect[0], top: rect[1], width: rect[2], height: rect[3] };
+  r.right = r.left + r.width; r.bottom = r.top + r.height;
+  return {
+    tagName: tag, nodeType: 1, parentElement: null, children: [], shadowRoot: null,
+    getBoundingClientRect: () => r, closest: () => null, querySelectorAll: () => [],
+    paused: true, ended: false, readyState: 0, duration: NaN, ...extra,
+  };
+}
+const root = (hits, all = hits) => ({
+  elementsFromPoint: () => hits,
+  querySelectorAll: (sel) => (sel === '*' ? all : all.filter((e) => sel.split(',').includes(e.tagName.toLowerCase()))),
+  defaultView: { innerWidth: 1920, innerHeight: 1080 },
+});
+
+test('videoRank: playing + long beats a short ad', () => {
+  const content = fakeEl('VIDEO', [0, 0, 1280, 720], { paused: false, readyState: 4, duration: 2400 });
+  const ad = fakeEl('VIDEO', [0, 0, 1280, 720], { paused: false, readyState: 4, duration: 15 });
+  assert.ok(videoRank(content) > videoRank(ad));
+});
+
+test('resolveMediaAt: stacked videos resolve to the main one, not the topmost', () => {
+  const overlay = fakeEl('DIV', [0, 0, 1280, 720]);
+  const ad = fakeEl('VIDEO', [0, 0, 1280, 720], { paused: true, readyState: 4, duration: 15 });
+  const content = fakeEl('VIDEO', [0, 0, 1280, 720], { paused: false, readyState: 4, duration: 2400 });
+  assert.equal(resolveMediaAt(100, 100, root([overlay, ad, content])), content);
+});
+
+test('resolveMediaAt: a video two open shadow roots deep is found', () => {
+  const v = fakeEl('VIDEO', [0, 0, 640, 360], { paused: false, readyState: 4, duration: 600 });
+  const inner = fakeEl('DIV', [0, 0, 640, 360]);
+  inner.shadowRoot = root([v]);
+  const outer = fakeEl('FAKE-PLAYER', [0, 0, 640, 360]);
+  outer.shadowRoot = root([inner]);
+  assert.equal(resolveMediaAt(10, 10, root([outer])), v);
+});
+
+test('findMainMedia: largest playing on-screen video; skips 0x0 and off-screen', () => {
+  const tiny = fakeEl('VIDEO', [0, 0, 0, 0], { paused: false, readyState: 4, duration: 600 });
+  const off = fakeEl('VIDEO', [0, 3000, 1280, 720], { paused: false, readyState: 4, duration: 600 });
+  const preview = fakeEl('VIDEO', [1500, 100, 320, 180], { paused: true, readyState: 1, duration: 10 });
+  const main = fakeEl('VIDEO', [0, 0, 1280, 720], { paused: false, readyState: 4, duration: 600 });
+  assert.equal(findMainMedia('video', root([], [tiny, off, preview, main])), main);
+  assert.equal(findMainMedia('video', root([], [tiny, off])), null);
+});
