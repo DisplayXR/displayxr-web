@@ -21,7 +21,7 @@ import { assetCheck, formatAssetReport } from '../node_modules/@displayxr/inline
 import { scaffold } from '../node_modules/@displayxr/inline3d-tools/lib/scaffold.mjs';
 import { parsePublicUrl, assertResolvesPublic, guardedGet, GuardError } from './url-guard.mjs';
 
-export const TOOLS_VERSION = '0.1.11';
+export const TOOLS_VERSION = '0.1.12';
 export const SERVER_VERSION = '0.1.0';
 const PKG = new URL('../node_modules/@displayxr/inline3d-tools/', import.meta.url);
 const DOCS_URL = 'https://github.com/DisplayXR/displayxr-web/blob/main/docs';
@@ -36,7 +36,7 @@ const HOSTED_NOTE = `# Using this guide through the hosted DisplayXR connector
 You are reading this through the hosted connector (claude.ai, ChatGPT or another remote MCP client),
 not a local install. Differences from the local instructions below:
 - To check a page, call **check_files** with the page's own files (index.html, app.js, style.css, ...)
-  as text. Nothing is hosted or kept: the files are served only to the checker's browser and
+  as text. Nothing is hosted: the files are served only to the checker's browser and
   deleted when the check ends. Assets the page loads (models, images, video) must be at public
   URLs (a CDN, the user's site); binary files cannot be passed inline.
 - Or call **check_url** with a public http(s) URL of a deployed page or deploy preview. localhost
@@ -207,7 +207,7 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
       url: z.string().url().describe('Public http(s) URL of a .glb or .gltf'),
       target: z.enum(['tablet', 'desktop']).optional().describe('Device budget (default tablet: the weakest supported device)'),
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async ({ url, target = 'tablet' }) => {
     const dir = mkdtempSync(join(tmpdir(), 'asset-'));
     try {
@@ -259,7 +259,7 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
       entry: z.string().optional().describe('The page to open (default index.html)'),
       ...checkOptions,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async ({ files, entry, ...opt }) => {
     const bytes = files.reduce((n, f) => n + Buffer.byteLength(f.content), 0);
     if (bytes > MAX_FILE_BYTES) return fail(`check_files takes ${MAX_FILE_BYTES / 1048576} MB of text at most (got ${(bytes / 1048576).toFixed(1)} MB). Put large assets at a public URL.`);
@@ -275,7 +275,7 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
       url: z.string().url().describe('Public http(s) URL of the page'),
       ...checkOptions,
     },
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   }, async ({ url, ...opt }) => {
     try {
       const u = parsePublicUrl(url);
