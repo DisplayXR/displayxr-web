@@ -15,7 +15,7 @@ const mod = await import('../js/inline3d-call.js');
 const { addCall } = mod;
 const { DEPRECATED_CALL_EXPORTS, LEGACY_OPTIONS, normalizeCallOptions } = await import('../js/call/options.js');
 const { makeHello } = await import('../js/call/wire.js');
-const { CALL_STRINGS } = await import('../js/call/ui.js');
+const { CALL_STRINGS, injectCallStyle } = await import('../js/call/ui.js');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** The first element under `n` (inclusive) carrying `part="name"` — the chrome's documented hook. */
@@ -242,4 +242,12 @@ test("ui: 'tiles' keeps badges + plates and builds no bar / lobby; layout: 'none
   } finally {
     bare.leave();
   }
+});
+
+test('the tile cover is just short of opaque, so the browser can report the tile woven under it', () => {
+  let css = '';
+  injectCallStyle({ getElementById: () => null, createElement: () => ({}), head: { appendChild: (s) => (css = s.textContent) } });
+  const rule = css.match(/\.dxr-call-cover\{([^}]*)\}/)[1];
+  const opacity = Number(rule.match(/opacity:([\d.]+)/)?.[1] ?? 1);
+  assert.ok(opacity < 1 && opacity >= 0.99, `cover opacity ${opacity}`);
 });
