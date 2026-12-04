@@ -5,6 +5,21 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## 1.65.1 — 2026-12-04
+
+### Call: recover from a dead signalling socket; 3D tiles show at once on Windows
+
+- **Fix: a signalling socket that dies without closing is noticed and reopened** (`dxrSignaling`).
+  After a host's Wi-Fi drop, other peers' sockets could stay "open" but dead for about 100 s, so
+  their reconnect requests were lost. The client now reconnects with the same id when nothing (not
+  even a pong) arrives for `deadMs` (new option, default 2.5 × `pingMs`), pings a non-hosted server
+  every 5 s (the hosted server keeps 20 s), and retries at once on the browser's `online` event.
+  The dev server gains `idleMs` / `--idle-ms`. Host-only drop on a 3-way LAN call: 133 s → 24 s (#422).
+- **Fix: a new 3D tile no longer waits 4.8 s to appear on Windows** (call UI). The tile's cover was
+  fully opaque, so the browser culled the canvas under it and never reported the tile woven;
+  `firstWoven` then waited for its cap. The cover is now just short of opaque (0.996). Share and
+  camera tiles: 4.8 s → about 0.1 s (#423).
+
 ## 1.65.0 — 2026-12-03
 
 ### Call: `cameraFrameRate` option; reconnect faster after a network drop
