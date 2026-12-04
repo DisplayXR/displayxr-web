@@ -1,9 +1,9 @@
-// DisplayXR auto-3D 0.9.4 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap, S) {
 'use strict';
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.4'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.5'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -41,6 +41,7 @@ function dxrCore(cfg, cap, S) {
     surroundSides: 3,
     convFreeze: true, lateOpen: 'walk',
     convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
+    convNearCap: 0.5,
     surroundRuns: 2,      // ... on this many consecutive estimates
     eyeAnchor: true,      // false: the runtime's views as they come (≤ 0.7.11), harness A/B
     eyeLeanMax: 0.5,
@@ -857,7 +858,12 @@ function dxrCore(cfg, cap, S) {
       const late = t - W.t0 >= waitMs; // from this activation's first estimate (the flip)
       if (!(consistent && quiet) && !late) return;
       if (T.strictObject !== false && site.rigChoice === 'auto' && src === 'estimator' && !st.openLatched && !objectVerdict(st)) return; // v0.9.2: also when late (the verdict caps itself): the rig is never decided ahead of it
-      const d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
+      let d = med > 0 ? med : st.conv.d > 0 && isFinite(st.conv.d) ? st.conv.d : 1;
+      const nc = +T.convNearCap, cap = nc > 0 && st.nearIn > 0 ? (1 + nc) * st.nearIn : 0;
+      if (med > 0 && cap > 0 && d > (1 + Math.max(0, +T.convRetake || 0)) * cap) {
+        if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${d.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; the focus is taken at ${cap.toPrecision(3)} units`); }
+        d = cap;
+      }
       st.rigScale = { d, basis: consistent && quiet ? `estimator: ${xs.length} consistent samples` : `estimator after ${(waitMs / 1000).toFixed(0)} s${med > 0 ? (quiet ? ', samples not consistent' : ', page still loading') : ', no estimate'}` };
     }
     decideAutoRig(st, src);
@@ -1539,7 +1545,8 @@ function dxrCore(cfg, cap, S) {
   }
   function backdropShift(st, i) {
     const bd = +T.backdropDepth;
-    if (!(bd > 0) || !st.rig || st.rig.type !== 'display' || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
+    const fade = T.backdropFade !== false && !st.morph && st.rigs && st.rig === st.rigs.morph; // (as eyeScale)
+    if (!(bd > 0) || !st.rig || !(st.rig.type === 'display' || fade) || !st.V || !st.V[i] || !(st.dp0 > 0)) return null;
     const k = st.eyeK > 0 ? st.eyeK : 1, g = st.dp0 * k, q = st.V[i].pose;
     const tv = st.glass && st.glass.tv > 0 ? st.glass.tv : 0;
     if (!(g > 0) || !(tv > 0)) return null;
@@ -1695,6 +1702,7 @@ function dxrCore(cfg, cap, S) {
       st.inView = st.openLatched ? -1 : o.inView | 0; // setScaleOnce: nothing in view yet = keep waiting
       if (!st.openLatched) {
         if (o.near > 0) st.nearSurf = o.near; // the nearest surface in view (anchorEyes' lean clamp)
+        st.nearIn = o.nearIn > 0 ? o.nearIn : 0; // the nearest compact thing in frame (T.convNearCap)
         if (o.extent > 0) st.sceneExtent = o.extent; // the bounded items' size (walkTick's scale)
         st.surroundRuns = !o.open && o.surround && T.openSurround !== false ? (st.surroundRuns || 0) + 1 : 0;
         if (st.surroundRuns >= Math.max(1, T.surroundRuns | 0)) latchOpen(st, `surrounded: ${o.surround}`);
@@ -1711,7 +1719,12 @@ function dxrCore(cfg, cap, S) {
     if (src === 'estimator' && T.convFreeze !== false && st.rigScale && !st.rigScale.open && st.rigScale.d > 0 && /^estimator/.test(st.rigScale.basis || '')) {
       const F = st.rigScale, rt = +T.convRetake;
       if (rt > 0 && raw > 0 && !st.convGlide) {
-        const est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        let est = clamp(raw, convRange(s)[0], convRange(s)[1]);
+        const nc = +T.convNearCap;
+        if (nc > 0 && st.nearIn > 0 && est > (1 + nc) * st.nearIn) {
+          est = (1 + nc) * st.nearIn; // also when the focus already stands beyond it: it comes back in
+          if (!st.nearCapNoted) { st.nearCapNoted = true; info(`focus kept near: what is in view is ${raw.toPrecision(3)} units away in the middle, and the nearest thing in frame ${st.nearIn.toPrecision(3)}; a re-take stops at ${((1 + nc) * st.nearIn).toPrecision(3)} units`); }
+        }
         if (Math.abs(Math.log(est / F.d)) > Math.log(1 + rt)) {
           if (!st.convOffSince) st.convOffSince = now();
           else if (now() - st.convOffSince >= (+T.convRetakeMs || 0)) {
@@ -1812,7 +1825,7 @@ function dxrCore(cfg, cap, S) {
       const z = -(vm[2] * wx + vm[6] * wy + vm[10] * wz + vm[14]);
       if (z <= near) return true;
       if (Math.abs(vx) - wr > z * tanV * aspect * 1.2 || Math.abs(vy) - wr > z * tanV * 1.2) return true; // out of view
-      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume });
+      items.push({ z, r: wr, x: wx, y: wy, w: wz, v: !!inVolume, vx, vy });
       if (!inVolume) bounded++;
       return true;
     });
@@ -1821,6 +1834,10 @@ function dxrCore(cfg, cap, S) {
       let nr = Infinity;
       for (const it of items) if (!it.v) nr = Math.min(nr, Math.max(it.z - it.r, near));
       out.near = isFinite(nr) ? nr : 0;
+      const cz = [];
+      for (const it of items) if (!it.v && it.r < 0.5 * it.z && it.r >= 0.01 * it.z * tanV && Math.abs(it.vx) <= it.z * tanV * aspect && Math.abs(it.vy) <= it.z * tanV) cz.push(it.z);
+      cz.sort((a, b) => a - b);
+      out.nearIn = cz.length ? cz[Math.floor(0.02 * (cz.length - 1))] : 0;
       out.extent = B[3] >= B[0] ? Math.hypot(B[3] - B[0], B[4] - B[1], B[5] - B[2]) / 2 : 0;
       const inside = px >= B[0] && px <= B[3] && py >= B[1] && py <= B[4] && pz >= B[2] && pz <= B[5];
       const nSides = ((sides & 1) && 1) + ((sides & 2) && 1) + ((sides & 4) && 1) + ((sides & 8) && 1);

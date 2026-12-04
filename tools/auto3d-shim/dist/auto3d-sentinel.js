@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.4 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap) {
 'use strict';
 function dxrSentinel(cfg, cap) {
@@ -51,16 +51,20 @@ function dxrSentinel(cfg, cap) {
 
   const en = cfg.engines || {};
   const wantPC = en.playcanvas !== false, wantBJS = en.babylon !== false, wantGlobe = en.globe !== false, wantGL = en.gl !== false;
-  const blocked = cfg.decision === 'block' && !cfg.dev;
+  let blocked = cfg.decision === 'block' && !cfg.dev; // (the browser's switch on lifts it while no engine was refused: onHost)
   let core = null;     // what dxrCore returned, once loaded
   let engineCore = false; // ... loaded because an ENGINE was found (not by the globe route or the GL-level fallback)
   let done = false;    // detection finished without a core (opted out / blocked and reported / foreign / load failed)
 
+  let hostSaid = null;    // the browser's last live switch for this document, before a core was there to take it
+  let needReload = false; // an engine was found while blocked: only a reload converts this document
   function onHost(m) {
     if (!m || typeof m.enabled !== 'boolean') return false;
     if (core && typeof core.hostEnabled === 'function') { try { return !!core.hostEnabled(m.enabled); } catch (e) { return false; } }
-    if (m.enabled) return !blocked && !done;
-    if (!done) { done = true; disarm(); }
+    hostSaid = m.enabled;
+    if (!m.enabled) return true;
+    if (needReload) return false;
+    blocked = false;
     return true;
   }
   if (typeof cap.listen === 'function') { try { cap.listen(onHost); } catch (e) { /* an older browser: its switch reloads */ } }
@@ -99,11 +103,12 @@ function dxrSentinel(cfg, cap) {
       return null;
     }
     if (!engine) return null;
-    if (blocked) { done = true; disarm(); reportOff(engine); return null; }
+    if (blocked) { done = true; needReload = true; disarm(); reportOff(engine); return null; }
     let make = null;
     try { make = cap.loadCore(); } catch (e) { console.warn(TAG, 'the core could not be loaded', e); }
     if (typeof make !== 'function') { done = true; disarm(); return null; }
     core = make(cfg, cap, S);
+    if (hostSaid !== null && typeof core.hostEnabled === 'function') { try { core.hostEnabled(hostSaid); } catch (e) { /* as loaded */ } }
     engineCore = engine !== 'WebGL'; // 'WebGL' = the bare-context hand-off (globe / GL level), not an engine found
     return core;
   }
