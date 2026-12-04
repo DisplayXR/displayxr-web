@@ -15,7 +15,10 @@ page checker.
 | `check_url` | the page checker on a public page URL | GPU worker |
 | `get_check_result` | collect a check that outlived the call | GPU worker |
 
-All tools are read-only (`readOnlyHint: true`, `destructiveHint: false`, explicit `openWorldHint`).
+`get_authoring_guide`, `scaffold_page` and `get_check_result` are read-only. The three check tools set
+`readOnlyHint: false` and `idempotentHint: false`: each call starts a new check whose report is kept
+for later retrieval (OpenAI directory review, 2026-12-04). No tool is destructive (`destructiveHint: false`);
+`openWorldHint` is explicit on every tool.
 Authless. No `gen`: the hosted server never calls paid generators.
 
 ## Why `check_files`
@@ -23,8 +26,8 @@ Authless. No `gen`: the hosted server never calls paid generators.
 Neither claude.ai nor ChatGPT gives a generated page a public URL the checker can load (Claude's
 published artifacts run in a sandboxed frame whose CSP blocks cross-origin assets; ChatGPT has no
 hosting). So the model sends the files; the worker writes them to a temp dir, the checker serves
-them on 127.0.0.1 to its own Chrome, and the dir is deleted when the job ends. Nothing is hosted
-or kept. Binary assets must be at public URLs.
+them on 127.0.0.1 to its own Chrome, and the dir is deleted when the job ends. Nothing is hosted,
+and the report is kept only 30 minutes. Binary assets must be at public URLs.
 
 ## Layout
 
@@ -80,7 +83,9 @@ A cold worker takes about a minute (longer the first time a machine pulls the im
 
 ## Data
 
-No pages, files, URLs or reports are stored. The counter table holds hashed IPs (salted,
+Page files and downloaded models are deleted when the check ends. A check's report is held by
+the GPU provider for 30 minutes after the check so `get_check_result` can return it, then deleted.
+No pages, files or URLs are stored. The counter table holds hashed IPs (salted,
 `IP_SALT`) for at most a day and daily/monthly GPU-second totals. Vercel request logs are kept at
 most 7 days. The connector receives no chat history and no account data.
 

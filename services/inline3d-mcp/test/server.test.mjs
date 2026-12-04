@@ -43,14 +43,16 @@ async function connect(opts) {
 
 const PAGE = [{ path: 'index.html', content: '<!doctype html><title>x</title><script type="module" src="app.js"></script>' }, { path: 'app.js', content: 'console.log(1)' }];
 
-test('every tool is read-only with explicit hints and a title (both directories require it)', async () => {
+test('every tool has explicit hints and a title; check tools start a job so are not read-only (OpenAI review 2026-12-04)', async () => {
   const c = await connect({});
   const { tools } = await c.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), ['check_asset_url', 'check_files', 'check_url', 'get_authoring_guide', 'get_check_result', 'scaffold_page']);
   for (const t of tools) {
     assert.ok(t.title, `${t.name} title`);
     assert.equal(t.annotations.title, t.title, `${t.name} annotations.title`);
-    assert.equal(t.annotations.readOnlyHint, true, t.name);
+    const startsJob = ['check_asset_url', 'check_files', 'check_url'].includes(t.name);
+    assert.equal(t.annotations.readOnlyHint, !startsJob, t.name);
+    assert.equal(t.annotations.idempotentHint, !startsJob, t.name);
     assert.equal(t.annotations.destructiveHint, false, t.name);
     assert.equal(typeof t.annotations.openWorldHint, 'boolean', t.name);
   }
@@ -148,7 +150,7 @@ test('no RunPod configured: checks explain the local alternative', async () => {
   const c = await connect({});
   const r = await c.callTool({ name: 'check_files', arguments: { files: PAGE } });
   assert.ok(r.isError);
-  assert.match(r.content[0].text, /npx -y @displayxr\/inline3d-tools@0\.1\.11 check/);
+  assert.match(r.content[0].text, /npx -y @displayxr\/inline3d-tools@0\.1\.12 check/);
 });
 
 test('budget exhausted: checks refuse, guide still works and does not warm', async () => {
