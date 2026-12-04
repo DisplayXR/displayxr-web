@@ -175,7 +175,9 @@ const CSS = `
 .dxr-call-state{position:absolute;left:50%;top:50%;z-index:2;transform:translate(-50%,-50%);max-width:70%;
   padding:8px 14px;border-radius:99px;background:var(--dxr-shell);font-size:13px;text-align:center;
   will-change:transform;pointer-events:none;}
-.dxr-call-cover{position:absolute;inset:0;z-index:1;background:#000;}
+/* Just short of opaque: an opaque cover hides the canvas from the compositor, so the browser never
+   reports the tile woven and firstWoven waits for its cap (woven-canvas rule 5). */
+.dxr-call-cover{position:absolute;inset:0;z-index:1;background:#000;opacity:.996;}
 /* ── empty room / lobby ── */
 .dxr-call-panel{padding:18px;border-radius:var(--dxr-radius);background:var(--dxr-shell);border:1px solid rgba(255,255,255,.1);}
 .dxr-call-panel h3{margin:0 0 6px;font-size:17px;}
