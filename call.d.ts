@@ -103,7 +103,10 @@ export function dxrSignaling(
   url?: string,
   opts?: {
     WebSocket?: any;
+    /** Keep-alive ping interval. Default 20000 for the hosted server, 5000 for any other URL. */
     pingMs?: number;
+    /** No message for this long and the socket is treated as dead and reconnected. Default 2.5 x `pingMs`. */
+    deadMs?: number;
     /** A publishable key for the hosted service (public by design; sent on connect). */
     key?: string;
     /** Extra base URLs to fail over to when `url` is unreachable (the hosted default has its own). */

@@ -42,7 +42,7 @@ export async function roomKey(room) {
  * peer-to-peer is not torn down by a signalling blip.
  *
  * @param {string} url
- * @param {{ WebSocket?: any, pingMs?: number, key?: string }} [opts]  `key`: a publishable key for
+ * @param {{ WebSocket?: any, pingMs?: number, deadMs?: number, key?: string }} [opts]  `key`: a publishable key for
  *        the hosted service (RFC 0003 §5a), sent as a query parameter on connect. Public by design
  *        (it sits in page source); a server that does not know keys ignores it.
  */
@@ -83,7 +83,10 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
   const strip = (u) => String(u).replace(/\/+$/, '');
   const base = strip(url);
   const WS = opts.WebSocket || globalThis.WebSocket;
-  const pingMs = opts.pingMs || 20000;
+  // Each ping wakes the hosted room (a cost), so hosted keeps 20 s; a local server pings fast so a
+  // socket that died without a close (a host's Wi-Fi drop) is noticed in seconds, not minutes.
+  const pingMs = opts.pingMs || (DXR_SIGNAL_ALIASES.includes(base) ? 20000 : 5000);
+  const deadMs = opts.deadMs || Math.round(pingMs * 2.5);
   const extra = Array.isArray(opts.aliases) ? opts.aliases.filter((a) => typeof a === 'string' && a).map(strip) : DXR_SIGNAL_ALIASES.includes(base) ? [...DXR_SIGNAL_ALIASES] : [];
   const bases = [base, ...extra.filter((b) => b !== base)];
   let baseIdx = 0;
@@ -99,6 +102,7 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
       let left = false;
       let attempt = 0;
       let pingTimer = null;
+      let retryTimer = null;
       let known = new Set();
       let queue = [];
 
@@ -110,8 +114,21 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
           let settled = false;
           let joined = false;
           let opened = false;
+          let lastRx = Date.now();
           const sock = new WS(endpointAt(baseIdx));
           ws = sock;
+          // No message (not even a pong) for deadMs: the socket is dead but the OS has not said so.
+          const dead = () => {
+            if (ws !== sock || left) return;
+            clearInterval(pingTimer);
+            sock.onclose = sock.onmessage = sock.onerror = null;
+            try {
+              sock.close();
+            } catch {
+              /* already closing */
+            }
+            reconnect();
+          };
           const fail = (err) => {
             if (!settled) {
               settled = true;
@@ -128,6 +145,7 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
             sock.send(JSON.stringify({ t: 'join', v: 1, room, id: hooks.id, max: hooks.maxPeers }));
           };
           sock.onmessage = (ev) => {
+            lastRx = Date.now();
             let msg;
             try {
               msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
@@ -139,7 +157,7 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
                 attempt = 0;
                 const peers = Array.isArray(msg.peers) ? msg.peers.filter((p) => typeof p === 'string') : [];
                 clearInterval(pingTimer);
-                pingTimer = setInterval(() => sendRaw({ t: 'ping' }), pingMs);
+                pingTimer = setInterval(() => (Date.now() - lastRx > deadMs ? dead() : sendRaw({ t: 'ping' })), pingMs);
                 const flush = queue;
                 queue = [];
                 for (const m of flush) sendRaw(m);
@@ -231,23 +249,35 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
         else if (!left) queue.push(m);
       };
 
+      const tryAgain = () => {
+        retryTimer = null;
+        if (left) return;
+        open(true).catch((err) => {
+          if (left || (err && (err.code === 'room-full' || FATAL_JOIN_CODES.includes(err.code)))) {
+            hooks.onDisconnect?.(err);
+            return;
+          }
+          // A `rate-limited` / `quota` refusal says when to come back; never sooner.
+          retryTimer = setTimeout(tryAgain, Math.max(backoffMs(attempt++, { baseMs: 500, maxMs: 15000 }), (err && err.retryMs) || 0));
+        });
+      };
       const reconnect = () => {
         hooks.onDisconnect?.();
-        const tryAgain = () => {
-          if (left) return;
-          open(true).catch((err) => {
-            if (left || (err && (err.code === 'room-full' || FATAL_JOIN_CODES.includes(err.code)))) {
-              hooks.onDisconnect?.(err);
-              return;
-            }
-            // A `rate-limited` / `quota` refusal says when to come back; never sooner.
-            setTimeout(tryAgain, Math.max(backoffMs(attempt++, { baseMs: 500, maxMs: 15000 }), (err && err.retryMs) || 0));
-          });
-        };
-        setTimeout(tryAgain, backoffMs(attempt++, { baseMs: 300, maxMs: 15000 }));
+        retryTimer = setTimeout(tryAgain, backoffMs(attempt++, { baseMs: 300, maxMs: 15000 }));
+      };
+      // Back on the network: retry now instead of waiting out the backoff, or check a socket that
+      // still looks open (a dead one then fails the check above).
+      const onOnline = () => {
+        if (left) return;
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          attempt = 0;
+          tryAgain();
+        } else sendRaw({ t: 'ping' });
       };
 
       const first = await open(false);
+      globalThis.addEventListener?.('online', onOnline);
       return {
         ...first,
         send: (to, data) => sendRaw({ t: 'signal', to, data }),
@@ -255,6 +285,8 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
           if (left) return;
           left = true;
           clearInterval(pingTimer);
+          clearTimeout(retryTimer);
+          globalThis.removeEventListener?.('online', onOnline);
           try {
             if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'leave' }));
             ws && ws.close(1000, 'leave');

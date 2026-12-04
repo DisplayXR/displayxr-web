@@ -30,7 +30,7 @@ function createLiftPool [deprecated]: (o:{lift:LiftFunction;max?:number;log?:(ta
 function createLiveGate [deprecated]: (o?:{need?:number;needNoPose?:number}):{feed(viewCount:number|null):boolean;readonly live:boolean}
 function defaultLiftSpecifier [deprecated]: (base?:string):string
 function defineCallElement: (name?:string,registry?:CustomElementRegistry):boolean
-function dxrSignaling: (url?:string,opts?:{WebSocket?:any;pingMs?:number;key?:string;aliases?:string[]}):SignalingAdapter
+function dxrSignaling: (url?:string,opts?:{WebSocket?:any;pingMs?:number;deadMs?:number;key?:string;aliases?:string[]}):SignalingAdapter
 function eyeCropRect [deprecated]: (eyeW:number,eyeH:number,aspect:number,shift:number,eye:0|1):{sx:number;sy:number;sw:number;sh:number}
 function isAppShareDevice: (device:MediaDeviceInfo|MediaStreamTrack|MediaTrackSettings|{label?:string;deviceId?:string}|string|null|undefined):boolean
 function isValidRoomId [deprecated]: (room:unknown):boolean
