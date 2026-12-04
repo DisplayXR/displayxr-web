@@ -34,11 +34,12 @@ const IDLE_MS = 60_000;
  * Start a dev server. Resolves once listening.
  * @param {{port?: number, host?: string, cap?: number, env?: object, keys?: Map<string, object>|object,
  *          turn?: ((session: object|null) => Promise<object[]|null>)|null, blocklist?: Set<string>,
- *          log?: (s: string) => void}} [opts]
+ *          idleMs?: number, log?: (s: string) => void}} [opts]
  *        `turn`: a minter to use instead of Cloudflare (tests: fake TURN without a token).
+ *        `idleMs`: close a socket that sends nothing for this long (frees its peer id for a rejoin).
  * @returns {Promise<{port: number, url: string, rooms: Map<string, Room>, budget: TurnBudget, meters: Map<string, Meter>, close(): Promise<void>}>}
  */
-export function startDevServer({ port = 8787, host = '127.0.0.1', cap = DEFAULT_ROOM_CAP, env = process.env, keys = null, turn = undefined, blocklist = null, log = () => {} } = {}) {
+export function startDevServer({ port = 8787, host = '127.0.0.1', cap = DEFAULT_ROOM_CAP, env = process.env, keys = null, turn = undefined, blocklist = null, idleMs = IDLE_MS, log = () => {} } = {}) {
   /** @type {Map<string, Room>} */
   const rooms = new Map();
   const timers = new Map(); // room key -> lifetime timer
@@ -106,6 +107,7 @@ export function startDevServer({ port = 8787, host = '127.0.0.1', cap = DEFAULT_
     let room = null;
     let early = []; // messages that arrive while admission is still deciding (a join sent on open)
     const conn = wrapSocket(socket, {
+      idleMs,
       onText: (text) => (room ? room.onMessage(conn, text).catch(() => {}) : early && early.push(text)),
       onClose: () => {
         sockets.delete(conn);
@@ -185,15 +187,15 @@ export function startDevServer({ port = 8787, host = '127.0.0.1', cap = DEFAULT_
 }
 
 /** Wrap a raw upgraded socket as a `{send(obj), close(code, reason)}` connection. */
-function wrapSocket(socket, { onText, onClose }) {
+function wrapSocket(socket, { idleMs, onText, onClose }) {
   let buf = Buffer.alloc(0);
   let frag = null; // continuation assembly: { chunks: Buffer[] }
   let closed = false;
-  let idle = setTimeout(() => conn.close(1001, 'idle'), IDLE_MS);
+  let idle = setTimeout(() => conn.close(1001, 'idle'), idleMs);
   const touch = () => {
     clearTimeout(idle);
     // Never re-armed after close: the client's close-frame reply still arrives as data.
-    if (!closed) idle = setTimeout(() => conn.close(1001, 'idle'), IDLE_MS);
+    if (!closed) idle = setTimeout(() => conn.close(1001, 'idle'), idleMs);
   };
 
   const conn = {
@@ -314,7 +316,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const host = arg('host', '127.0.0.1');
   const keysFile = arg('keys', '');
   const keys = keysFile ? JSON.parse(readFileSync(keysFile, 'utf8')) : null;
-  startDevServer({ port, cap, host, keys, log: (s) => console.log(`[dxr-signal] ${s}`) }).then((s) => {
+  const idleMs = parseInt(arg('idle-ms', String(IDLE_MS)), 10);
+  startDevServer({ port, cap, host, keys, idleMs, log: (s) => console.log(`[dxr-signal] ${s}`) }).then((s) => {
     console.log(`[dxr-signal] dev server on ${s.url}/v1/connect (cap ${cap}${process.env.TURN_KEY_ID ? ', TURN on' : ''}${keys ? `, ${Object.keys(keys).length} keys` : ''})`);
   });
 }

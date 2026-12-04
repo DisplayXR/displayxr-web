@@ -26,7 +26,7 @@ keeps: [`docs/privacy-call.md`](../docs/privacy-call.md).
 ## Local development
 
 ```sh
-node signaling/dev-server.mjs            # ws://localhost:8787 (flags: --port, --host, --cap, --keys keys.json)
+node signaling/dev-server.mjs            # ws://localhost:8787 (flags: --port, --host, --cap, --keys keys.json, --idle-ms)
 python3 -m http.server 8000              # from the repo root
 # open http://localhost:8000/samples/call/ (the sample defaults to ws://localhost:8787 on localhost)
 ```
@@ -77,7 +77,7 @@ Every message is one JSON object with a `t` field.
 | `join` | `v: 1`, `room`, `id`, `max?` | Join `room` (16–64 base64url chars; generated rooms are 22 chars = 128 random bits) as peer `id` (8–32 base64url chars, chosen by the client, stable across reconnects). `max` = the room size the first joiner asks for, clamped to the server's cap. One join per connection. |
 | `signal` | `to`, `data` | Relay `data` (an opaque object: offer / answer / candidate / restart / bye) to peer `to` in the same room. |
 | `leave` | — | Leave; the server closes the socket. Closing the socket is equivalent. |
-| `ping` | — | Keep-alive (the client sends one every 20 s). |
+| `ping` | — | Keep-alive: the client sends one every 20 s to the hosted server, every 5 s to any other URL, and reconnects if nothing arrives for 2.5 intervals. |
 
 ### Server → client
 
@@ -180,7 +180,7 @@ The same records are reachable over HTTPS when the Worker has an `ADMIN_TOKEN` s
 | Message size | 64 KiB | same | room | — |
 
 IPs are never stored: rate-limit state is keyed by a salted SHA-256 prefix of the address
-(`RATE_SALT`). The Node server also drops a socket idle for 60 s.
+(`RATE_SALT`). The Node server also drops a socket idle for 60 s (`--idle-ms` / `idleMs` to change).
 
 ## TURN budget and the monthly cap (RFC 0003 §5c)
 

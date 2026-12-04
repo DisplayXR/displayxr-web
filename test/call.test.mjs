@@ -723,6 +723,141 @@ test('dxr-signal/1: bad room ids and duplicate peer ids are rejected', async () 
   });
 });
 
+test('dxr-signal/1: a socket that goes silent without a close is noticed and rejoined with the same id', async () => {
+  // A host's Wi-Fi drop: the client's socket stays "open" but nothing passes, in either direction.
+  let mute = false;
+  class SilentableWS extends WebSocket {
+    send(s) {
+      if (!mute) super.send(s);
+    }
+    set onmessage(fn) {
+      super.onmessage = (ev) => !mute && fn?.(ev);
+    }
+    set onclose(fn) {
+      super.onclose = (ev) => !mute && fn?.(ev);
+    }
+    close(...args) {
+      if (!mute) super.close(...args); // a close frame would not get through either
+    }
+  }
+  await withServer({ idleMs: 600 }, async (srv) => {
+    const room = newRoomId();
+    const a = hooksRecorder('peerAAAA1');
+    a.hooks.onDisconnect = (e) => a.ev.push(['disconnect', e?.code]);
+    a.hooks.onReconnect = (peers) => a.ev.push(['reconnect', peers]);
+    const b = hooksRecorder('peerBBBB2');
+    const sa = await dxrSignaling(srv.url, { WebSocket: SilentableWS, pingMs: 100 }).join(room, a.hooks);
+    const sb = await dxrSignaling(srv.url).join(room, b.hooks);
+    await a.until((e) => e[0] === 'joined');
+    mute = true;
+    await a.until((e) => e[0] === 'disconnect', 2000);
+    mute = false;
+    // The server still holds the old socket (id-taken) until it idles out; then the rejoin lands.
+    await a.until((e) => e[0] === 'reconnect', 5000);
+    sb.send('peerAAAA1', { kind: 'offer', gen: 2, sdp: 'y' });
+    await a.until((e) => e[0] === 'signal' && e[2].gen === 2);
+    sa.leave();
+    sb.leave();
+  });
+});
+
+test('dxr-signal/1: keep-alive is 5 s for a local server, 20 s for the hosted one', async (t) => {
+  const made = [];
+  class FakeWS {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      this.sent = [];
+      made.push(this);
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(s) {
+      const m = JSON.parse(s);
+      this.sent.push(m.t);
+      if (m.t === 'join') queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ t: 'welcome', id: m.id, peers: [] }) }));
+      if (m.t === 'ping') queueMicrotask(() => this.onmessage?.({ data: '{"t":"pong"}' }));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] });
+  const room = newRoomId();
+  const local = await dxrSignaling('ws://192.168.1.20:8787', { WebSocket: FakeWS }).join(room, hooksRecorder('peerLLLL1').hooks);
+  const hosted = await dxrSignaling(undefined, { WebSocket: FakeWS }).join(room, hooksRecorder('peerHHHH1').hooks);
+  const pings = (i) => made[i].sent.filter((s) => s === 'ping').length;
+  const step = async () => {
+    t.mock.timers.tick(5000);
+    await new Promise((r) => setImmediate(r)); // let the pongs land
+  };
+  await step();
+  assert.equal(pings(0), 1, 'local: first ping at 5 s');
+  assert.equal(pings(1), 0, 'hosted: no ping before 20 s');
+  for (let i = 0; i < 3; i++) await step();
+  assert.equal(pings(1), 1, 'hosted: first ping at 20 s');
+  assert.equal(made.length, 2, 'answered pings never count as a dead socket');
+  local.leave();
+  hosted.leave();
+});
+
+test('dxr-signal/1: the browser coming back online retries at once instead of waiting out the backoff', async (t) => {
+  let listener = null;
+  globalThis.addEventListener = (type, fn) => type === 'online' && (listener = fn);
+  globalThis.removeEventListener = () => (listener = null);
+  t.after(() => {
+    delete globalThis.addEventListener;
+    delete globalThis.removeEventListener;
+  });
+  let down = false;
+  const made = [];
+  class FakeWS {
+    constructor() {
+      this.readyState = 0;
+      made.push(this);
+      queueMicrotask(() => {
+        if (down) {
+          this.readyState = 3;
+          this.onerror?.();
+          this.onclose?.();
+          return;
+        }
+        this.readyState = 1;
+        this.onopen?.();
+      });
+    }
+    send(s) {
+      const m = JSON.parse(s);
+      if (m.t === 'join') queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ t: 'welcome', id: m.id, peers: [] }) }));
+    }
+    close() {
+      this.readyState = 3;
+    }
+  }
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] });
+  const a = hooksRecorder('peerOOOO1');
+  a.hooks.onReconnect = () => a.ev.push(['reconnect']);
+  const s = await dxrSignaling('ws://192.168.1.20:8787', { WebSocket: FakeWS }).join(newRoomId(), a.hooks);
+  down = true;
+  made[0].readyState = 3;
+  made[0].onclose();
+  // Let a few retries fail so the backoff grows past several seconds.
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(20000);
+    await new Promise((r) => setImmediate(r));
+  }
+  const tries = made.length;
+  down = false;
+  listener();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(made.length, tries + 1, 'online → a new connect right away');
+  assert.ok(a.ev.some((e) => e[0] === 'reconnect'), 'and it rejoins');
+  s.leave();
+  assert.equal(listener, null, 'leave() removes the online listener');
+});
+
 test('dxrSignaling() without a URL explains itself', () => {
   assert.equal(typeof dxrSignaling().join, 'function', 'no URL → the hosted default');
   assert.throws(() => dxrSignaling(''), (e) => e.code === 'no-signaling-url');
