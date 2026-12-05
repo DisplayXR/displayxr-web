@@ -173,8 +173,35 @@ export function findMainMedia(mediaType = 'video', doc = document) {
   const view = { w: win.innerWidth || 0, h: win.innerHeight || 0 };
   const cands = deepQuery(doc, tag).filter((el) => mediaUsable(el) && viewportArea(el, view) > 0);
   if (!cands.length) return null;
-  cands.sort((a, b) => videoRank(b) - videoRank(a) || viewportArea(b, view) - viewportArea(a, view));
+  // An element the page marked "already 3D" (noLiftHint) ranks after every unmarked one: a hint,
+  // never a filter — when it is the only candidate it is still returned, and the caller warns.
+  const hinted = new Map(cands.map((el) => [el, noLiftHint(el) ? 1 : 0]));
+  cands.sort((a, b) => hinted.get(a) - hinted.get(b) || videoRank(b) - videoRank(a) || viewportArea(b, view) - viewportArea(a, view));
   return cands[0];
+}
+
+/** The page's "do not convert" attribute. On an element, an ancestor, or `<html>`. */
+export const NO_LIFT_ATTR = 'data-inline3d-no-lift';
+/** Set on `<html>` by @displayxr/inline3d while the page weaves its own 3D tile. */
+export const WEAVING_ATTR = 'data-inline3d-weaving';
+
+/**
+ * Why the page asked that this element not be converted, or null. A HINT (the SDK's rule:
+ * guidelines, never guardrails): callers warn and still convert when the user asks.
+ *   'element'  the element or an ancestor carries data-inline3d-no-lift (on `<html>`: the page)
+ *   'weaving'  the page already weaves its own 3D with @displayxr/inline3d
+ * Crosses open shadow roots up to their hosts.
+ */
+export function noLiftHint(el) {
+  for (let n = el, depth = 0; n && depth <= MAX_SHADOW_DEPTH; depth++) {
+    if (n.closest && n.closest(`[${NO_LIFT_ATTR}]`)) return 'element';
+    const root = n.getRootNode && n.getRootNode();
+    n = root && root.host ? root.host : null;
+  }
+  const doc = el.ownerDocument;
+  const html = doc && doc.documentElement;
+  if (html && html.hasAttribute && html.hasAttribute(WEAVING_ATTR)) return 'weaving';
+  return null;
 }
 
 // ── fitting ──────────────────────────────────────────────────────────────────────────────────

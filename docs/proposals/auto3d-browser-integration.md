@@ -293,7 +293,7 @@ the muted icon**, with a setting to hide it.
 
 | today (`core.js:883-897`) | proposed |
 |---|---|
-| `Ctrl+Alt+3` on/off | chip click; address-bar bubble; one **browser** accelerator, `Ctrl+Shift+3`, registered in the browser's accelerator table so the page never sees it and AltGr is not involved |
+| `Ctrl+Alt+3` on/off | chip click; address-bar bubble; one **browser** accelerator registered in the browser's accelerator table so the page never sees it and AltGr is not involved: `Ctrl+Shift+3` as first shipped; **no key** from the DisplayXR-wide key plan (2026-12-04), where `Ctrl+Shift+3` becomes the window's 2D/3D switch and `Ctrl+Shift+4` is the browser's "Convert video to 3D" (`Ctrl+Shift+1` = 3D, `Ctrl+Shift+2` = 2D; Control on macOS too, never Cmd; the 2D/3D key is user-configurable, default `Ctrl+Shift+3`) |
 | `Ctrl+Alt+P` rig | chip menu "Style" |
 | `Ctrl+Alt+=` / `-` depth | chip menu slider |
 | `Ctrl+Alt+0` / `9` convergence | chip menu "Focus" |

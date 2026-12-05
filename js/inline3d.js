@@ -192,7 +192,31 @@ const TRACKING_EVENT = 'trackingstatechange';
 const TRACKING_STATES = ['unknown', 'tracking', 'searching'];
 // Everything on()/off() accept. `onDisplayModeChange` deliberately still fans out over
 // DISPLAY_EVENTS alone: pages pass it one callback shaped for a mode event.
-const MANAGER_EVENTS = [...DISPLAY_EVENTS, TRACKING_EVENT];
+// LIFT (2D→3D CONVERSION) STATE. The browser converts a <video>/<img> in place while it carries
+// `dxr-lift` ('auto' while live, 'off' while the explore view owns its pixels) — whether the user
+// asked (the browser's Convert to 3D, its conversion key) or the page did (lift()). The SDK watches
+// that attribute and reports each change as `liftchange` `{type, element, on, state}`. Read-only:
+// the page hears what the user chose and adapts its UI; it cannot veto it.
+const LIFT_EVENT = 'liftchange';
+const LIFT_ATTR = 'dxr-lift';
+const MANAGER_EVENTS = [...DISPLAY_EVENTS, TRACKING_EVENT, LIFT_EVENT];
+
+// While any window of any manager is registered, `<html data-inline3d-weaving>` tells the
+// browser's built-in conversion that this page weaves its own 3D: its media is ranked after
+// other candidates and converting it logs a warning (a hint, never a block — tools/lift-builtin).
+const WEAVING_ATTR = 'data-inline3d-weaving';
+let weavingWindows = 0;
+function markWeaving(delta) {
+  weavingWindows = Math.max(0, weavingWindows + delta);
+  const html = typeof document !== 'undefined' && document.documentElement;
+  if (!html || !html.setAttribute) return;
+  try {
+    if (weavingWindows > 0) html.setAttribute(WEAVING_ATTR, '');
+    else html.removeAttribute(WEAVING_ATTR);
+  } catch {
+    /* a document that refuses attributes: the hint is advisory */
+  }
+}
 /** This session's tracking state, or null when the browser does not expose one at all. */
 function readTrackingState(session) {
   try {
@@ -2562,7 +2586,29 @@ class Inline3D {
     let set = this._displayListeners.get(type);
     if (!set) this._displayListeners.set(type, (set = new Set()));
     set.add(cb);
+    if (type === LIFT_EVENT) this._armLiftObserver();
     return () => this.off(type, cb);
+  }
+
+  /**
+   * Watch `dxr-lift` across the document for `liftchange` (see LIFT_EVENT). Armed by the first
+   * liftchange listener only, so a page that never asks pays nothing. Light DOM only: an element
+   * inside a shadow root is not observed.
+   */
+  _armLiftObserver() {
+    if (this._liftObserver || typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+    const root = document.documentElement;
+    if (!root) return;
+    this._liftObserver = new MutationObserver((records) => {
+      for (const r of records) {
+        const el = r.target;
+        const state = el.getAttribute ? el.getAttribute(LIFT_ATTR) : null;
+        if (state === r.oldValue) continue;
+        const ev = { type: LIFT_EVENT, element: el, on: state !== null, state };
+        this._emitDisplay(ev, [ev]);
+      }
+    });
+    this._liftObserver.observe(root, { subtree: true, attributes: true, attributeFilter: [LIFT_ATTR], attributeOldValue: true });
   }
 
   /** Drop a listener registered with {@link on}. */
@@ -2760,6 +2806,7 @@ class Inline3D {
     });
     if (win.viewRig) warnViewRigOnce(win.rigWarned, win.viewRig); // as handle.setViewRig: read only
     this._windows.set(canvas, win);
+    markWeaving(+1);
     if (this._lazy && this._observer) {
       // Until the observer's first report the window has no layer yet but may be about to get
       // one (it usually is: a page adds the tile it is looking at). Layer reads made in that gap
@@ -2780,6 +2827,7 @@ class Inline3D {
     if (this._observer) this._observer.unobserve(win.observeEl);
     this._deactivate(win);
     this._windows.delete(canvas);
+    markWeaving(-1);
     this._settleFirstWoven(win, false, 'removed');
     this._dropCover(win);
     this._restoreCanvasStyle(win);
@@ -4396,6 +4444,7 @@ class Inline3D {
       this._noteLayerFramed(win, false);
       this._restoreCanvasStyle(win);
     }
+    markWeaving(-this._windows.size);
     this._windows.clear();
     this._claims.clear();
     // Nobody is tracked through a session that has ended: say so ONCE, before the listeners are
@@ -4405,6 +4454,10 @@ class Inline3D {
     // Page listeners go with the session that fed them: a manager whose session has ended will
     // never emit again, and holding the callbacks would keep the page's closures alive.
     this._displayListeners.clear();
+    if (this._liftObserver) {
+      this._liftObserver.disconnect();
+      this._liftObserver = null;
+    }
   }
 }
 
