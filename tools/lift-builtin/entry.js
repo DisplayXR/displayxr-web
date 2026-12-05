@@ -50,7 +50,7 @@
 
 import { lift } from '../../js/lift/lift.js';
 import { liftCapabilities } from '../../js/lift/native.js';
-import { resolveMediaAt, findMainMedia } from '../../js/lift/placement.js';
+import { resolveMediaAt, findMainMedia, noLiftHint } from '../../js/lift/placement.js';
 import { probeWorkers, workerState, forceWorkerMode } from './workers.js';
 import { decideLift, LIFT_STATES } from './decide.js';
 import { createConvertReporter } from './report.js';
@@ -192,6 +192,21 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     report();
   }
 
+  /**
+   * The page marked this element "already 3D" (data-inline3d-no-lift, or the page weaves its own
+   * inline3d tile). A hint only: the user asked, so the conversion goes ahead and the page's
+   * author hears about it in the console.
+   */
+  function warnNoLift(el) {
+    const why = noLiftHint(el);
+    if (!why) return null;
+    console.warn(
+      '[DisplayXR lift] converting a <' + el.tagName.toLowerCase() + '> the page marked as not for conversion (' +
+        (why === 'weaving' ? 'the page weaves its own 3D' : 'data-inline3d-no-lift') + '): the user asked for it'
+    );
+    return why;
+  }
+
   /** The browser's last pushed coarse state (null until the first push). */
   let pushedState = null;
   /** element → true once its lift has seen READY. */
@@ -221,6 +236,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
     // The runtime converts <video> and <img>; nothing in this bundle converts a <canvas>.
     if (el.tagName === 'CANVAS') return { ok: false, reason: 'canvas-not-supported' };
+    warnNoLift(el);
     // Only 'live' is taken from the browser: a still the browser converts in place (see LIVE
     // STILLS above). Anything else keeps lift()'s defaults (video live, picture explore).
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
@@ -239,6 +255,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     }
     if (el.tagName === 'VIDEO' && el.mediaKeys) return { ok: false, reason: 'encrypted-media' };
     if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
+    warnNoLift(el);
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
     const r = await liftElement(el, await decide(hint), mode);
     if (r.ok && el.tagName === 'VIDEO') {
@@ -335,14 +352,18 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
       chain = p;
       return p;
     },
-    /** What convertMain would pick, without converting: {found, element (tag name), area, playing, encrypted, lifted, duration (s; -1 live, 0 unknown)}. */
+    /**
+     * What convertMain would pick, without converting: {found, element (tag name), area, playing,
+     * encrypted, lifted, duration (s; -1 live, 0 unknown), noLift ('element' | 'weaving' | null:
+     * the page's "already 3D" hint — rank such a frame after the others, never refuse it)}.
+     */
     mainMedia(mediaType) {
       const el = findMainMedia(mediaType || 'video', document);
       if (!el) return { found: false };
       const r = el.getBoundingClientRect();
       const d = el.tagName === 'VIDEO' ? el.duration : NaN;
       // Flat JSON only (strings, numbers, booleans): the browser reads it across the isolated-world boundary.
-      return { found: true, element: el.tagName.toLowerCase(), area: Math.round(r.width * r.height), playing: el.tagName === 'VIDEO' && !el.paused && !el.ended, encrypted: !!el.mediaKeys, lifted: lifts.has(el), duration: d === Infinity ? -1 : Number.isFinite(d) ? d : 0 };
+      return { found: true, element: el.tagName.toLowerCase(), area: Math.round(r.width * r.height), playing: el.tagName === 'VIDEO' && !el.paused && !el.ended, encrypted: !!el.mediaKeys, lifted: lifts.has(el), duration: d === Infinity ? -1 : Number.isFinite(d) ? d : 0, noLift: noLiftHint(el) };
     },
     /**
      * The browser's coarse lift state changed: 'waiting' | 'ready' | 'unavailable'. Called by the

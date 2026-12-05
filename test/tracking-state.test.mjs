@@ -392,3 +392,92 @@ test('every tile handle carries the same trackingState as the manager', async ()
   assert.deepEqual(seen, ['tracking'], 'and on() on a tile handle is the manager subscription');
   wall.close();
 });
+
+// ── liftchange + the weaving hint (DisplayXR-wide key plan, 2026-12-04) ──────────────────────
+
+/** A minimal <html> + MutationObserver pair: the SDK reads attributes and observes, nothing else. */
+function installDom() {
+  const attrs = new Map();
+  const html = {
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    removeAttribute: (k) => attrs.delete(k),
+    hasAttribute: (k) => attrs.has(k),
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+  };
+  const observers = [];
+  globalThis.MutationObserver = class {
+    constructor(cb) {
+      this.cb = cb;
+      this.opts = null;
+      observers.push(this);
+    }
+    observe(target, opts) {
+      this.target = target;
+      this.opts = opts;
+    }
+    disconnect() {
+      this.opts = null;
+    }
+  };
+  globalThis.document = { documentElement: html };
+  return {
+    html,
+    observers,
+    /** The browser (or lift()) moved an element's dxr-lift: deliver it like a MutationObserver. */
+    mutate(el, oldValue) {
+      for (const o of observers) if (o.opts) o.cb([{ type: 'attributes', attributeName: 'dxr-lift', target: el, oldValue }]);
+    },
+  };
+}
+
+test('liftchange: reports a dxr-lift move as {element, on, state}; nothing armed until asked', async () => {
+  installEnv(); // clears document: the DOM goes in after it
+  const dom = installDom();
+  try {
+    const wall = await newWall();
+    assert.equal(dom.observers.length, 0, 'no listener, no observer');
+    const seen = [];
+    const off = wall.on('liftchange', (e) => seen.push(e));
+    assert.equal(dom.observers.length, 1);
+    assert.deepEqual(dom.observers[0].opts.attributeFilter, ['dxr-lift']);
+    const attrs = new Map();
+    const video = { tagName: 'VIDEO', getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null) };
+    attrs.set('dxr-lift', 'auto');
+    dom.mutate(video, null);
+    attrs.set('dxr-lift', 'auto');
+    dom.mutate(video, 'auto'); // a same-value write: no event
+    attrs.delete('dxr-lift');
+    dom.mutate(video, 'auto');
+    assert.deepEqual(seen.map((e) => [e.type, e.element, e.on, e.state]), [
+      ['liftchange', video, true, 'auto'],
+      ['liftchange', video, false, null],
+    ]);
+    off();
+    wall.close();
+    assert.equal(dom.observers[0].opts, null, 'close() disconnects the observer');
+  } finally {
+    globalThis.document = undefined;
+    globalThis.MutationObserver = undefined;
+  }
+});
+
+test('weaving hint: <html data-inline3d-weaving> while a window is registered', async () => {
+  installEnv(); // clears document: the DOM goes in after it
+  const dom = installDom();
+  try {
+    const wall = await newWall();
+    const h = wall.addImage(makeCanvas(), makeImg());
+    await flush();
+    assert.ok(dom.html.hasAttribute('data-inline3d-weaving'));
+    h.remove();
+    assert.ok(!dom.html.hasAttribute('data-inline3d-weaving'));
+    wall.addImage(makeCanvas(), makeImg());
+    await flush();
+    assert.ok(dom.html.hasAttribute('data-inline3d-weaving'));
+    wall.close();
+    assert.ok(!dom.html.hasAttribute('data-inline3d-weaving'), 'close() clears it');
+  } finally {
+    globalThis.document = undefined;
+    globalThis.MutationObserver = undefined;
+  }
+});

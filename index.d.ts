@@ -347,6 +347,20 @@ export interface TrackingStateChange {
   state: XRTrackingState;
 }
 
+/**
+ * The browser started or stopped converting a page element from 2D to 3D (its `dxr-lift`
+ * attribute changed) — because the user asked (Convert to 3D, the browser's conversion key) or the
+ * page called `lift()`. Read-only: the page adapts, it cannot veto. Light DOM only.
+ */
+export interface LiftChange {
+  type: 'liftchange';
+  element: Element;
+  /** True while the element is being converted. */
+  on: boolean;
+  /** `'auto'` live in place, `'off'` while the explore view owns its pixels, `null` when not converted. */
+  state: string | null;
+}
+
 /** What a page may lift into the floating native viewer. `null` = no `XRDisplayLayer.undock`. */
 export interface UndockCapabilities {
   model: boolean;
@@ -640,10 +654,13 @@ export interface TileHandle {
    * manager's; silent forever on a browser without the surface. See {@link Inline3D.trackingState}.
    */
   on(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): () => void;
+  /** A page element started or stopped being converted to 3D. See {@link LiftChange}. */
+  on(type: 'liftchange', cb: (e: LiftChange) => void): () => void;
   /** Drop a listener registered with {@link TileHandle.on}. */
   off(type: 'renderingmodechange', cb: (e: RenderingModeChange) => void): void;
   off(type: 'hardwaredisplaystatechange', cb: (e: HardwareDisplayStateChange) => void): void;
   off(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): void;
+  off(type: 'liftchange', cb: (e: LiftChange) => void): void;
   /** The manager's {@link Inline3D.trackingState}, read live. */
   readonly trackingState: XRTrackingState;
   /**
@@ -755,9 +772,12 @@ export interface Inline3D {
   on(type: 'renderingmodechange', cb: (e: RenderingModeChange) => void): () => void;
   on(type: 'hardwaredisplaystatechange', cb: (e: HardwareDisplayStateChange) => void): () => void;
   on(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): () => void;
+  /** A page element started or stopped being converted to 3D. See {@link LiftChange}. */
+  on(type: 'liftchange', cb: (e: LiftChange) => void): () => void;
   off(type: 'renderingmodechange', cb: (e: RenderingModeChange) => void): void;
   off(type: 'hardwaredisplaystatechange', cb: (e: HardwareDisplayStateChange) => void): void;
   off(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): void;
+  off(type: 'liftchange', cb: (e: LiftChange) => void): void;
   /** As last REPORTED by `hardwaredisplaystatechange` — never what was last requested. */
   readonly hardwareDisplayState: XRHardwareDisplayMode | null;
   /**
