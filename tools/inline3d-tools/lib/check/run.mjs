@@ -241,8 +241,10 @@ async function fakeRun(conn, url, opt, origin) {
   const viewers = opt.noViewerSweep ? null : await viewerSweep(page, layers).catch((e) => ({ error: String(e) }));
   const scroll = opt.noScroll ? null : await scrollSweep(page, layers).catch((e) => ({ error: String(e) }));
   const loss = opt.noLoss ? null : await layerLossProbe(page, layers).catch((e) => ({ error: String(e) }));
+  // Last, after every pixel check: the page may react to the keys (a mode switch, a tool change).
+  const chords = await ev(page, CHORD_PROBE).catch(() => null);
   await page.close();
-  return { loaded, summary, layers, log, shaderErrors, media, shot, scrollY, scrolled, statics, scroll, viewers, loss, ms: Date.now() - t0 };
+  return { loaded, summary, layers, log, shaderErrors, media, shot, scrollY, scrolled, statics, scroll, viewers, loss, chords, ms: Date.now() - t0 };
 }
 
 // The viewer sweep: re-locate the views from simulated viewer positions (the fake environment's
@@ -461,6 +463,39 @@ function classify(log, shaderErrors) {
   return { errors: dedupe(errors), gl: dedupe(gl), warnings: dedupe(warnings), sdkWarnings: dedupe(sdkWarnings) };
 }
 const dedupe = (a) => [...new Set(a)].slice(0, 25);
+
+// The DisplayXR Browser's own keys: Ctrl+Shift+1 = 3D, Ctrl+Shift+2 = 2D, Ctrl+Shift+3 = switch
+// 2D/3D, Ctrl+Shift+4 = 2D→3D conversion on/off (Control on macOS too, never Cmd; the user can
+// rebind them). The browser takes them before the page. Probe: a synthetic keydown per chord at the
+// focused element; a page that preventDefault()s one is relying on a key it will never receive.
+// It cannot see a handler that acts without preventDefault — this is a hint, not an audit.
+export const CHORD_PROBE = `(() => {
+  const keys = ['!', '@', '#', '$'], out = [];
+  for (let d = 1; d <= 4; d++) {
+    const ev = new KeyboardEvent('keydown', { key: keys[d - 1], code: 'Digit' + d, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true, composed: true });
+    try { (document.activeElement || document.body || document.documentElement).dispatchEvent(ev); } catch { continue; }
+    if (ev.defaultPrevented) out.push(d);
+  }
+  return out;
+})()`;
+
+/** The browser-chords check from the probe's result (an array of claimed digits, or null). */
+export function chordCheck(claimed) {
+  const keys = Array.isArray(claimed) ? claimed : null;
+  const status = !keys ? 'skip' : keys.length ? 'warn' : 'pass';
+  const summary = !keys
+    ? 'key probe did not run'
+    : keys.length
+      ? `the page handles ${keys.map((d) => 'Ctrl+Shift+' + d).join(', ')}, which the DisplayXR Browser takes first`
+      : 'the page does not claim Ctrl+Shift+1..4';
+  return check('browser-chords', 'g', "The page does not rely on the DisplayXR Browser's 2D/3D keys (Ctrl+Shift+1..4)", status, summary, {
+    details: { claimed: keys },
+    hint: status === 'warn'
+      ? 'In the DisplayXR Browser, Ctrl+Shift+1/2/3 switch the window between 3D and 2D and Ctrl+Shift+4 turns 2D-to-3D conversion on or off (Control on macOS too). The browser handles them before your page sees them, so bind your action to another key as well. Users can rebind the 2D/3D key; Ctrl+Shift+3 is the default.'
+      : undefined,
+    doc: `${DOCS}/authoring-inline-3d.md`,
+  });
+}
 
 // ------------------------------------------------------------------------------ checks
 function check(id, letter, title, status, summary, extra = {}) {
@@ -882,6 +917,7 @@ function buildChecks(fake, plain, opt) {
       doc: `${DOCS}/making-3d-look-right.md`,
     }));
   }
+  checks.push(chordCheck(fake.chords));
   return checks;
 }
 

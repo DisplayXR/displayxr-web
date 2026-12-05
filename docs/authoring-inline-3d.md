@@ -1770,6 +1770,19 @@ responsive reflow, a browser zoom, a drag to a different-scale monitor — has i
 re-derived and repainted; that's for `addImage`/`addVideo` windows, whose buffer the SDK owns.
 An `addScene` canvas is yours: resize its buffer yourself, keeping the 2× width.
 
+## The browser's keys, and 2D→3D conversion
+
+The DisplayXR Browser takes four keys before your page sees them (Control on macOS too, never Cmd):
+**Ctrl+Shift+1** = 3D, **Ctrl+Shift+2** = 2D, **Ctrl+Shift+3** = switch 2D/3D (user-configurable,
+this is the default), **Ctrl+Shift+4** = 2D→3D conversion on/off. Don't make these your page's only
+binding for anything; the page checker warns (`browser-chords`) when a page claims one.
+
+Your page hears the result, not the key. A 2D/3D switch arrives as `hardwaredisplaystatechange` /
+`renderingmodechange`. A conversion starting or stopping arrives as `liftchange`
+`{element, on, state}`. If an element is already 3D, mark it `data-inline3d-no-lift` (or put it on
+`<html>`). Conversion then ranks it last and warns, and the user can still convert it. Pages that weave
+their own tile get this automatically.
+
 ## Detecting support — do this, not that
 
 Use **`createInline3D()`** (or `inline3DAvailable()` for a synchronous pre-gate). If it
