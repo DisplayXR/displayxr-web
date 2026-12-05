@@ -45,25 +45,29 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ### The DisplayXR Browser's 2D/3D keys: hear conversion, hint "already 3D"
 
-Held for release until the browser binds Ctrl+Shift+4 (the DisplayXR-wide key plan, 2026-12-04:
-Ctrl+Shift+1 = 3D, 2 = 2D, 3 = switch, 4 = 2D→3D conversion on/off).
+Held for release until the browser ships the DisplayXR-wide key plan (2026-12-04): Ctrl+Shift+1 = 3D,
+2 = 2D, 3 = switch 2D/3D, 4 = "Convert video to 3D" (converts the video the browser picks on screen).
+Auto-3D no longer has a key: the address-bar icon and the menu item turn it on and off.
 
 - **New event `liftchange`** (core, additive): `on('liftchange', ({element, on, state}) => …)` on the
   manager and on every handle. Fires when the browser starts or stops converting a page element
-  from 2D to 3D (its `dxr-lift` attribute moves), whoever asked. Read-only, light DOM only, and the
+  from 2D to 3D (its `dxr-lift` attribute moves), whoever asked: right-click Convert to 3D or the
+  page's own `lift()`. The browser's Ctrl+Shift+4 converts the picture on screen without touching a
+  page element, so it fires nothing here. Read-only, light DOM only, and the
   SDK observes nothing until a page subscribes. The 2D/3D keys need no new event: they arrive as the
   existing `hardwaredisplaystatechange` / `renderingmodechange`.
 - **New hint `data-inline3d-no-lift`**: on an element, an ancestor or `<html>`, it says "already 3D".
-  The browser's built-in conversion ranks such media after the rest when it picks the page's main
-  video, and logs a warning when the user converts it anyway. It never blocks the user's key. A
+  The browser's built-in conversion (right-click Convert to 3D, `convertMain`) ranks such media after
+  the rest when it picks the page's main video, and logs a warning when the user converts it anyway.
+  Ctrl+Shift+4 picks its video on screen and does not read the hint. It never blocks the user's key. A
   page that weaves its own tile gets the same treatment automatically: the SDK keeps
   `data-inline3d-weaving` on `<html>` while any of its windows is registered.
 - **Page checker: `browser-chords`** (`check_files` / `check_url`, WARN only). It presses
   Ctrl+Shift+1..4 at the loaded page and warns when the page `preventDefault()`s one, since the
   browser takes those keys first.
-- Docs: a *browser's keys* section in the authoring guide; auto-3D's own key is now
-  **Ctrl+Shift+4** (it was Ctrl+Shift+3, which becomes the window's 2D/3D switch) in the auto-3D
-  shim README and the browser-integration proposal.
+- Docs: a *browser's keys* section in the authoring guide. The auto-3D shim README and the
+  browser-integration proposal now say auto-3D has no key (it was Ctrl+Shift+3, which becomes the
+  window's 2D/3D switch); it stays on the address-bar icon and the menu.
 
 ## 1.65.1 — 2026-12-04
 
