@@ -465,7 +465,7 @@ function classify(log, shaderErrors) {
 const dedupe = (a) => [...new Set(a)].slice(0, 25);
 
 // The DisplayXR Browser's own keys: Ctrl+Shift+1 = 3D, Ctrl+Shift+2 = 2D, Ctrl+Shift+3 = switch
-// 2D/3D, Ctrl+Shift+4 = 2D→3D conversion on/off (Control on macOS too, never Cmd; the user can
+// 2D/3D, Ctrl+Shift+4 = Convert video to 3D (Control on macOS too, never Cmd; the user can
 // rebind them). The browser takes them before the page. Probe: a synthetic keydown per chord at the
 // focused element; a page that preventDefault()s one is relying on a key it will never receive.
 // It cannot see a handler that acts without preventDefault — this is a hint, not an audit.
@@ -491,7 +491,7 @@ export function chordCheck(claimed) {
   return check('browser-chords', 'g', "The page does not rely on the DisplayXR Browser's 2D/3D keys (Ctrl+Shift+1..4)", status, summary, {
     details: { claimed: keys },
     hint: status === 'warn'
-      ? 'In the DisplayXR Browser, Ctrl+Shift+1/2/3 switch the window between 3D and 2D and Ctrl+Shift+4 turns 2D-to-3D conversion on or off (Control on macOS too). The browser handles them before your page sees them, so bind your action to another key as well. Users can rebind the 2D/3D key; Ctrl+Shift+3 is the default.'
+      ? 'In the DisplayXR Browser, Ctrl+Shift+1/2/3 switch the window between 3D and 2D and Ctrl+Shift+4 converts the video on screen to 3D (Control on macOS too). The browser handles them before your page sees them, so bind your action to another key as well. Users can rebind the 2D/3D key; Ctrl+Shift+3 is the default.'
       : undefined,
     doc: `${DOCS}/authoring-inline-3d.md`,
   });

@@ -1774,13 +1774,15 @@ An `addScene` canvas is yours: resize its buffer yourself, keeping the 2× width
 
 The DisplayXR Browser takes four keys before your page sees them (Control on macOS too, never Cmd):
 **Ctrl+Shift+1** = 3D, **Ctrl+Shift+2** = 2D, **Ctrl+Shift+3** = switch 2D/3D (user-configurable,
-this is the default), **Ctrl+Shift+4** = 2D→3D conversion on/off. Don't make these your page's only
+this is the default), **Ctrl+Shift+4** = Convert video to 3D. Don't make these your page's only
 binding for anything; the page checker warns (`browser-chords`) when a page claims one.
 
 Your page hears the result, not the key. A 2D/3D switch arrives as `hardwaredisplaystatechange` /
-`renderingmodechange`. A conversion starting or stopping arrives as `liftchange`
-`{element, on, state}`. If an element is already 3D, mark it `data-inline3d-no-lift` (or put it on
-`<html>`). Conversion then ranks it last and warns, and the user can still convert it. Pages that weave
+`renderingmodechange`. A conversion of a page element (right-click Convert to
+3D, or your own `lift()`) starting or stopping arrives as `liftchange` `{element, on, state}`; the
+Ctrl+Shift+4 conversion works on the picture on screen and sends nothing. If an element is already
+3D, mark it `data-inline3d-no-lift` (or put it on `<html>`). Element conversion then ranks it last and
+warns, and the user can still convert it; Ctrl+Shift+4 does not read the hint. Pages that weave
 their own tile get this automatically.
 
 ## Detecting support — do this, not that

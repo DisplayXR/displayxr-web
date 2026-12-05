@@ -75,7 +75,9 @@ It is a **hint, never a block** (the SDK's rule: guidelines, not guardrails). `f
 `convertMain`, ranks hinted media after every unhinted candidate but still picks a hinted one when it
 is the only one. `convertAt` and `convertMain` convert a hinted element when the user asks and log one
 `[DisplayXR lift]` console warning. `mainMedia()` reports it as `noLift`. The page hears every start and
-stop through the SDK's `liftchange` event (js/README.md).
+stop through the SDK's `liftchange` event (js/README.md). The browser's Ctrl+Shift+4 ("Convert video
+to 3D") is a separate, compositor-side conversion: it marks no element, does not read the hint and
+fires no `liftchange`.
 
 ## Browser hosting
 
