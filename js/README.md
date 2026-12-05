@@ -77,8 +77,9 @@ whichever window currently holds a live layer. Gate the group with
   never the key.
 - **`on('liftchange', cb)`** — the browser started or stopped converting a page element from 2D
   to 3D (its `dxr-lift` attribute changed): `{type, element, on, state}`, `state` = `'auto'` (live
-  in place), `'off'` (explore owns its pixels) or `null`. It fires whoever asked: the user (Convert
-  to 3D, the browser's Ctrl+Shift+4) or the page (`lift()`). Read-only, light DOM only, and armed by
+  in place), `'off'` (explore owns its pixels) or `null`. It fires whoever asked: the user (right-click
+  Convert to 3D) or the page (`lift()`). The browser's Ctrl+Shift+4 ("Convert video to 3D") converts
+  the picture on screen without marking an element, so it fires no `liftchange`. Read-only, light DOM only, and armed by
   the first listener. To say an element is already 3D, put **`data-inline3d-no-lift`** on it (or on
   `<html>`): the browser then ranks it last when it picks the page's main video and warns when the
   user converts it anyway. It never blocks the user's key. A page that weaves its own tile is treated

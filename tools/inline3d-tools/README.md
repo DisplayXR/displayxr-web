@@ -180,7 +180,7 @@ disparity, so the checker can measure depth in millimetres of screen disparity.
 | (g) `console` | console errors, uncaught exceptions and unhandled promise rejections (labelled as such, 0.1.2), HTTP ≥ 400, GL errors, failed shader compile/link | real |
 | (h) `fallback-2d` | second run without the fake: no errors, and each canvas that wove shows something | real |
 | (h) `startup-guard` | static scan of same-origin scripts: a `createInline3D()` / `sharedInline3D()` / `startInline3D()` call in a file with no `.catch(` or `try`/`catch` at all is a WARN (a rejection there leaves a blank or covered canvas), 0.1.2 | approximate |
-| (g) `browser-chords` | after every other check, a synthetic Ctrl+Shift+1..4 `keydown` at the focused element: a page that `preventDefault()`s one is a WARN, because the DisplayXR Browser takes those keys (3D / 2D / switch / conversion) before the page. A handler that acts without `preventDefault` is not seen | approximate |
+| (g) `browser-chords` | after every other check, a synthetic Ctrl+Shift+1..4 `keydown` at the focused element: a page that `preventDefault()`s one is a WARN, because the DisplayXR Browser takes those keys (3D / 2D / switch / Convert video to 3D) before the page. A handler that acts without `preventDefault` is not seen | approximate |
 | `detection` | runtime `isSessionSupported('inline-3d')` calls; static scan of same-origin scripts for it and for UA sniffing next to "DisplayXR" | approximate |
 | `pins` | import-map CDN URLs and `package.json` versions for the SDK, playcanvas and three are exact | approximate |
 | `depth` | block-matched disparity of the primary canvas, in mm of screen disparity, against the Shibata comfort zone at 0.65 m; subject entirely off the glass | approximate |
