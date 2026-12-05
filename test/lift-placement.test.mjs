@@ -99,3 +99,27 @@ test('findMainMedia: largest playing on-screen video; skips 0x0 and off-screen',
   assert.equal(findMainMedia('video', root([], [tiny, off, preview, main])), main);
   assert.equal(findMainMedia('video', root([], [tiny, off])), null);
 });
+
+// ---- the page's "already 3D" hint: data-inline3d-no-lift / data-inline3d-weaving ----
+import { noLiftHint } from '../js/lift/placement.js';
+
+const htmlWith = (attrs) => ({ documentElement: { hasAttribute: (k) => attrs.includes(k) } });
+const marked = (el) => Object.assign(el, { closest: (sel) => (sel === '[data-inline3d-no-lift]' ? el : null) });
+
+test('noLiftHint: element attribute, a shadow host, the weaving page, or nothing', () => {
+  const plain = fakeEl('VIDEO', [0, 0, 640, 360], { ownerDocument: htmlWith([]) });
+  assert.equal(noLiftHint(plain), null);
+  assert.equal(noLiftHint(marked(fakeEl('VIDEO', [0, 0, 640, 360]))), 'element');
+  const host = marked(fakeEl('FAKE-PLAYER', [0, 0, 640, 360]));
+  const inner = fakeEl('VIDEO', [0, 0, 640, 360], { getRootNode: () => ({ host }) });
+  assert.equal(noLiftHint(inner), 'element', 'crosses an open shadow root to its host');
+  const weaving = fakeEl('VIDEO', [0, 0, 640, 360], { ownerDocument: htmlWith(['data-inline3d-weaving']) });
+  assert.equal(noLiftHint(weaving), 'weaving');
+});
+
+test('findMainMedia: a hinted video ranks last but is still picked when alone', () => {
+  const tile = marked(fakeEl('VIDEO', [0, 0, 1600, 900], { paused: false, readyState: 4, duration: 600 }));
+  const clip = fakeEl('VIDEO', [0, 0, 640, 360], { paused: true, readyState: 1, duration: 30 });
+  assert.equal(findMainMedia('video', root([], [tile, clip])), clip, 'the larger playing one is hinted: ranked after');
+  assert.equal(findMainMedia('video', root([], [tile])), tile, 'a hint, never a filter');
+});

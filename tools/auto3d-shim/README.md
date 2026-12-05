@@ -342,7 +342,7 @@ only once decoded (`decoding = 'sync'`): inserted earlier, its box paints its ba
 
 ### Back to 3D on a page that was live (v0.9.4)
 
-Switching 3D off and on again on a live page (the browser's Ctrl+Shift+3, or the pill) took 1.5 to 2.7 s to show 3D
+Switching 3D off and on again on a live page (the browser's auto-3D key, or the pill) took 1.5 to 2.7 s to show 3D
 again, and the pill disappeared on the way (panel, 2026-12-02). Two rules for a canvas this document has already
 shown in 3D:
 
@@ -1448,6 +1448,19 @@ Pages to start with:
 6. **Frame rate.** Every converted draw runs twice. Note the page's fps before and after.
 
 ## Controls
+
+### The browser's keys
+
+The DisplayXR Browser owns two keys around auto-3D, both handled before the page sees them
+(Control on macOS too, never Cmd):
+
+- **`Ctrl+Shift+4`**: auto-3D (conversion) on/off for the site. It was `Ctrl+Shift+3` until the
+  DisplayXR-wide key plan (2026-12-04).
+- **`Ctrl+Shift+3`**: the window's 2D/3D switch, the same key as every other DisplayXR app
+  (`Ctrl+Shift+1` = 3D, `Ctrl+Shift+2` = 2D). It is user-configurable in the DisplayXR Dashboard;
+  `Ctrl+Shift+3` is the default. It never toggles conversion.
+
+A browser older than that plan still uses `Ctrl+Shift+3` for auto-3D.
 
 ### The 3D chip
 

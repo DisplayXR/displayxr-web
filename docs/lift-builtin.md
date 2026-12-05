@@ -26,7 +26,7 @@ The source is in [`tools/lift-builtin/`](../tools/lift-builtin/).
 | `convertAt(x, y, mediaType, hint)` → `Promise<{ok, reason?, action?, mode?}>` | Resolves the media under the point with the SDK's `resolveMediaAt`, after mapping visual-viewport px to client px (`visualViewport.offsetLeft/Top`, `/ scale`) and preferring an element of `mediaType` (`'image'`\|`'video'`\|`'canvas'`). It **refuses** with a reason when there is no media at the point, the video has `mediaKeys` (EME), the image is not loaded, the pick is a `<canvas>` (`canvas-not-supported`), or the runtime has no converter (`converter-unavailable`). **Toggle**: if the element is already lifted, the lift is removed (`action:'removed'`). Up to `caps.maxStreams` conversions coexist (oldest evicted). Calls are serialised. The promise never rejects. |
 | `setLiftState(state)` | The browser's coarse state push (`waiting` \| `ready` \| `unavailable`); see *Waiting is not a failure*. |
 | `convertMain(mediaType = 'video', hint)` → same as `convertAt` | Converts this document's **main** video (or `'image'`) with no pick point, or toggles it back off. It is for a browser command that works where a page cancels `contextmenu` (bilibili), where an overlay makes Chromium's menu a page menu (iqiyi), or where the player sits in a frame. The main media is picked by `findMainMedia`: the document and its open shadow roots (nested, up to 4 deep), on-screen and content-sized, then playing first, a long or live stream (> 60 s) over a short clip such as an ad, then the largest on-screen area. Extra reason: `no-media-in-document`. A frame has its own `__dxrLift`, so the browser asks each frame. |
-| `mainMedia(mediaType = 'video')` → `{found, element?, area?, playing?, encrypted?, lifted?, duration?}` | What `convertMain` would pick, without converting. It is flat JSON (strings, numbers, booleans) that the browser can read across the isolated-world boundary. `element` is the tag name and `duration` is in seconds (-1 = live, 0 = unknown). The browser calls it in every frame, then `convertMain` in the frame with the largest playing result. |
+| `mainMedia(mediaType = 'video')` → `{found, element?, area?, playing?, encrypted?, lifted?, duration?, noLift?}` | What `convertMain` would pick, without converting. It is flat JSON (strings, numbers, booleans) that the browser can read across the isolated-world boundary. `element` is the tag name and `duration` is in seconds (-1 = live, 0 = unknown). `noLift` is the page's "already 3D" hint (`'element'`, `'weaving'` or `null`; see below): rank such a frame after the others, never refuse it. The browser calls it in every frame, then `convertMain` in the frame with the largest playing result. |
 | `cancelAll()` | Removes every lift and restores the elements, then reports the count (0) to the browser — also when nothing was live. |
 | `status()` | Returns a plain-data snapshot for DevTools: version, worker mode, the last caps, the pushed state, and each lift's state and `stats`. It exposes no handles and no elements. |
 | `version` | `<SDK version>+<short commit>` (a `.dirty` suffix marks an uncommitted tree). |
@@ -105,6 +105,20 @@ answer: 204
 - **Older browser.** A browser that does not serve the host fails the request (a rejection or a non-2xx
   answer). The first failure logs one console line in the lift world and turns reporting off for the
   document; nothing throws and nothing is retried.
+
+### The page's "already 3D" hint
+
+A page can say an element is already 3D and should not be converted by default:
+`data-inline3d-no-lift` on the element, an ancestor (open shadow roots are crossed to their
+hosts), or `<html>` for the whole page. A page that weaves its own 3D with @displayxr/inline3d gets
+the same treatment without writing anything: the SDK keeps `data-inline3d-weaving` on `<html>`
+while any of its windows is registered.
+
+It is a **hint, never a block** (the SDK's rule: guidelines, not guardrails). `findMainMedia`, and so
+`convertMain`, ranks hinted media after every unhinted candidate but still picks a hinted one when it
+is the only one. `convertAt` and `convertMain` convert a hinted element when the user asks and log one
+`[DisplayXR lift]` console warning. `mainMedia()` reports it as `noLift`. The page hears every start and
+stop through the SDK's `liftchange` event (js/README.md).
 
 ## Browser hosting
 

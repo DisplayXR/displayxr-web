@@ -72,6 +72,17 @@ whichever window currently holds a live layer. Gate the group with
   `renderingmodechange` `{type, modeIndex, viewCount, mode, detail}` and
   `hardwaredisplaystatechange` `{type, state:'2d'|'3d', detail}`. `on` returns an unsubscribe.
   **`onDisplayModeChange(cb)`** is the older both-events-one-callback shape and still works.
+  The DisplayXR Browser's keys (Ctrl+Shift+1 = 3D, Ctrl+Shift+2 = 2D, Ctrl+Shift+3 = switch;
+  Control on macOS too) reach a page only as these two events: the page sees what the user chose,
+  never the key.
+- **`on('liftchange', cb)`** — the browser started or stopped converting a page element from 2D
+  to 3D (its `dxr-lift` attribute changed): `{type, element, on, state}`, `state` = `'auto'` (live
+  in place), `'off'` (explore owns its pixels) or `null`. It fires whoever asked: the user (Convert
+  to 3D, the browser's Ctrl+Shift+4) or the page (`lift()`). Read-only, light DOM only, and armed by
+  the first listener. To say an element is already 3D, put **`data-inline3d-no-lift`** on it (or on
+  `<html>`): the browser then ranks it last when it picks the page's main video and warns when the
+  user converts it anyway. It never blocks the user's key. A page that weaves its own tile is treated
+  as no-lift without the attribute (the SDK keeps `data-inline3d-weaving` on `<html>`).
 - **`wall.hardwareDisplayState`** (`'2d'|'3d'|null`), **`wall.activeMode`**
   (`{modeIndex, viewCount}`) and **`wall.stereoCollapsed`** — read-only, and always what was last
   **reported**, never what was last requested. **`wall.modeSwitch`** (`{active, factor}`) is the
