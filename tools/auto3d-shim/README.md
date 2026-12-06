@@ -381,6 +381,27 @@ All three were reported on a 3D panel on 2026-12-02 against v0.9.4.
 Tests: `p-live-switch-no-engine`, `p-live-switch-off-early`, `p-live-switch-blocked-early`, `comfort-backdrop-fade`,
 `comfort-retake-near`, `comfort-retake-near-off` (page `three-chase.html`).
 
+### A page opened in a background tab gets the same rig (v0.9.6)
+
+Reported on a 3D panel on 2026-12-04 against v0.9.5, on the three.js glTF loader sample (one model on a turntable):
+opened in a foreground tab it went to the display rig, opened in a background tab and shown later it went to the
+camera rig, `the camera target moves`, and stayed there (the verdict is the page's). The page's camera target changes
+once during start-up, when the model has loaded. A background tab runs no frames, so the object test saw that change
+in the first frame after the tab was shown, with every clock of the test as old as the hidden time: the wait for a
+moving target to rest (`settleMoveMs`, counted from the last look at rest) had long run out, and the verdict was due
+at once.
+
+- **The object test counts observed time only** (`settleGapMs`, 250). Time between two looks more than `settleGapMs`
+  apart, or while the document is hidden, moves every clock of the test on by its length (the start of the test, the
+  motion clock, the rest clocks). A target that changes once and then rests settles as it does in a foreground tab; a
+  target that keeps moving (a follow camera, a pan, a scripted path) is still `a target that moves`. The frame-rate
+  guard already left such gaps out (intervals over 250 ms, hidden time). `settleGapMs: 0` is the 0.9.5 behaviour.
+
+Tests: `rig-bg-load` (the tab hidden for 14 s after go-live, the model loads meanwhile: display rig),
+`rig-bg-load-off` (`settleGapMs: 0`: camera rig, `the camera target moves`), `rig-bg-follow` (a follow camera hidden
+the same way: still the camera rig). The background tab is simulated in the page (`cases/autorig.mjs` `bgHold`:
+`document.hidden` true and no animation frame, the page's or the session's, for the hold; timers keep running).
+
 ## What each adapter converts, and where it stands down
 
 ### three.js (r105+ `WebGLRenderer`; r178+ `WebGPURenderer`)

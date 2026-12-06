@@ -146,6 +146,15 @@ function dxrCore(cfg, cap, S) {
     settleMoveMs: 12000, // ... and while the camera target still moves (an intro, an easing convergence), up to this long (v0.9.2)
     glReplayHistory: true, // GL level: in a replay, a temporal pass's history is this frame's picture (historySub, v0.9.2; false: A/B)
     settleHoldMs: 90000, // ... unless the adapter's surface read is still under way (ad.surfacePending: progressing): held up to this long (v0.9.2)
+    // THE TEST'S CLOCKS STOP WHILE THE PAGE DOES (v0.9.6, panel 2026-12-04: the three.js glTF loader sample opened in a
+    // background tab and shown 90 s later went to the camera rig, 'the camera target moves'; in a foreground tab, the
+    // display rig). A background tab runs no frames: its one start-up target change (the model loaded) was seen in the
+    // first frame after it was shown, with every clock of the test 90 s old, so the wait for a moving target to rest
+    // (T.settleMoveMs, from the last look at rest) had long expired and the verdict was due at once. Time between two
+    // looks more than settleGapMs apart, or while the document is hidden, is not observed time: t0, the motion clock
+    // and the rest clocks are moved on by it, and a target that jumps once then rests settles as it does in a
+    // foreground tab. A target that keeps moving is still 'a target that moves'. 0: the clocks run through it (0.9.5).
+    settleGapMs: 250,
     objFitMax: 1.3,      // the subject's radius about the target is at most this x the frame's half-size there ...
     objFitMin: 0.08,     // ... at least this x (a speck is not the point of the page) ...
     objStandoff: 1.2,    // ... and the camera stands at least this x that radius from the target
@@ -1402,6 +1411,16 @@ function dxrCore(cfg, cap, S) {
   function objectVerdict(st) {
     const V = st.verdict || (st.verdict = { t0: now(), set: null, since: 0, tgt: null, moved: false, done: null });
     if (V.done) return V.done;
+    // OBSERVED TIME ONLY (v0.9.6, T.settleGapMs): a gap in the looks (a hidden tab, a page that stopped drawing) moves
+    // every clock of the test on by its length, so nothing the test waits for runs out while it cannot look.
+    const tl = now(), gap = V.lastAt ? tl - V.lastAt : 0;
+    V.lastAt = tl;
+    if (+T.settleGapMs > 0 && gap > 0 && (gap > +T.settleGapMs || document.hidden)) {
+      V.t0 += gap; V.since += gap;
+      if (V.tgtAt) V.tgtAt += gap;
+      if (V.moveT0) V.moveT0 += gap;
+      V.gapMs = (V.gapMs || 0) + gap;
+    }
     const finish = (object, like, why) => {
       V.done = { object, like, why };
       st.objLike = like;
