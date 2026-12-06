@@ -137,9 +137,12 @@ function fakeHandle() {
       ls.get(type).add(cb);
       return () => ls.get(type).delete(cb);
     },
+    emit(ev) {
+      for (const cb of ls.get('statechange') || []) cb(ev);
+    },
     dispose() {
       h.state = 'disposed';
-      for (const cb of ls.get('statechange') || []) cb({ state: 'disposed' });
+      h.emit({ state: 'disposed' });
     },
     remove() {
       h.dispose();
@@ -148,7 +151,7 @@ function fakeHandle() {
   return h;
 }
 
-test('built-in: the count goes out after a lift, after the handle is disposed (Exit), and from cancelAll', async (t) => {
+test('built-in: the count goes out after a lift, after the handle is disposed (Exit), and from cancelAll; a convertMain lift follows the player', async (t) => {
   const posts = [];
   const prev = { fetch: globalThis.fetch, document: globalThis.document, cfg: globalThis.__dxrLiftConfig };
   t.after(() => {
@@ -213,4 +216,58 @@ test('built-in: the count goes out after a lift, after the handle is disposed (E
   await settle();
   assert.equal(posts.length, before + 1);
   assert.equal(posts.at(-1), 0);
+
+  // MAIN FOLLOW: a player that replaces its <video> element between clips (a pre-roll, the next
+  // item) must not end the conversion the command started; the count stays up over the gap.
+  const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+  const disconnect = (h) => {
+    h.state = 'disposed';
+    h.emit({ state: 'disposed', reason: 'disconnected' });
+  };
+  video = fakeVideo();
+  r = await L.convertMain('video', hint);
+  assert.equal(r.action, 'lifted');
+  await settle();
+  assert.equal(posts.at(-1), 1);
+  const mark = posts.length;
+  let made = handles.length;
+  video = null; // the player takes the element out; the next one appears a moment later
+  disconnect(handles.at(-1));
+  await settle();
+  assert.equal(posts.at(-1), 1, 'still 1 while the next video is looked for');
+  assert.equal(L.status().lifts.length, 0);
+  video = fakeVideo();
+  await wait(700);
+  assert.equal(L.status().lifts.length, 1, 'the next main video is converted');
+  assert.equal(handles.length, made + 1);
+  assert.ok(!posts.slice(mark).includes(0), 'no 0 was reported over the gap');
+
+  // Exit on the followed lift ends the following: nothing is converted after it.
+  made = handles.length;
+  handles.at(-1).dispose();
+  video = fakeVideo();
+  await wait(700);
+  assert.equal(posts.at(-1), 0);
+  assert.equal(handles.length, made, 'no new lift after Exit');
+
+  // A swap after a toggle-off is not followed either.
+  r = await L.convertMain('video', hint);
+  assert.equal(r.action, 'lifted');
+  r = await L.convertMain('video', hint);
+  assert.equal(r.action, 'removed');
+  made = handles.length;
+  video = fakeVideo();
+  await wait(700);
+  assert.equal(handles.length, made);
+  assert.equal(L.status().lifts.length, 0);
+  assert.equal(posts.at(-1), 0);
+
+  // No next video within the window: the following ends and the count goes to 0.
+  r = await L.convertMain('video', hint);
+  assert.equal(r.action, 'lifted');
+  await settle();
+  video = null;
+  disconnect(handles.at(-1));
+  await wait(8600);
+  assert.equal(posts.at(-1), 0, 'gave up after the window');
 });

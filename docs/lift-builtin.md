@@ -72,6 +72,12 @@ conversion is coming. The hold ends when the converter is READY (`setLiftState('
 fails; the 2.5 s countdown starts then. Keyboard focus in the chip is a separate hold, so focus leaving
 it does not end the wait's.
 
+**Following the player.** A lift started by `convertMain` is a request for "this player in 3D": when
+the page takes that `<video>` out of the document (a pre-roll ends, the next item starts in a new
+element), the built-in converts the document's next main video in its place, looking for it for up to
+8 s. The count below stays at 1 over the gap. The chip's Exit, a second `convertMain`, and `cancelAll`
+end the following; `convertAt` never follows.
+
 **Convert state.** The browser keeps one "Convert to 3D" state per tab, which its shortcut, its app menu
 and its context menu all read. It learns this document's part of it from the bundle:
 

@@ -79,7 +79,18 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
   /** element → handle. Up to caps.maxStreams conversions at a time (oldest evicted first). */
   const lifts = new Map();
   // The browser's tab-level Convert state follows this count (report.js). Fire-and-forget.
-  const reporter = createConvertReporter({ count: () => lifts.size, fetch: nativeFetch });
+  // MAIN FOLLOW. A lift started by convertMain (the browser's command, no pick point) is a request
+  // for "this player in 3D", not for one element: players replace the <video> element between
+  // clips (a pre-roll, the next item), the old element leaves the document and its lift ends with
+  // it. While following, the next main video is converted in its place, and the count reported to
+  // the browser stays up over the gap so the tab's Convert state does not blink off. The chip's
+  // Exit, a toggle-off and cancelAll end the following.
+  const FOLLOW_MS = 8000;
+  const FOLLOW_POLL_MS = 250;
+  let follow = null; // null | { type, mode, hint, el }
+  let seekTimer = null;
+  let seeking = false;
+  const reporter = createConvertReporter({ count: () => lifts.size + (seeking ? 1 : 0), fetch: nativeFetch });
   const report = () => {
     reporter.report();
   };
@@ -102,6 +113,58 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     // The menu said what it hit; prefer an element of that kind at the point over a neighbour.
     for (const e of document.elementsFromPoint(x, y)) if (e.tagName === want) return e;
     return el;
+  }
+
+  function stopFollow() {
+    follow = null;
+    if (seekTimer !== null) G.clearTimeout(seekTimer);
+    seekTimer = null;
+    seeking = false;
+  }
+
+  /** The followed element left the document: convert the next main video when one shows up. */
+  function seekNext() {
+    if (seeking || !follow) return;
+    const f = follow;
+    const t0 = Date.now();
+    seeking = true;
+    const giveUp = () => {
+      if (follow === f) follow = null;
+      seeking = false;
+      seekTimer = null;
+      report();
+    };
+    const poll = () => {
+      seekTimer = null;
+      if (follow !== f) return giveUp();
+      let next = null;
+      try {
+        next = findMainMedia(f.type, document);
+      } catch {
+        next = null;
+      }
+      const usable = next && next !== f.el && next.isConnected !== false && !lifts.has(next) && !(next.tagName === 'VIDEO' && next.mediaKeys);
+      if (!usable) {
+        if (Date.now() - t0 >= FOLLOW_MS) return giveUp();
+        seekTimer = G.setTimeout(poll, FOLLOW_POLL_MS);
+        return;
+      }
+      chain = chain
+        .then(async () => {
+          if (follow !== f) return;
+          const r = await liftElement(next, await decide(f.hint), f.mode);
+          if (r && r.ok) f.el = next;
+          else if (follow === f) follow = null;
+        })
+        .catch(() => {
+          if (follow === f) follow = null;
+        })
+        .then(() => {
+          seeking = false;
+          report();
+        });
+    };
+    seekTimer = G.setTimeout(poll, FOLLOW_POLL_MS);
   }
 
   function removeHandle(el) {
@@ -152,13 +215,19 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     const el = findMainMedia(mediaType || 'video', document);
     if (!el) return { ok: false, reason: 'no-media-in-document' };
     if (lifts.has(el)) {
+      stopFollow();
       removeHandle(el);
       return { ok: true, action: 'removed' };
     }
     if (el.tagName === 'VIDEO' && el.mediaKeys) return { ok: false, reason: 'encrypted-media' };
     if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
-    return liftElement(el, await decide(hint), mode);
+    const r = await liftElement(el, await decide(hint), mode);
+    if (r.ok && el.tagName === 'VIDEO') {
+      stopFollow();
+      follow = { type: mediaType || 'video', mode, hint, el };
+    }
+    return r;
   }
 
   async function liftElement(el, caps, mode) {
@@ -187,9 +256,15 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     if (pushedState && pushedState !== h.liftState && h.setLiftState) h.setLiftState(pushedState);
     if (h.liftState === 'ready') sawReady.set(el, true);
     report(); // established: the browser's tab state is "converting" from now on
-    h.on('statechange', ({ state }) => {
+    h.on('statechange', ({ state, reason }) => {
       if (state !== 'disposed') return;
       if (lifts.get(el) === h) lifts.delete(el);
+      // The followed element left the document (the player replaced it): look for the next one.
+      // Anything else that ends it (the chip's Exit, a toggle-off, an eviction) ends the following.
+      if (follow && follow.el === el) {
+        if (reason === 'disconnected') seekNext();
+        else stopFollow();
+      }
       report(); // the chip's Exit, a toggle-off, an eviction: the browser's tab state follows
     });
     h.on('error', ({ error, fatal }) => {
@@ -260,6 +335,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     },
     /** Remove every lift in this document (elements are restored). */
     cancelAll() {
+      stopFollow();
       for (const el of [...lifts.keys()]) removeHandle(el);
       report(); // also when there was nothing to remove: the browser asked, so answer with 0
     },

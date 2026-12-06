@@ -16,6 +16,11 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   is established, when a handle is disposed and from `cancelAll()`. One request at a time, always
   the full count. A browser that does not serve the host costs one console line; nothing throws.
   Contract: `docs/lift-builtin.md` § Convert state, `tools/lift-builtin/BROWSER-SYNC.md` §4.
+- **A lift started by `convertMain` follows the player.** Players replace their `<video>` element
+  between clips (a pre-roll, the next item); the old element leaves the document and its lift ends
+  with it. The next main video is now converted in its place (looked for up to 8 s), and the count
+  reported to the browser stays up over the gap. The chip's Exit, a toggle-off and `cancelAll` end
+  the following. A lift started at a point (`convertAt`) is for that element and does not follow.
 - **`__dxrLift.convertMain(type, hint)` / `mainMedia(type)`** (#426, listed here because the browser's
   shortcut uses them with the report above): convert the document's main video with no pick point.
 - **Fix: "Starting 3D…" no longer disappears while the converter warms** (`./lift` chip, native mode).
