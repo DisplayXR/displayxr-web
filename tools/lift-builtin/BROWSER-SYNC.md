@@ -72,6 +72,8 @@ What the browser must do:
   bundle's lifts only: a `dxr-lift` the page set itself is not counted.
 - Read `__dxrLift.convertState === true` before relying on reports; an older bundle never sends them.
 
+- Body may be `{"lifts": 0, "lost": true}`: the lifts ended by themselves (see docs/lift-builtin.md, *lost*), not by the user. Optional to act on; never sent with a count above 0.
+
 The bundle tolerates a browser that does not serve the host: one console line, no retry.
 
 ## 5. Unverified until the first box build

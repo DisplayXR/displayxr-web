@@ -90,7 +90,18 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
   let follow = null; // null | { type, mode, hint, el }
   let seekTimer = null;
   let seeking = false;
-  const reporter = createConvertReporter({ count: () => lifts.size + (seeking ? 1 : 0), fetch: nativeFetch });
+  // Set when the following gave up (the player's video went away and no other came): the next
+  // report of 0 carries `lost: true`. Cleared by that report and by anything the user does.
+  let lostMain = false;
+  const reporter = createConvertReporter({
+    count: () => lifts.size + (seeking ? 1 : 0),
+    lost: () => {
+      const l = lostMain;
+      lostMain = false;
+      return l;
+    },
+    fetch: nativeFetch,
+  });
   const report = () => {
     reporter.report();
   };
@@ -117,6 +128,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
 
   function stopFollow() {
     follow = null;
+    lostMain = false;
     if (seekTimer !== null) G.clearTimeout(seekTimer);
     seekTimer = null;
     seeking = false;
@@ -129,7 +141,10 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     const t0 = Date.now();
     seeking = true;
     const giveUp = () => {
-      if (follow === f) follow = null;
+      if (follow === f) {
+        follow = null;
+        lostMain = true;
+      }
       seeking = false;
       seekTimer = null;
       report();
@@ -154,7 +169,10 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
           if (follow !== f) return;
           const r = await liftElement(next, await decide(f.hint), f.mode);
           if (r && r.ok) f.el = next;
-          else if (follow === f) follow = null;
+          else if (follow === f) {
+            follow = null;
+            lostMain = true;
+          }
         })
         .catch(() => {
           if (follow === f) follow = null;

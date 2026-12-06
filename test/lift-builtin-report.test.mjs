@@ -153,6 +153,7 @@ function fakeHandle() {
 
 test('built-in: the count goes out after a lift, after the handle is disposed (Exit), and from cancelAll; a convertMain lift follows the player', async (t) => {
   const posts = [];
+  const lost = [];
   const prev = { fetch: globalThis.fetch, document: globalThis.document, cfg: globalThis.__dxrLiftConfig };
   t.after(() => {
     globalThis.fetch = prev.fetch;
@@ -162,6 +163,7 @@ test('built-in: the count goes out after a lift, after the handle is disposed (E
   globalThis.fetch = async (url, init) => {
     if (url === CONVERT_URL) {
       posts.push(JSON.parse(init.body).lifts);
+      lost.push(JSON.parse(init.body).lost === true);
       return { ok: true, status: 204 };
     }
     throw new TypeError('no caps in this test'); // caps: the browser's hint decides
@@ -270,4 +272,6 @@ test('built-in: the count goes out after a lift, after the handle is disposed (E
   disconnect(handles.at(-1));
   await wait(8600);
   assert.equal(posts.at(-1), 0, 'gave up after the window');
+  assert.equal(lost.at(-1), true, 'and says the lift was lost, not ended by the user');
+  assert.ok(lost.slice(0, -1).every((l) => l === false), 'no other report says lost');
 });

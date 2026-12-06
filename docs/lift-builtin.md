@@ -78,6 +78,12 @@ element), the built-in converts the document's next main video in its place, loo
 8 s. The count below stays at 1 over the gap. The chip's Exit, a second `convertMain`, and `cancelAll`
 end the following; `convertAt` never follows.
 
+**`lost`.** A report of 0 carries `"lost": true` when the lifts ended by themselves: the following
+above gave up because the player's video went away and no other came (a player that then draws to a
+canvas, or keeps its video where the built-in cannot reach it). Exit, a toggle-off and `cancelAll`
+never send it. The browser may then convert the player another way instead of ending the tab's
+Convert; a browser that ignores the field behaves as before.
+
 **Convert state.** The browser keeps one "Convert to 3D" state per tab, which its shortcut, its app menu
 and its context menu all read. It learns this document's part of it from the bundle:
 
