@@ -478,7 +478,10 @@ export async function lift(element, opts = {}) {
 
   /** Put the canvas into the inline-3D session (or the 2D-fallback loop). Native mode does this only
    *  while explore is up: in native live the element itself is the woven tile. */
+  // Bumped by every attach / detach: a delayed leave (disposeExplore) only acts if nothing happened since.
+  let detachSeq = 0;
   function attachRenderer() {
+    detachSeq++; // a leave still pending from the last explore must not take this one out
     if (sceneHandle || fallbackRaf || disposed) return;
     if (wall) {
       sceneHandle = wall.addScene(canvas, (views, layer) => frame(views, layer, wall.session), {
@@ -489,6 +492,7 @@ export async function lift(element, opts = {}) {
     } else startFallbackLoop();
   }
   function detachRenderer() {
+    detachSeq++;
     if (fallbackRaf) cancelAnimationFrame(fallbackRaf);
     fallbackRaf = 0;
     if (sceneHandle) sceneHandle.remove();
@@ -754,8 +758,21 @@ export async function lift(element, opts = {}) {
     if (nativeDetachPending) {
       // Native: explore is gone and the browser converts the element again — leave the session.
       nativeDetachPending = false;
-      detachRenderer();
+      // Hide the canvas FIRST and leave the session two frames later. Leaving at once took the
+      // canvas out of the weave in the very next compositor frame, while `visibility: hidden`
+      // only lands with the following style commit: for a frame the canvas was on screen unwoven,
+      // its two views side by side (seen on Resume and Exit from explore, panel 2026-12-06).
       canvas.style.visibility = 'hidden';
+      const seq = ++detachSeq;
+      let left = false;
+      const leave = () => {
+        if (left) return;
+        left = true;
+        if (seq !== detachSeq) return; // explore came back (or the lift is gone) meanwhile
+        detachRenderer();
+      };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(leave));
+      setTimeout(leave, 120); // a hidden tab runs no frames
     }
     if (!disposed) syncBacking(true); // live gets its full dpr back
   }

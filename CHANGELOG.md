@@ -21,6 +21,11 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   with it. The next main video is now converted in its place (looked for up to 8 s), and the count
   reported to the browser stays up over the gap. The chip's Exit, a toggle-off and `cancelAll` end
   the following. A lift started at a point (`convertAt`) is for that element and does not follow.
+- **A report of 0 says when the lift was lost** (`"lost": true`): the following gave up, as opposed
+  to Exit or a toggle-off. The browser can then convert the player another way.
+- **No side-by-side frame when leaving explore.** On Resume and Exit the explore canvas left the 3D
+  session one frame before it was hidden and showed its two views side by side for that frame. It
+  is now hidden first and leaves the session two frames later.
 - **`__dxrLift.convertMain(type, hint)` / `mainMedia(type)`** (#426, listed here because the browser's
   shortcut uses them with the report above): convert the document's main video with no pick point.
 - **Fix: "Starting 3D…" no longer disappears while the converter warms** (`./lift` chip, native mode).
