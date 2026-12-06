@@ -5,6 +5,26 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Added — lift built-in (`tools/lift-builtin`): the browser's Convert state; the chip waits visibly
+
+- **The built-in reports its live-lift count to the browser** (`POST displayxr-lift://convert`
+  `{"lifts": n}`; `__dxrLift.convertState: true`). The DisplayXR Browser keeps one "Convert to 3D"
+  state per tab, read by its shortcut, its app menu and its context menu; only the lift world knows
+  when a lift ends (the chip's *Exit*, a toggle-off, an eviction), so the bundle reports after a lift
+  is established, when a handle is disposed and from `cancelAll()`. One request at a time, always
+  the full count. A browser that does not serve the host costs one console line; nothing throws.
+  Contract: `docs/lift-builtin.md` § Convert state, `tools/lift-builtin/BROWSER-SYNC.md` §4.
+- **`__dxrLift.convertMain(type, hint)` / `mainMedia(type)`** (#426, listed here because the browser's
+  shortcut uses them with the report above): convert the document's main video with no pick point.
+- **Fix: "Starting 3D…" no longer disappears while the converter warms** (`./lift` chip, native mode).
+  The chip auto-hid after 2.5 s even while the runtime's converter was still warming, so a conversion
+  asked for from a keyboard shortcut showed nothing for seconds. It is now held visible while the
+  label says "Starting 3D…" and released on READY or on failure; the 2.5 s auto-hide applies after
+  that. `createAutoHide().hold(on, reason)` takes a reason, so keyboard focus and the wait are
+  separate holds (`hold(on)` is unchanged: reason `'focus'`).
+
 ## 1.65.1 — 2026-12-04
 
 ### Call: recover from a dead signalling socket; 3D tiles show at once on Windows

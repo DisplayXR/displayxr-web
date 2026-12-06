@@ -178,3 +178,132 @@ test('chipLayout: a converter that failed -> Explore greyed out with its reason,
   assert.equal(chipLayout('live', { kind: 'still', canExplore: false, exploreReason: 'x' }).explore, false);
   assert.equal(chipLayout('live', { kind: 'video', canExplore: true }).exploreBlocked, false);
 });
+
+// ── the waiting hold: "Starting 3D…" stays on screen until the converter is READY ──────────────
+// A conversion asked for while the runtime's converter warms shows nothing converted for seconds;
+// the chip is the only sign that it is coming, so it must not auto-hide in that time.
+
+test('chip auto-hide: holds are per reason — the waiting hold survives focus leaving the chip', () => {
+  const { a, timers, fire } = rig();
+  a.poke();
+  a.hold(true, 'waiting');
+  assert.equal(a.held, true);
+  assert.equal(timers.size, 0, 'no countdown while waiting');
+  a.hold(true); // keyboard focus on a chip button
+  a.hold(false); // focus left: the waiting hold still pins it
+  assert.equal(a.held, true);
+  assert.equal(timers.size, 0);
+  assert.equal(a.visible, true);
+  a.hold(false, 'waiting'); // READY: the quiet-period countdown starts only now
+  assert.equal(a.held, false);
+  assert.equal(timers.size, 1);
+  fire();
+  assert.equal(a.visible, false);
+});
+
+import { mock } from 'node:test';
+import { createChip, WAITING_LABEL } from '../js/lift/ui.js';
+
+/** The handful of DOM createChip touches: elements, classList, listeners, a document. */
+function chipDom() {
+  const mkEl = (tag) => {
+    const cls = new Set();
+    const el = {
+      tagName: tag.toUpperCase(),
+      children: [],
+      hidden: false,
+      textContent: '',
+      title: '',
+      attrs: {},
+      ls: new Map(),
+      classList: {
+        add: (c) => cls.add(c),
+        remove: (c) => cls.delete(c),
+        toggle: (c, on) => ((on === undefined ? !cls.has(c) : on) ? cls.add(c) : cls.delete(c)),
+        contains: (c) => cls.has(c),
+      },
+      set className(v) {
+        cls.clear();
+        String(v).split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      append(...c) {
+        this.children.push(...c);
+      },
+      remove() {},
+      contains: () => false,
+      addEventListener(t, f) {
+        this.ls.set(t, f);
+      },
+      removeEventListener(t) {
+        this.ls.delete(t);
+      },
+    };
+    return el;
+  };
+  const doc = { createElement: mkEl, addEventListener() {}, removeEventListener() {} };
+  const root = mkEl('shadow');
+  root.ownerDocument = doc;
+  return { doc, root };
+}
+
+function mountChip() {
+  const { doc, root } = chipDom();
+  const prev = globalThis.document;
+  globalThis.document = doc;
+  const chip = createChip(root, { kind: 'video', onExplore() {}, onResume() {}, onExit() {} }, { autoHideMs: 2500, activityRect: () => null });
+  const label = chip.el.children[0];
+  const shown = () => !chip.el.classList.contains('autohidden');
+  const restore = () => {
+    chip.dispose();
+    globalThis.document = prev;
+  };
+  return { chip, label, shown, restore };
+}
+
+test('chip: while the converter is waiting the chip stays visible past the auto-hide time; after READY it hides normally', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { chip, label, shown, restore } = mountChip();
+  t.after(restore);
+  chip.setWaiting(true); // lift.js right after createChip, before the machine reaches live
+  chip.setState('live');
+  assert.equal(label.textContent, WAITING_LABEL);
+  mock.timers.tick(2600);
+  assert.equal(shown(), true, 'still visible after 2.5 s while waiting');
+  mock.timers.tick(60_000);
+  assert.equal(shown(), true, 'still visible a minute later while waiting');
+  chip.setWaiting(false); // READY
+  assert.notEqual(label.textContent, WAITING_LABEL);
+  assert.equal(shown(), true, 'READY is feedback: shown at once');
+  mock.timers.tick(2400);
+  assert.equal(shown(), true);
+  mock.timers.tick(200);
+  assert.equal(shown(), false, 'hides 2.5 s after READY');
+});
+
+test('chip: a failed lift releases the waiting hold (the error chip then auto-hides)', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { chip, shown, restore } = mountChip();
+  t.after(restore);
+  chip.setWaiting(true);
+  chip.setState('live');
+  mock.timers.tick(5000);
+  assert.equal(shown(), true);
+  chip.setState('error');
+  mock.timers.tick(2600);
+  assert.equal(shown(), false);
+});
+
+test('chip: without a wait the chip auto-hides as before (visible at mount, gone after 2.5 s)', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { chip, shown, restore } = mountChip();
+  t.after(restore);
+  chip.setState('live');
+  mock.timers.tick(2600);
+  assert.equal(shown(), false);
+});

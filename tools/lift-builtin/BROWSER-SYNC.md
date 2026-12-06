@@ -47,7 +47,34 @@ or a paused frame would go through the same GPU-side snapshot, which is what kee
 widen 0222. The second option is a security decision, because an exempt `createImageBitmap` hands the lift world a
 clean bitmap.
 
-## 4. Unverified until the first box build
+## 4. The `convert` host: the tab's Convert state (bundle `convertState: true`)
+
+The browser keeps one "Convert to 3D" state per tab (the shortcut, the app menu and the context menu
+read it). Only the lift world knows when a lift ends — the chip's *Exit*, a toggle-off, an eviction —
+so the bundle reports its document's live-lift count:
+
+| | |
+|---|---|
+| request | `POST displayxr-lift://convert`, issued by the bundle from the lift world's main thread (`fetch`) |
+| body | JSON text `{"lifts": n}`, `n` an integer >= 0: the full count of lifts live in that document now |
+| headers | none set by the bundle: a string body is CORS-simple (`text/plain`), so no preflight is sent; parse the body whatever its content type |
+| answer | **204**, no body. Any non-2xx (or a rejected fetch) makes the bundle stop reporting for that document |
+| when | after a lift is established, when a handle is disposed, and from every `cancelAll()` (even with nothing live: the answer to a browser that asked is then 0) |
+| order | one request at a time per document; the last to arrive carries the current count |
+
+What the browser must do:
+
+- Serve the host **to the lift world only** (`isolated_world_origin`, the same gate as `caps` / `lift`),
+  ahead of request validation like the other lift-world hosts (0334).
+- Key the report by the **requesting frame** (the factory is per frame): the payload carries no identity.
+  A document that goes away (navigation, frame removal) reports nothing more; drop its count then.
+- Treat `n > 0` as "this frame is converting" and `n == 0` as "this frame converts nothing". It is the
+  bundle's lifts only: a `dxr-lift` the page set itself is not counted.
+- Read `__dxrLift.convertState === true` before relying on reports; an older bundle never sends them.
+
+The bundle tolerates a browser that does not serve the host: one console line, no retry.
+
+## 5. Unverified until the first box build
 
 - The lift world's `GET displayxr-lift://caps` / `POST lift/gaussians` from the bundle: these are main-world-gated by
   `isolated_world_origin` exactly as before.
