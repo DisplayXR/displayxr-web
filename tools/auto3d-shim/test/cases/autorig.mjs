@@ -27,6 +27,38 @@ const pollRig = (ms, until) => new Function(`return (async () => {
     pz: rig && rig.position && rig.position.z * (R && R.rigNow && R.rigNow.k || 1), diopters: rig && rig.convergenceDiopters, scale: R && R.rigScale, waited: Math.round(performance.now() - t0) };
 })();`);
 
+// A BACKGROUND TAB (v0.9.6), simulated in the page: from the moment the conversion is live (holdAfter 2-view frames),
+// document.hidden reads true (one visibilitychange), and NO animation frame runs, the page's or the session's (the
+// fake session rides window.requestAnimationFrame, which this wraps; the callbacks requested meanwhile are queued),
+// for holdMs; then the document is visible again and the queued callbacks run in the next frame. Timers keep running
+// (a background tab's are throttled, not stopped): the page's own load callback lands inside the hold.
+// Logs '[bg-hold] hidden at <ms>' / '[bg-hold] shown at <ms>' (the page's clock).
+function bgHold(holdMs, holdAfter = 20) {
+  return (page) => page.evaluateOnNewDocument(`(() => {
+    const raf = window.requestAnimationFrame.bind(window);
+    let held = null;
+    window.requestAnimationFrame = (cb) => { if (held) { held.push(cb); return 0; } return raf(cb); };
+    const vis = () => (held ? 'hidden' : 'visible');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !!held });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: vis });
+    const poll = setInterval(() => {
+      let R = null;
+      try { const S = window.__dxrAuto3D && window.__dxrAuto3D.state(); R = S && S.renderers.find((x) => x.active); } catch (e) { R = null; }
+      if (!R || !(R.stats && R.stats.twoView > ${holdAfter})) return;
+      clearInterval(poll);
+      held = [];
+      console.log('[bg-hold] hidden at ' + Math.round(performance.now()));
+      document.dispatchEvent(new Event('visibilitychange'));
+      setTimeout(() => {
+        const q = held; held = null;
+        console.log('[bg-hold] shown at ' + Math.round(performance.now()));
+        document.dispatchEvent(new Event('visibilitychange'));
+        raf((t) => { for (const cb of q) cb(t); });
+      }, ${holdMs});
+    }, 25);
+  })();`);
+}
+
 export function rigCase(id, name, url, want, why, extra) {
   const x = extra || {};
   const until = x.until || `R.rigScale && R.verdict && S.rigMode === ${JSON.stringify(want)}`;
@@ -74,6 +106,33 @@ export default function cases({ P, NEW }) {
       { fovDeg: 30, verdict: { object: false, like: true }, glass: 'camera' }),
     // Not an object.
     rigCase('rig-follow', 'the orbit target drifts through the world (a follow camera): not an object', TT + '?follow=1', 'camera', 'target moves', { fovDeg: 30, verdict: { object: false, like: false }, glass: 'none', ms: 16000 }),
+    // A BACKGROUND TAB (v0.9.6, panel 2026-12-04: the three.js glTF loader sample opened in a background tab and shown
+    // later went to the camera rig, 'the camera target moves'). The page goes live, the tab is hidden for 14 s (no
+    // frame runs), the model loads meanwhile (the subject appears and the orbit target changes ONCE, 3.6 -> 6.0 units),
+    // and the first frame after it is shown sees that change. Observed time only (T.settleGapMs): the hidden 14 s are
+    // not counted, the one change settles, a simple object. Off: every clock is 14 s old, the wait for a moving target
+    // to rest (T.settleMoveMs) has expired, and the change is 'a target that moves' (0.9.5).
+    ...[['rig-bg-load', true], ['rig-bg-load-off', false]].map(([id, on]) => {
+      const c = rigCase(id, on ? 'product viewer whose model loads while its tab is in the background (one target change, seen when shown): a simple object -> display rig'
+        : 'A/B settleGapMs 0: the test\'s clocks run through the hidden time, the one change reads as a moving target (0.9.5)',
+      TT + '?bgLoad=2000', on ? 'display' : 'camera', on ? 'a simple object' : 'the camera target moves',
+      { fovDeg: 30, verdict: on ? { object: true, like: true } : { object: false, like: false }, glass: on ? 'display' : 'none', ms: 16000, before: bgHold(14000), cfg: on ? {} : { settleGapMs: 0 } });
+      const check = c.check;
+      c.check = (r, t) => {
+        check(r, t);
+        const at = (re) => { const l = r.log.find((x) => re.test(x)); return l ? +/(\d+)\s*$/.exec(l)[1] : null; };
+        const hid = at(/\[bg-hold\] hidden at/), shown = at(/\[bg-hold\] shown at/), v = r.probe && r.probe.verdict;
+        t('the tab was hidden for 14 s after the conversion went live', hid > 0 && shown - hid >= 13900, JSON.stringify({ hid, shown }));
+        const tests = r.log.filter((l) => /object test: /.test(l));
+        t('one verdict, after the tab was shown', tests.length === 1, tests.join(' | ') || 'none');
+        if (on) t('the hidden time was not counted (verdict gapMs >= 13.9 s)', v && v.gapMs >= 13900, JSON.stringify(v));
+        else t('the clocks ran through it (gapMs 0)', v && !v.gapMs, JSON.stringify(v));
+      };
+      return c;
+    }),
+    // ... and a target that KEEPS moving after the hidden time is still one: the follow camera, hidden the same way.
+    rigCase('rig-bg-follow', 'the follow camera, its tab hidden for 14 s after it went live: still not an object', TT + '?bgLoad=2000&follow=1', 'camera', 'the camera target moves',
+      { fovDeg: 30, verdict: { object: false, like: false }, glass: 'none', ms: 20000, before: bgHold(14000) }),
     rigCase('rig-auto-orbit', 'three.js OrbitControls whose target is off the subject (camera close to the scene): not an object', 'three-orbit.html', 'camera', 'object test: not an object', { glass: 'none' }),
     rigCase('rig-auto-pc-orbit', 'PlayCanvas CameraControls focusPoint off the subject: not an object', 'pc-orbit.html', 'camera', 'object test: not an object', { glass: 'none' }),
     rigCase('rig-auto-estimator', 'model on a floor, NO page target (the estimator), seen from outside: a simple object -> display rig', 'three-walk.html?scene=model&cam=still', 'display', 'an object seen from outside',
