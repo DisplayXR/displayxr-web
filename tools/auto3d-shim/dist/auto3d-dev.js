@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.5 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.6 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -612,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.5'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.6'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -662,6 +662,7 @@ function dxrCore(cfg, cap, S) {
     settleMoveMs: 12000, // ... and while the camera target still moves (an intro, an easing convergence), up to this long (v0.9.2)
     glReplayHistory: true, // GL level: in a replay, a temporal pass's history is this frame's picture (historySub, v0.9.2; false: A/B)
     settleHoldMs: 90000, // ... unless the adapter's surface read is still under way (ad.surfacePending: progressing): held up to this long (v0.9.2)
+    settleGapMs: 250,
     objFitMax: 1.3,      // the subject's radius about the target is at most this x the frame's half-size there ...
     objFitMin: 0.08,     // ... at least this x (a speck is not the point of the page) ...
     objStandoff: 1.2,    // ... and the camera stands at least this x that radius from the target
@@ -1523,6 +1524,14 @@ function dxrCore(cfg, cap, S) {
   function objectVerdict(st) {
     const V = st.verdict || (st.verdict = { t0: now(), set: null, since: 0, tgt: null, moved: false, done: null });
     if (V.done) return V.done;
+    const tl = now(), gap = V.lastAt ? tl - V.lastAt : 0;
+    V.lastAt = tl;
+    if (+T.settleGapMs > 0 && gap > 0 && (gap > +T.settleGapMs || document.hidden)) {
+      V.t0 += gap; V.since += gap;
+      if (V.tgtAt) V.tgtAt += gap;
+      if (V.moveT0) V.moveT0 += gap;
+      V.gapMs = (V.gapMs || 0) + gap;
+    }
     const finish = (object, like, why) => {
       V.done = { object, like, why };
       st.objLike = like;
@@ -3489,7 +3498,7 @@ function dxrDev(core, ctl) {
           real: [realW(st.canvas), realH(st.canvas)],
           eye: st.R ? [st.R.eyeW, st.R.eyeH] : null,
           active: st.active, pending: !!(st.pending || st.armed), haveViews: st.haveViews, eyesOn: !!st.eyesOn, noDisplay: !!(st.nd || st.noDisplay),
-          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, nearGuard: st.ng ? { k: st.ng.k, to: st.ng.to, z: st.ng.z, inFrame: st.ng.inFrame || 0 } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, focus: st.ovl && st.overlayTracked ? st.ovl.r : 1, labels: st.ovl ? st.ovl.n || 0 : 0, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
+          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0), gapMs: Math.round(st.verdict.gapMs || 0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, nearGuard: st.ng ? { k: st.ng.k, to: st.ng.to, z: st.ng.z, inFrame: st.ng.inFrame || 0 } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, focus: st.ovl && st.overlayTracked ? st.ovl.r : 1, labels: st.ovl ? st.ovl.n || 0 : 0, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
           rig: st.active ? JSON.parse(JSON.stringify(st.rig)) : null, releasing: !!st.releasing, lifted: st.lifted || null,
           pivot: st.piv ? { t: [...st.piv.t], c: [...st.piv.c], d: st.piv.d } : null,
           eyeAt: st.eyeAt ? Array.from(st.eyeAt) : null, // eye 0's world position, as last composed by the adapter
