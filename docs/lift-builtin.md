@@ -27,9 +27,11 @@ The source is in [`tools/lift-builtin/`](../tools/lift-builtin/).
 | `setLiftState(state)` | The browser's coarse state push (`waiting` \| `ready` \| `unavailable`); see *Waiting is not a failure*. |
 | `convertMain(mediaType = 'video', hint)` → same as `convertAt` | Converts this document's **main** video (or `'image'`) with no pick point, or toggles it back off. It is for a browser command that works where a page cancels `contextmenu` (bilibili), where an overlay makes Chromium's menu a page menu (iqiyi), or where the player sits in a frame. The main media is picked by `findMainMedia`: the document and its open shadow roots (nested, up to 4 deep), on-screen and content-sized, then playing first, a long or live stream (> 60 s) over a short clip such as an ad, then the largest on-screen area. Extra reason: `no-media-in-document`. A frame has its own `__dxrLift`, so the browser asks each frame. |
 | `mainMedia(mediaType = 'video')` → `{found, element?, area?, playing?, encrypted?, lifted?, duration?}` | What `convertMain` would pick, without converting. It is flat JSON (strings, numbers, booleans) that the browser can read across the isolated-world boundary. `element` is the tag name and `duration` is in seconds (-1 = live, 0 = unknown). The browser calls it in every frame, then `convertMain` in the frame with the largest playing result. |
-| `cancelAll()` | Removes every lift and restores the elements. |
+| `cancelAll()` | Removes every lift and restores the elements, then reports the count (0) to the browser — also when nothing was live. |
 | `status()` | Returns a plain-data snapshot for DevTools: version, worker mode, the last caps, the pushed state, and each lift's state and `stats`. It exposes no handles and no elements. |
 | `version` | `<SDK version>+<short commit>` (a `.dirty` suffix marks an uncommitted tree). |
+| `liveStills` | `true`: `convertAt` honours `hint.mode === 'live'` for a picture. |
+| `convertState` | `true`: the bundle reports its live-lift count to the browser (`POST displayxr-lift://convert`, see *Convert state* below). A browser reads it to tell this bundle from an older one that never reports. |
 
 `lift(el, { ui: 'builtin', native: caps, ownLiftAttr: true })` does everything else: live 3D while a
 video plays (the browser converts it), explore on an explicit *Explore* or for a still, and the chip with
@@ -63,6 +65,47 @@ the lift: the browser reports it when the runtime has no lift at all, or when an
 spec ≤ 3, or one with no provider) has not come up within the browser's wait budget; a lift that never
 reached READY is then removed and the element is the page's own 2D element.
 
+**The chip stays up while it waits.** In native mode the chip auto-hides 2.5 s after the last pointer
+activity over the element. While the label shows "Starting 3D…" (the state is `waiting` and the lift
+is live), it is held visible instead: nothing is converted yet, so the chip is the only sign that the
+conversion is coming. The hold ends when the converter is READY (`setLiftState('ready')`) or the lift
+fails; the 2.5 s countdown starts then. Keyboard focus in the chip is a separate hold, so focus leaving
+it does not end the wait's.
+
+**Following the player.** A lift started by `convertMain` is a request for "this player in 3D": when
+the page takes that `<video>` out of the document (a pre-roll ends, the next item starts in a new
+element), the built-in converts the document's next main video in its place, looking for it for up to
+8 s. The count below stays at 1 over the gap. The chip's Exit, a second `convertMain`, and `cancelAll`
+end the following; `convertAt` never follows.
+
+**`lost`.** A report of 0 carries `"lost": true` when the lifts ended by themselves: the following
+above gave up because the player's video went away and no other came (a player that then draws to a
+canvas, or keeps its video where the built-in cannot reach it). Exit, a toggle-off and `cancelAll`
+never send it. The browser may then convert the player another way instead of ending the tab's
+Convert; a browser that ignores the field behaves as before.
+
+**Convert state.** The browser keeps one "Convert to 3D" state per tab, which its shortcut, its app menu
+and its context menu all read. It learns this document's part of it from the bundle:
+
+```
+POST displayxr-lift://convert
+body: {"lifts": <integer >= 0>}      JSON text; no custom headers (CORS-simple, no preflight)
+answer: 204
+```
+
+- **When.** After a lift is established (`convertAt` / `convertMain` resolved `action: 'lifted'`), when a
+  handle is disposed (the chip's *Exit*, a toggle-off, an eviction past `maxStreams`, a lift dropped on
+  `unavailable`, the element leaving the document), and from every `cancelAll()`.
+- **What.** The full count of handles live in this document (`status().lifts.length`), never a delta. A
+  handle that failed but still shows its error chip counts until it is dismissed.
+- **Order.** One request at a time; a report made while one is in flight is sent once after it, with
+  the count at that moment, so the last request to arrive always carries the current count.
+- **Identity.** None in the payload: the browser serves the host to the lift world only and keys the
+  report by the frame that sent it.
+- **Older browser.** A browser that does not serve the host fails the request (a rejection or a non-2xx
+  answer). The first failure logs one console line in the lift world and turns reporting off for the
+  document; nothing throws and nothing is retried.
+
 ## Browser hosting
 
 **Runtime files** come from the pak as `displayxr-lift://runtime/<file>`. Anyone may request them. The
@@ -73,7 +116,7 @@ either is a stale bundle and answers 404.)
 
 **The lift endpoints** answer **only requests from the lift world** (`isolated_world_origin`):
 `displayxr-lift://caps`, `displayxr-lift://lift/depth` and `displayxr-lift://lift/gaussians`
-(docs/lift.md § Vendor modules).
+(docs/lift.md § Vendor modules), and `displayxr-lift://convert` (the Convert state report above).
 
 **The world's CSP** is `script-src 'self' displayxr-lift: 'wasm-unsafe-eval'; object-src 'none';
 connect-src displayxr-lift: https:`. It has no `unsafe-eval`, no `data:` or `blob:` fetch, and no `blob:`
@@ -134,7 +177,9 @@ repo) and `scripts/stage-lift-resources.sh` (run by `scripts/build.sh` and the W
 ## Test
 
 `npm test` covers the SDK's pure parts (`test/lift-*.test.mjs`: the native module client, the state
-machine, the chip, placement, explore orbit, SOG export, the built-in's decision rule). The GPU
+machine, the chip and its waiting hold, placement, explore orbit, SOG export, the built-in's decision
+rule, and the Convert state report — `test/lift-builtin-report.test.mjs` loads the real `entry.js`
+with `lift()` replaced through the `__dxrLiftConfig.lift` test hook). The GPU
 runners (`test/lift-native.run.mjs`, `test/lift-explore-gpu.run.mjs`)
 need a GPU browser and are run by hand.
 

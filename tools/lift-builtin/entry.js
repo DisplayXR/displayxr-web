@@ -6,14 +6,21 @@
 //
 //     __dxrLift.convertAt(x, y, 'image'|'video'|'canvas')   // x,y: visual-viewport CSS px
 //
-// It exposes exactly `globalThis.__dxrLift = { convertAt, cancelAll, setLiftState, status, version,
-// liveStills }` (frozen).
+// It exposes exactly `globalThis.__dxrLift = { convertAt, convertMain, mainMedia, cancelAll,
+// setLiftState, status, version, liveStills, convertState }` (frozen).
 //
 // LIVE STILLS. convertAt's 4th argument may carry `mode: 'live'` (browser patch 0459+): a picture
 // is then converted IN PLACE by the browser on the runtime's live stream, exactly like a video, and
 // gets the same chip (Explore / Exit) — instead of going straight to the explore view. Convert and
 // explore are separate: Explore on the chip is the explicit way into the splat view. `liveStills:
 // true` advertises the option, so a browser can tell this bundle from an older one that ignores it.
+//
+// CONVERT STATE. The browser keeps one "Convert to 3D" state per tab (its shortcut, app menu and
+// context menu read it). This bundle tells it how many lifts are live in this document — after a
+// lift is established, when a handle is disposed (the chip's Exit, a toggle-off, an eviction) and
+// from cancelAll — with `POST displayxr-lift://convert {"lifts": n}` (report.js has the contract).
+// `convertState: true` advertises it. A browser that does not serve the host costs one console
+// line, once.
 // Everything else — the SDK, the PlayCanvas engine slice — lives in this IIFE's closure. (The real isolation is
 // Chromium's: isolated worlds share the DOM, never the JS heap, so page script cannot reach even
 // `__dxrLift`.)
@@ -37,14 +44,16 @@
 // never came up) a lift that never reached READY is removed.
 //
 // Test hook: `globalThis.__dxrLiftConfig = { schemeMap: { 'displayxr-lift://': 'http://…/' }, workers:
-// 'worker'|'main-thread' }` set BEFORE the bundle runs rewrites those prefixes
-// (tools/lift-builtin/test/). The browser never sets it.
+// 'worker'|'main-thread', lift: <stand-in for lift()> }` set BEFORE the bundle runs rewrites those
+// prefixes, forces the worker mode, and (unit tests only: test/lift-builtin-report.test.mjs) replaces
+// lift() with a fake handle factory. The browser never sets it.
 
 import { lift } from '../../js/lift/lift.js';
 import { liftCapabilities } from '../../js/lift/native.js';
 import { resolveMediaAt, findMainMedia } from '../../js/lift/placement.js';
 import { probeWorkers, workerState, forceWorkerMode } from './workers.js';
 import { decideLift, LIFT_STATES } from './decide.js';
+import { createConvertReporter } from './report.js';
 
 /* global __DXR_LIFT_VERSION__ */
 const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ : 'dev';
@@ -61,6 +70,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     return u;
   };
   if (cfg.workers) forceWorkerMode(cfg.workers);
+  const liftImpl = typeof cfg.lift === 'function' ? cfg.lift : lift;
 
   const nativeFetch = map
     ? (input, init) => G.fetch(typeof input === 'string' ? rewrite(input) : input, init)
@@ -68,6 +78,33 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
 
   /** element → handle. Up to caps.maxStreams conversions at a time (oldest evicted first). */
   const lifts = new Map();
+  // The browser's tab-level Convert state follows this count (report.js). Fire-and-forget.
+  // MAIN FOLLOW. A lift started by convertMain (the browser's command, no pick point) is a request
+  // for "this player in 3D", not for one element: players replace the <video> element between
+  // clips (a pre-roll, the next item), the old element leaves the document and its lift ends with
+  // it. While following, the next main video is converted in its place, and the count reported to
+  // the browser stays up over the gap so the tab's Convert state does not blink off. The chip's
+  // Exit, a toggle-off and cancelAll end the following.
+  const FOLLOW_MS = 8000;
+  const FOLLOW_POLL_MS = 250;
+  let follow = null; // null | { type, mode, hint, el }
+  let seekTimer = null;
+  let seeking = false;
+  // Set when the following gave up (the player's video went away and no other came): the next
+  // report of 0 carries `lost: true`. Cleared by that report and by anything the user does.
+  let lostMain = false;
+  const reporter = createConvertReporter({
+    count: () => lifts.size + (seeking ? 1 : 0),
+    lost: () => {
+      const l = lostMain;
+      lostMain = false;
+      return l;
+    },
+    fetch: nativeFetch,
+  });
+  const report = () => {
+    reporter.report();
+  };
   let lastCaps = null;
   let chain = Promise.resolve();
 
@@ -89,10 +126,70 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     return el;
   }
 
+  function stopFollow() {
+    follow = null;
+    lostMain = false;
+    if (seekTimer !== null) G.clearTimeout(seekTimer);
+    seekTimer = null;
+    seeking = false;
+  }
+
+  /** The followed element left the document: convert the next main video when one shows up. */
+  function seekNext() {
+    if (seeking || !follow) return;
+    const f = follow;
+    const t0 = Date.now();
+    seeking = true;
+    const giveUp = () => {
+      if (follow === f) {
+        follow = null;
+        lostMain = true;
+      }
+      seeking = false;
+      seekTimer = null;
+      report();
+    };
+    const poll = () => {
+      seekTimer = null;
+      if (follow !== f) return giveUp();
+      let next = null;
+      try {
+        next = findMainMedia(f.type, document);
+      } catch {
+        next = null;
+      }
+      const usable = next && next !== f.el && next.isConnected !== false && !lifts.has(next) && !(next.tagName === 'VIDEO' && next.mediaKeys);
+      if (!usable) {
+        if (Date.now() - t0 >= FOLLOW_MS) return giveUp();
+        seekTimer = G.setTimeout(poll, FOLLOW_POLL_MS);
+        return;
+      }
+      chain = chain
+        .then(async () => {
+          if (follow !== f) return;
+          const r = await liftElement(next, await decide(f.hint), f.mode);
+          if (r && r.ok) f.el = next;
+          else if (follow === f) {
+            follow = null;
+            lostMain = true;
+          }
+        })
+        .catch(() => {
+          if (follow === f) follow = null;
+        })
+        .then(() => {
+          seeking = false;
+          report();
+        });
+    };
+    seekTimer = G.setTimeout(poll, FOLLOW_POLL_MS);
+  }
+
   function removeHandle(el) {
     const h = lifts.get(el);
     lifts.delete(el);
     if (h) try { h.remove(); } catch { /* already gone */ }
+    report();
   }
 
   /** The browser's last pushed coarse state (null until the first push). */
@@ -136,13 +233,19 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     const el = findMainMedia(mediaType || 'video', document);
     if (!el) return { ok: false, reason: 'no-media-in-document' };
     if (lifts.has(el)) {
+      stopFollow();
       removeHandle(el);
       return { ok: true, action: 'removed' };
     }
     if (el.tagName === 'VIDEO' && el.mediaKeys) return { ok: false, reason: 'encrypted-media' };
     if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
-    return liftElement(el, await decide(hint), mode);
+    const r = await liftElement(el, await decide(hint), mode);
+    if (r.ok && el.tagName === 'VIDEO') {
+      stopFollow();
+      follow = { type: mediaType || 'video', mode, hint, el };
+    }
+    return r;
   }
 
   async function liftElement(el, caps, mode) {
@@ -162,7 +265,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
       // ownLiftAttr: the built-in owns the element's lift state by definition — the browser's menu
       // (lift_trigger.cc) sets dxr-lift="auto" BEFORE this runs, and restoring that on Exit /
       // toggle-off left the element converting with no handle (a second Convert double-converted).
-      h = await lift(el, { ui: 'builtin', native: caps, ownLiftAttr: true, ...(mode ? { mode } : {}) });
+      h = await liftImpl(el, { ui: 'builtin', native: caps, ownLiftAttr: true, ...(mode ? { mode } : {}) });
     } catch (e) {
       return { ok: false, reason: 'lift-failed: ' + ((e && e.message) || e) };
     }
@@ -170,8 +273,17 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     // A push that arrived while lift() was being set up wins over the pick-time answer.
     if (pushedState && pushedState !== h.liftState && h.setLiftState) h.setLiftState(pushedState);
     if (h.liftState === 'ready') sawReady.set(el, true);
-    h.on('statechange', ({ state }) => {
-      if (state === 'disposed' && lifts.get(el) === h) lifts.delete(el);
+    report(); // established: the browser's tab state is "converting" from now on
+    h.on('statechange', ({ state, reason }) => {
+      if (state !== 'disposed') return;
+      if (lifts.get(el) === h) lifts.delete(el);
+      // The followed element left the document (the player replaced it): look for the next one.
+      // Anything else that ends it (the chip's Exit, a toggle-off, an eviction) ends the following.
+      if (follow && follow.el === el) {
+        if (reason === 'disconnected') seekNext();
+        else stopFollow();
+      }
+      report(); // the chip's Exit, a toggle-off, an eviction: the browser's tab state follows
     });
     h.on('error', ({ error, fatal }) => {
       if (fatal) console.warn('[DisplayXR lift]', (error && error.message) || error);
@@ -201,6 +313,8 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     version: VERSION,
     /** convertAt honours `hint.mode === 'live'` for a picture (in place + chip, not explore). */
     liveStills: true,
+    /** The live-lift count is reported to the browser (`POST displayxr-lift://convert`, report.js). */
+    convertState: true,
     /**
      * Convert the media under (x, y) — visual-viewport CSS px — or turn it back if it is already
      * converted. Calls are serialised. Resolves {ok, reason?, action?}; never rejects.
@@ -239,7 +353,9 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     },
     /** Remove every lift in this document (elements are restored). */
     cancelAll() {
+      stopFollow();
       for (const el of [...lifts.keys()]) removeHandle(el);
+      report(); // also when there was nothing to remove: the browser asked, so answer with 0
     },
     /** Plain-data snapshot for diagnostics (no handles, no elements). */
     status() {

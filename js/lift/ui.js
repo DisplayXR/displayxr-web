@@ -10,7 +10,10 @@
 //
 // Auto-hide (`autoHideMs`, lift.js defaults it ON in native mode): the chip fades out after
 // `autoHideMs` without pointer activity over the element (or the chip) and comes back on the next
-// move/press, so the picture stays clean while it is viewed.
+// move/press, so the picture stays clean while it is viewed. While the browser's converter is
+// still warming ("Starting 3D…" + spinner) the chip is held visible: the conversion was asked for
+// and nothing is converted yet, so the chip is the only sign that it is coming. The hold ends when
+// the converter is READY or the lift fails; the quiet-period countdown starts only then.
 
 const CSS = `
 .chip{position:absolute;top:8px;right:8px;display:flex;gap:4px;align-items:center;
@@ -89,9 +92,10 @@ export function shieldInput(target, o = {}) {
 }
 
 /**
- * The auto-hide timer, DOM-free (unit-tested): `poke()` shows and restarts the countdown, `hold(on)`
- * pins it visible (keyboard focus inside the chip), `onChange(visible)` fires on every flip.
- * `ms <= 0` disables it (always visible).
+ * The auto-hide timer, DOM-free (unit-tested): `poke()` shows and restarts the countdown,
+ * `hold(on, reason)` pins it visible while ANY reason holds it (`'focus'`: keyboard focus inside the
+ * chip, the default; `'waiting'`: the converter is warming), `onChange(visible)` fires on every flip.
+ * Releasing the last reason re-arms the countdown. `ms <= 0` disables it (always visible).
  * @param {{ms:number, onChange:(visible:boolean)=>void, setTimer?:Function, clearTimer?:Function}} o
  */
 export function createAutoHide(o) {
@@ -100,6 +104,7 @@ export function createAutoHide(o) {
   const clearTimer = o.clearTimer || ((id) => clearTimeout(id));
   let visible = true;
   let held = false;
+  const holds = new Set();
   let timer = null;
   const set = (v) => {
     if (v === visible) return;
@@ -131,12 +136,19 @@ export function createAutoHide(o) {
       set(true);
       arm();
     },
-    /** Pin visible (true) — e.g. a chip button has keyboard focus — or release the pin (false). */
-    hold(on) {
-      held = !!on;
+    /** Pin visible (true) — e.g. a chip button has keyboard focus — or release the pin (false).
+     *  Pins are per `reason`: the chip stays pinned until every reason has released it. */
+    hold(on, reason = 'focus') {
+      if (on) holds.add(reason);
+      else holds.delete(reason);
+      held = holds.size > 0;
       set(true);
       if (held) stop();
       else arm();
+    },
+    /** True while any reason pins it visible. */
+    get held() {
+      return held;
     },
     dispose() {
       stop();
@@ -298,6 +310,16 @@ export function createChip(root, actions, opts = {}) {
     };
     auto.poke(); // visible at mount, hides after the first quiet period
   }
+  // The waiting hold: pinned visible exactly while the label shows "Starting 3D…" (waiting AND
+  // live), released on READY (setWaiting(false)), on failure (state 'error') or on any other state.
+  // Only a change is applied, so a render never re-shows a chip the user let hide.
+  let waitHeld = false;
+  const syncWaitHold = () => {
+    const want = waiting && state === 'live';
+    if (want === waitHeld) return;
+    waitHeld = want;
+    if (auto.enabled) auto.hold(want, 'waiting');
+  };
 
   return {
     el: chip,
@@ -311,6 +333,7 @@ export function createChip(root, actions, opts = {}) {
       if (!(s === 'loading' || s === 'freezing' || s === 'lifting')) progress = note = null;
       render();
       if (changed && auto.enabled) auto.poke(); // a new state is feedback: show it briefly
+      syncWaitHold();
     },
     /** A long action in flight (only 'download' today): disables its button, relabels it. */
     setBusy(what, on) {
@@ -324,6 +347,7 @@ export function createChip(root, actions, opts = {}) {
       waiting = v;
       render();
       if (auto.enabled) auto.poke();
+      syncWaitHold();
     },
     /** Whether a converter that makes Gaussians exists: Explore is shown only when it does. With
      *  `on` false and a `reason`, Explore stays visible but greyed out, the reason its tooltip. */
