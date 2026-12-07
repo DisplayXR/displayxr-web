@@ -3,11 +3,15 @@
 The SDK's defaults already give comfortable, real-looking 3D. These rules cover the mistakes seen
 on real panels; everything else about how your scene looks is your call.
 
-1. **The subject straddles the glass: about a quarter in front, the rest just behind. Keep the
-   viewer's placement, and frame the first view.** Put the glass (z = 0) through the subject so a
-   little of it comes out and most of it sits just behind, at its real proportions (no
-   exaggeration). For a mesh, "a quarter" is measured on its surface: `addModel` puts the screen
-   plane at the surface's 75th-percentile depth toward the viewer, turns the model about the
+1. **The subject straddles the glass: about a third of its depth in front, two thirds behind.
+   Keep the viewer's placement, and frame the first view.** Put the glass (z = 0) through the
+   subject so part of it comes out and most of it sits just behind, at its real proportions (no
+   exaggeration). Aim for that split inside the comfort limits; a subject wholly behind the
+   glass is a choice to make on purpose (under a 2D UI, say), not a default, and reads timid. When
+   a check says the front is past its limit, shrink or move the subject back only until it is back
+   inside: don't overshoot into all-behind. For a mesh, `addModel` measures the split on its
+   surface and keeps a quarter of the surface in front: it puts the screen plane at the surface's
+   75th-percentile depth toward the viewer, turns the model about the
    surface's median and fits it from trimmed extents, so a thin tail or antenna moves neither its
    size nor its depth ([authoring-inline-3d.md § How addModel frames a model](authoring-inline-3d.md#how-addmodel-frames-a-model)).
    `addSplat` and `SceneViewer.fitTo(center, extent)` centre the subject's robust centre on the
