@@ -30,7 +30,8 @@
 // Lifecycle (view): hidden | offer (outlined; click -> on) | live (green dot; amber after 1 s without
 // 2-view frames (debounced in the core: eyesOffMs / eyesOnMs), while ramping, or while the frame-rate
 // guard waits to retry; expanded for 3 s from its first appearance) | nodisplay (outlined, tooltip
-// "3D display not available to this window"; click opens the menu) | off (outlined; expanded 5 s after a turn-off).
+// "3D display not available to this window"; click opens the menu) | win2d (outlined, the browser's window 2D/3D
+// switch put this window in 2D; tooltip says so; click opens the menu) | off (outlined; expanded 5 s after a turn-off).
 // The live moment keys off the cover drop OR layerAt + holdMs, whichever comes first (risk R6: with
 // nobody seated the cover can stay up indefinitely).
 function dxrChip(ctl, S) {
@@ -41,6 +42,7 @@ function dxrChip(ctl, S) {
   const PILL_W = 38, CARET_W = 22;            // + 2 px border = 40 collapsed, 62 expanded (<= 64)
   const H_FINE = 24, H_COARSE = 44;           // + border, inside 28 / 44
   const NO_DISPLAY = '3D display not available to this window';
+  const WINDOW_2D = 'This window is in 2D. Ctrl+Shift+1 brings 3D back';
   const LIVE_EXPAND_MS = 3000, OFF_EXPAND_MS = 5000, FS_IDLE_MS = 3000, IDLE_TICK_MS = 500, HIT_EVERY = 30;
   const mq = (q) => { try { return matchMedia(q); } catch (e) { return { matches: false, addEventListener() {} }; } };
   const coarseMq = mq('(pointer: coarse)');
@@ -212,7 +214,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
       e.preventDefault();
       if (view === 'live') ctl.setEnabled(false);
       else if (view === 'off' || view === 'offer') ctl.setEnabled(true);
-      else if (view === 'nodisplay') openMenu(); // nothing to switch on here: the menu still offers "3D on this site"
+      else if (view === 'nodisplay' || view === 'win2d') openMenu(); // nothing to switch on here: the menu still offers "3D on this site"
     });
     caret.addEventListener('click', (e) => { const drag = down && down.moved; down = null; if (!drag) toggleMenu(); });
     pill.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(); });
@@ -320,6 +322,8 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     if (st.retrying) return st.enabled ? 'live' : 'off';
     // Live but no display for this window (a second browser instance, or no display behind the layer).
     if (st.state === 'flat' && st.reason === 'no-display') return st.enabled ? 'nodisplay' : 'off';
+    // The window is in 2D (the browser's window 2D/3D switch): the site is still on, nothing is converted.
+    if (st.state === 'flat' && st.reason === 'window-2d') return st.enabled ? 'win2d' : 'off';
     // Back on, on a canvas that was live before (the browser's switch, or this pill): the pill stays, amber, while the
     // page comes back (status.resuming, T.resumeMs), instead of hiding until the cover drops.
     if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.state === 'idle' || st.waiting)) return 'live';
@@ -347,7 +351,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     }
     if (next !== 'hidden' && !build()) return;
     observe(next !== 'hidden' ? st.canvas : null);
-    idle(next === 'offer' || next === 'off' || next === 'nodisplay' || !!st.retrying); // no session loop (or not one we can count on): poll the placement
+    idle(next === 'offer' || next === 'off' || next === 'nodisplay' || next === 'win2d' || !!st.retrying); // no session loop (or not one we can count on): poll the placement
     if (menuOpen) syncMenu();
     render();
     place();
@@ -370,9 +374,10 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     wrap.classList.toggle('exp', menuOpen || hovering || now() < expandedUntil);
     setA(dot, 'class', 'dot ' + (!on ? 'o' : s.tracking && !s.ramping && !s.retrying ? 'g' : 'a'));
     setA(pill, 'aria-pressed', String(on));
-    const nd = view === 'nodisplay';
-    setA(pill, 'aria-label', nd ? NO_DISPLAY : on ? '3D view: on. Turn off for this site' : view === 'offer' ? '3D view available. Turn on for this site' : '3D view: off. Turn on for this site');
-    if (nd) setA(wrap, 'title', NO_DISPLAY); else if (wrap.hasAttribute('title')) wrap.removeAttribute('title');
+    const nd = view === 'nodisplay' || view === 'win2d';
+    const ndText = view === 'win2d' ? WINDOW_2D : NO_DISPLAY;
+    setA(pill, 'aria-label', nd ? ndText : on ? '3D view: on. Turn off for this site' : view === 'offer' ? '3D view available. Turn on for this site' : '3D view: off. Turn on for this site');
+    if (nd) setA(wrap, 'title', ndText); else if (wrap.hasAttribute('title')) wrap.removeAttribute('title');
   }
 
   // ------------------------------------------------------------ placement + hit test

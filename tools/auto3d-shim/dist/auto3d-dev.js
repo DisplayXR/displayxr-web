@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.6 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.7 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -612,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.6'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.7'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -771,6 +771,7 @@ function dxrCore(cfg, cap, S) {
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
+  let winFlat = null;           // { session, canvas, layer, st, at, tries } while the window is in 2D (session: the watch session)
   let foreign = null;           // why we stood down for good in this document (the page owns inline-3D / XR)
   const engines = [];           // adapter names, for the HUD / console
 
@@ -917,7 +918,7 @@ function dxrCore(cfg, cap, S) {
     const t = now();
     guard.draw(st, t); // the page's 2D rate (the frame-rate guard's baseline)
     if (!on()) { if (!foreign && !owner) considerCandidate(st); return; }
-    if (foreign || owner || guard.tripped || guard.retrying || st.lifted) return;
+    if (foreign || owner || winFlat || guard.tripped || guard.retrying || st.lifted) return;
     if (t < st.nextTry) return;
     st.nextTry = t + 500;
     if (S.optedOut()) { standDownForGood(); notify(); return; } // <meta name="displayxr-auto3d" content="off">
@@ -974,6 +975,7 @@ function dxrCore(cfg, cap, S) {
       st.session = session;
       st.ref = await session.requestReferenceSpace('viewer');
       session.addEventListener('end', () => { if (st.session === session) stand(st, 'the inline-3d session ended'); });
+      session.addEventListener('renderingmodechange', () => modeChanged(st, session));
       st.armed = { at: now() };
       setTimeout(() => { if (st.armed) st.ad.flipIdle(st); }, 250);
     } catch (e) {
@@ -1067,6 +1069,7 @@ function dxrCore(cfg, cap, S) {
     guard.onFlip(st);
     st.drawnAt = 0; // the no-views timer starts at the first draw / replay on the SBS store from here
     if (!T.fakeViews) probeDisplay(st, st.layer); // fakeViews (tests) run where there is no display on purpose
+    modeChanged(st, st.session); // a window already in 2D when the page went live
     notify();
   }
   function stand(st, reason, opts) {
@@ -1100,8 +1103,100 @@ function dxrCore(cfg, cap, S) {
   }
   function closeLayer(st) {
     if (st.layer) { try { st.layer.close(); } catch (e) { /* ignore */ } st.layer = null; }
-    if (st.session) { const s = st.session; st.session = null; try { s.end().catch(() => {}); } catch (e) { /* ignore */ } }
+    if (st.session) {
+      const s = st.session; st.session = null;
+      try { s.end().catch(() => {}); } catch (e) { /* ignore */ }
+    }
   }
+  async function readFlat(layer) {
+    if (!layer || typeof layer.getRenderingModes !== 'function') return null;
+    let modes = null;
+    try { modes = await layer.getRenderingModes(); } catch (e) { return null; }
+    if (!Array.isArray(modes)) return null;
+    const active = modes.find((m) => m && m.isActive === true);
+    if (!active || !modes.some((m) => m && m.viewCount >= 2)) return null;
+    return active.viewCount === 1;
+  }
+  async function modeChanged(st, session) {
+    if (winFlat) return; // the watch session has its own listener
+    const layer = st.layer;
+    if (st.session !== session || !layer) return;
+    const flat = await readFlat(layer);
+    if (flat !== true || winFlat || st.session !== session || st.layer !== layer) return;
+    enterFlat(st);
+  }
+  function enterFlat(st) {
+    winFlat = { session: null, canvas: null, st, at: now(), tries: 0 };
+    info('the window is in 2D (the browser\'s window 2D/3D switch): back to the page\'s own picture until it is 3D again');
+    st.wasLive = st.wasLive || st.active;
+    if (st.active) turnOff(st, 'the window is in 2D');
+    else stand(st, 'the window is in 2D');
+    openWatch(winFlat);
+    notify();
+  }
+  async function openWatch(w) {
+    if (winFlat !== w || w.session) return;
+    const again = () => {
+      if (winFlat !== w) return;
+      if (++w.tries >= (T.watchTries || 40)) { leaveFlat('the mode could not be watched'); return; }
+      setTimeout(() => openWatch(w), 500);
+    };
+    if (owner || [...tracked].some((tw) => { const s = tw.deref(); return s && (s.session || s.releasing); })) { again(); return; }
+    let session = null;
+    try { session = await xrRequest('inline-3d'); } catch (e) { again(); return; }
+    if (winFlat !== w || w.session) { try { session.end().catch(() => {}); } catch (e) { /* ignore */ } return; }
+    let layer = null;
+    const c = document.createElement('canvas');
+    try {
+      c.width = 2; c.height = 1;
+      c.setAttribute('aria-hidden', 'true');
+      c.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:1px;pointer-events:none;margin:0;padding:0;border:0';
+      document.documentElement.appendChild(c);
+      layer = new XRDisplayLayer(session, c, { virtualDisplayHeight: 0.24 });
+    } catch (e) {
+      try { c.remove(); } catch (e2) { /* ignore */ }
+      try { session.end().catch(() => {}); } catch (e2) { /* ignore */ }
+      again(); return;
+    }
+    w.session = session; w.canvas = c; w.layer = layer;
+    const loop = () => { if (winFlat !== w || w.session !== session) return; try { session.requestAnimationFrame(loop); } catch (e) { /* ended */ } };
+    try { session.requestAnimationFrame(loop); } catch (e) { /* ignore */ }
+    const check = async () => {
+      const flat = await readFlat(layer);
+      if (winFlat === w && w.session === session && flat === false) leaveFlat('the display mode changed');
+    };
+    session.addEventListener('renderingmodechange', check);
+    session.addEventListener('end', () => { if (winFlat === w && w.session === session) leaveFlat('the watch session ended'); });
+    check(); // already back in 3D while the page was standing down
+  }
+  function closeWatch(w) {
+    const ws = w.session; w.session = null;
+    if (ws) { try { ws.end().catch(() => {}); } catch (e) { /* ignore */ } }
+    if (w.canvas) { try { w.canvas.remove(); } catch (e) { /* ignore */ } w.canvas = null; }
+    w.layer = null;
+  }
+  function leaveFlat(why) {
+    const w = winFlat;
+    if (!w) return;
+    winFlat = null;
+    closeWatch(w);
+    info(`the window left 2D (${why}): converting again`);
+    if (on() && +T.resumeMs > 0) { resumeUntil = now() + +T.resumeMs; clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); }
+    for (const tw of tracked) {
+      const st = tw.deref();
+      if (!st) continue;
+      st.nextTry = 0; st.tries = 0; st.lastWhy = null;
+      if (st.offTok) st.offTok = null; // a turn-off still fading does not stand any more
+      if (st.releasing) st.wakeOnRelease = true; else wake(st);
+    }
+    const o = owner;
+    if (o && o.active && !o.releasing) {
+      if (o.cover && o.cover.out) dropCover(o);
+      if (!o.cover && !o.coverForced && ((o.ramp && o.ramp.to === 0) || (!o.ramp && o.rigScale && rampK(o) < 1))) { o.outCoverDue = null; startRamp(o, 1); }
+    }
+    notify();
+  }
+
   function drew(st) {
     if (!st.active) return;
     if (st.binding) st.binding.drawn = true; // the SBS store holds a pair: the layer may follow (bindLayer)
@@ -2630,6 +2725,7 @@ function dxrCore(cfg, cap, S) {
     if (st && (st.pending || st.armed)) return { status: 'converting', engine: st.engine };
     if (!st && !candidate) { const lf = liftedNote(); if (lf) return { status: 'standdown', engine: lf.engine, reason: 'lifted' }; }
     if (!on()) return { status: site.decision === 'offer' && once === null ? 'offer' : 'off' };
+    if (!st && winFlat && lastTarget) return { status: 'flat', engine: lastTarget.engine, reason: 'window-2d' };
     if (!st && lastTarget && lastTarget.noDisplay) return { status: 'flat', engine: lastTarget.engine, reason: 'no-display' };
     const flat = flatNote();
     if (flat) return { status: 'flat', engine: flat.engine, reason: flat.flatReason };
@@ -2698,7 +2794,7 @@ function dxrCore(cfg, cap, S) {
     try { S.disarm(); } catch (e) { /* ignore */ }
   }
 
-  window.addEventListener('pagehide', () => { if (owner) stand(owner, 'pagehide'); });
+  window.addEventListener('pagehide', () => { if (owner) stand(owner, 'pagehide'); if (winFlat) { const w = winFlat; winFlat = null; closeWatch(w); } });
 
   const meta = {}; // per-engine facts adapters publish (three.js revision, PlayCanvas detection path, …)
   const core = {
@@ -3013,6 +3109,7 @@ function dxrChip(ctl, S) {
   const PILL_W = 38, CARET_W = 22;            // + 2 px border = 40 collapsed, 62 expanded (<= 64)
   const H_FINE = 24, H_COARSE = 44;           // + border, inside 28 / 44
   const NO_DISPLAY = '3D display not available to this window';
+  const WINDOW_2D = 'This window is in 2D. Ctrl+Shift+1 brings 3D back';
   const LIVE_EXPAND_MS = 3000, OFF_EXPAND_MS = 5000, FS_IDLE_MS = 3000, IDLE_TICK_MS = 500, HIT_EVERY = 30;
   const mq = (q) => { try { return matchMedia(q); } catch (e) { return { matches: false, addEventListener() {} }; } };
   const coarseMq = mq('(pointer: coarse)');
@@ -3174,7 +3271,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
       e.preventDefault();
       if (view === 'live') ctl.setEnabled(false);
       else if (view === 'off' || view === 'offer') ctl.setEnabled(true);
-      else if (view === 'nodisplay') openMenu(); // nothing to switch on here: the menu still offers "3D on this site"
+      else if (view === 'nodisplay' || view === 'win2d') openMenu(); // nothing to switch on here: the menu still offers "3D on this site"
     });
     caret.addEventListener('click', (e) => { const drag = down && down.moved; down = null; if (!drag) toggleMenu(); });
     pill.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(); });
@@ -3273,6 +3370,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     if (!st || !st.canvas) return 'hidden';
     if (st.retrying) return st.enabled ? 'live' : 'off';
     if (st.state === 'flat' && st.reason === 'no-display') return st.enabled ? 'nodisplay' : 'off';
+    if (st.state === 'flat' && st.reason === 'window-2d') return st.enabled ? 'win2d' : 'off';
     if (st.resuming && st.enabled && (st.state === 'converting' || st.state === 'live' || st.state === 'idle' || st.waiting)) return 'live';
     if (st.state === 'live' || st.waiting) {
       if (!st.enabled) return 'off'; // turning off: fading out / staged under the out-cover
@@ -3297,7 +3395,7 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     }
     if (next !== 'hidden' && !build()) return;
     observe(next !== 'hidden' ? st.canvas : null);
-    idle(next === 'offer' || next === 'off' || next === 'nodisplay' || !!st.retrying); // no session loop (or not one we can count on): poll the placement
+    idle(next === 'offer' || next === 'off' || next === 'nodisplay' || next === 'win2d' || !!st.retrying); // no session loop (or not one we can count on): poll the placement
     if (menuOpen) syncMenu();
     render();
     place();
@@ -3319,9 +3417,10 @@ button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-c
     wrap.classList.toggle('exp', menuOpen || hovering || now() < expandedUntil);
     setA(dot, 'class', 'dot ' + (!on ? 'o' : s.tracking && !s.ramping && !s.retrying ? 'g' : 'a'));
     setA(pill, 'aria-pressed', String(on));
-    const nd = view === 'nodisplay';
-    setA(pill, 'aria-label', nd ? NO_DISPLAY : on ? '3D view: on. Turn off for this site' : view === 'offer' ? '3D view available. Turn on for this site' : '3D view: off. Turn on for this site');
-    if (nd) setA(wrap, 'title', NO_DISPLAY); else if (wrap.hasAttribute('title')) wrap.removeAttribute('title');
+    const nd = view === 'nodisplay' || view === 'win2d';
+    const ndText = view === 'win2d' ? WINDOW_2D : NO_DISPLAY;
+    setA(pill, 'aria-label', nd ? ndText : on ? '3D view: on. Turn off for this site' : view === 'offer' ? '3D view available. Turn on for this site' : '3D view: off. Turn on for this site');
+    if (nd) setA(wrap, 'title', ndText); else if (wrap.hasAttribute('title')) wrap.removeAttribute('title');
   }
 
   const boxH = () => (coarseMq.matches ? H_COARSE : H_FINE) + 2;
