@@ -9,9 +9,11 @@ on real panels; everything else about how your scene looks is your call.
    exaggeration). Aim for that split inside the comfort limits; a subject wholly behind the
    glass is a choice to make on purpose (under a 2D UI, say), not a default, and reads timid. When
    a check says the front is past its limit, shrink or move the subject back only until it is back
-   inside: don't overshoot into all-behind. For a mesh, `addModel` measures the split on its
-   surface and keeps a quarter of the surface in front: it puts the screen plane at the surface's
-   75th-percentile depth toward the viewer, turns the model about the
+   inside: don't overshoot into all-behind. "Depth" is the subject's range along the view axis,
+   and the split should hold as it turns, not only at rest. For a mesh, `addModel` approximates
+   the split on the surface instead (a quarter of the surface in front: close to a third of the
+   depth on a compact subject, further from it on a deep or elongated one): it puts the screen
+   plane at the surface's 75th-percentile depth toward the viewer, turns the model about the
    surface's median and fits it from trimmed extents, so a thin tail or antenna moves neither its
    size nor its depth ([authoring-inline-3d.md § How addModel frames a model](authoring-inline-3d.md#how-addmodel-frames-a-model)).
    `addSplat` and `SceneViewer.fitTo(center, extent)` centre the subject's robust centre on the

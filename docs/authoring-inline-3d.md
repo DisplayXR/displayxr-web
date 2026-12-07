@@ -653,7 +653,10 @@ cinema agrees: stereographers put the screen plane through the subject, so a par
 front and most of it just behind, not set back from the glass as a whole.
 
 **Target: about a third of the subject's depth in front of the glass, two thirds behind**, inside
-the limits above. All-behind is a deliberate choice (content under a 2D UI), not a safe default: it
+the limits above. Depth is the subject's range along the view axis; a subject the user turns keeps
+the split at every angle (the DisplayXR Model Viewer re-slides its screen plane each frame by a
+third of the model's reach along the current view axis: `common/model_orbit.h` in
+[displayxr-demo-modelviewer](https://github.com/DisplayXR/displayxr-demo-modelviewer)). All-behind is a deliberate choice (content under a 2D UI), not a safe default: it
 reads timid. When a check reports the front past its limit, bring the front back just inside it;
 don't push the whole subject behind the glass.
 
