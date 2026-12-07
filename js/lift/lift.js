@@ -980,7 +980,13 @@ export async function lift(element, opts = {}) {
         onExit: () => handle.remove(),
         onDownload: () => handle.downloadSog(),
       },
-      { autoHideMs, activityRect: () => (el.isConnected ? el.getBoundingClientRect() : null) },
+      {
+        autoHideMs,
+        activityRect: () => (el.isConnected ? el.getBoundingClientRect() : null),
+        // Native (the browser's Convert to 3D): the chip sits on someone else's player, so it
+        // keeps off that player's own buttons. A page that lifts its own media keeps top-right.
+        corner: native ? { media: el, host: placement.host } : null,
+      },
     );
   }
   syncBacking(true);
