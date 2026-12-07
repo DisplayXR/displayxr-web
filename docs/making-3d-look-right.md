@@ -3,8 +3,9 @@
 The SDK's defaults already give comfortable, real-looking 3D. These rules cover the mistakes seen
 on real panels; everything else about how your scene looks is your call.
 
-1. **The subject straddles the glass: about a third of its depth in front, two thirds behind.
-   Keep the viewer's placement, and frame the first view.** Put the glass (z = 0) through the
+1. **On a display rig, the subject straddles the glass: about a third of its depth in front, two
+   thirds behind. Keep the viewer's placement, and frame the first view.** (A world on a camera
+   rig follows rule 4 instead.) Put the glass (z = 0) through the
    subject so part of it comes out and most of it sits just behind, at its real proportions (no
    exaggeration). Aim for that split inside the comfort limits; a subject wholly behind the
    glass is a choice to make on purpose (under a 2D UI, say), not a default, and reads timid. When
