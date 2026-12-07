@@ -262,7 +262,7 @@ async function viewerSweep(page, layers) {
   const l = layers[0];
   if (!l) return null;
   const scale = (await ev(page, '__dxrCheck.display.viewerM').catch(() => 0.65)) / 0.6;
-  const snapAt = async (v) => {
+  const snapAt = async (v, ref = 0) => {
     await ev(page, `__dxrCheck.setViewer(${v ? JSON.stringify(v) : 'null'})`);
     await sleep(160); // a few frames: the views are re-located, a render-on-demand page redraws
     // A read can land before an eye is drawn on a slower GPU (#400: blank eyes at different
@@ -274,7 +274,11 @@ async function viewerSweep(page, layers) {
       if (!s || !s.sw) return null;
       [L, R] = halves(fromBase64Rgba(s.rgba, s.sw, s.sh));
       sl = contentStats(L); sr = contentStats(R);
-      if (!(sl.blank || sr.blank) || tries + 1 >= SNAP_TRIES) break;
+      // Also re-read an eye showing under half of the on-axis content: on the hosted worker a read
+      // can land on a stale or partly drawn frame, and a single low read flagged a castle that sits
+      // well inside the frame (3 of 27 positions, different ones each run). Real clipping stays low.
+      const low = ref > 0.01 && Math.min(sl.contentFraction, sr.contentFraction) < 0.5 * ref;
+      if (!(sl.blank || sr.blank || low) || tries + 1 >= SNAP_TRIES) break;
       await sleep(SNAP_RETRY_MS);
     }
     const cmp = compareEyes(L, R);
@@ -286,7 +290,7 @@ async function viewerSweep(page, layers) {
   const positions = [];
   for (const [x, y, z] of SWEEP_MM) {
     const v = { x: (x / 1000) * scale, y: (y / 1000) * scale, z: (z / 1000) * scale };
-    positions.push({ mm: [x, y, z], ...(await snapAt(v)) });
+    positions.push({ mm: [x, y, z], ...(await snapAt(v, base ? Math.min(base.contentL, base.contentR) : 0)) });
   }
   await ev(page, '__dxrCheck.setViewer(null)').catch(() => {});
   await sleep(120);
