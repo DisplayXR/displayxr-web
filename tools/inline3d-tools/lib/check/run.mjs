@@ -7,7 +7,7 @@ import { launchChrome, withTimeout } from './cdp.mjs';
 import { serveDir } from './server.mjs';
 import { decodePng } from './png.mjs';
 import {
-  crop, halves, contentStats, regionDiff, compareEyes, blockDisparity, quantile, flatWideVerdict, sbsPairVerdict, shibataZoneMm, fromBase64Rgba, rigDepthUse, backdropOnGlass,
+  crop, halves, contentStats, regionDiff, compareEyes, blockDisparity, quantile, flatWideVerdict, sbsPairVerdict, shibataZoneMm, fromBase64Rgba, rigDepthUse, depthPlacement, backdropOnGlass,
 } from './analyze.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -858,15 +858,8 @@ function buildChecks(fake, plain, opt) {
       const k = (primary.occlusion.rect.width / primary.px.eyeW) * MPP * 1000; // mm per eye px
       const ds = primary.px.blocks.map((b) => b.d * k);
       measuredMm = ds;
-      const p05 = quantile(ds, 0.05), p50 = quantile(ds, 0.5), p95 = quantile(ds, 0.95);
-      details = { frontMostMm: +p05.toFixed(2), medianMm: +p50.toFixed(2), backMostMm: +p95.toFixed(2), comfortZoneMm: { front: +zone.frontMm.toFixed(1), behind: +zone.behindMm.toFixed(1) }, blocks: ds.length, sign: '- = in front of the glass, + = behind' };
-      const warns = [];
-      if (p05 < -zone.frontMm) warns.push(`pops out ${(-p05).toFixed(1)} mm (comfort zone ${zone.frontMm.toFixed(1)} mm in front)`);
-      if (p95 > zone.behindMm) warns.push(`recedes ${p95.toFixed(1)} mm (comfort zone ${zone.behindMm.toFixed(1)} mm behind)`);
-      const span = Math.max(1e-6, p95 - p05);
-      if (Math.abs(p50) > Math.max(1.5, 0.6 * span) && (p05 > 0 || p95 < 0)) warns.push(`the subject sits entirely ${p50 > 0 ? 'behind' : 'in front of'} the glass (median ${p50.toFixed(1)} mm): put the glass through it (a subject on a display rig: about a third of its depth in front, two thirds behind; a world on a camera rig: convergence at the centre of interest)`);
-      status = warns.length ? 'warn' : 'pass';
-      summary = warns.length ? warns.join('; ') : `screen disparity ${p05.toFixed(1)} … ${p95.toFixed(1)} mm (median ${p50.toFixed(1)}), inside the comfort zone`;
+      const rig = primary.firstRig !== undefined ? primary.firstRig : primary.rig;
+      ({ status, summary, details } = depthPlacement(ds, zone, rig && rig.type === 'camera' ? 'camera' : 'display'));
     }
     checks.push(check('depth', '-', 'Depth sits on the glass and inside the comfort zone (measured, approximate)', status, summary, { details, approximate: true, doc: `${DOCS}/making-3d-look-right.md` }));
   }
