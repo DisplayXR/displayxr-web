@@ -98,6 +98,80 @@ export function shieldInput(target, o = {}) {
  * Releasing the last reason re-arms the countdown. `ms <= 0` disables it (always visible).
  * @param {{ms:number, onChange:(visible:boolean)=>void, setTimer?:Function, clearTimer?:Function}} o
  */
+// ── which corner ─────────────────────────────────────────────
+// The chip's home is the element's top-right corner, where many players put their own buttons
+// (like, share, watch later). So before the chip shows, the corners are tested for page controls
+// and the chip goes to the first free one: top-right, top-left, bottom-left, bottom-right. With no
+// free corner it stays top-right. A control counts even while the player has faded it out: it
+// comes back with the pointer, which is exactly when the chip is used.
+export const CHIP_CORNERS = ['tr', 'tl', 'bl', 'br'];
+const CONTROL_SEL = 'button,a[href],input,select,textarea,summary,[role="button"],[role="slider"],[role="link"],[role="menuitem"],[onclick]';
+
+/** The chip's box (client px) in `corner` of `rect`, `margin` px in. */
+export function chipBox(rect, size, corner, margin = 8) {
+  const left = corner === 'tl' || corner === 'bl' ? rect.left + margin : rect.right - margin - size.w;
+  const top = corner === 'tl' || corner === 'tr' ? rect.top + margin : rect.bottom - margin - size.h;
+  return { left, top, right: left + size.w, bottom: top + size.h };
+}
+
+function defaultIsControl(el) {
+  try {
+    if (el.closest && el.closest(CONTROL_SEL)) return true;
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    return !!view && view.getComputedStyle(el).cursor === 'pointer';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The corner for the chip. `stack(x, y)` is the hit-test stack at a client point, topmost first
+ * (document.elementsFromPoint). Elements at and below `media` are the picture, not controls; `host`
+ * is the chip's own mount; a layer covering most of the picture (a click-to-play sheet) is not a
+ * control either. `keep` is the corner in use: it is kept while it is free.
+ * @returns {'tr'|'tl'|'bl'|'br'}
+ */
+export function pickChipCorner(o) {
+  const { rect, size, stack, media, host, keep } = o;
+  const isControl = o.isControl || defaultIsControl;
+  const margin = Number.isFinite(o.margin) ? o.margin : 8;
+  if (!rect || !size || typeof stack !== 'function') return keep || 'tr';
+  const area = Math.max(1, (rect.right - rect.left) * (rect.bottom - rect.top));
+  const big = (el) => {
+    try {
+      const r = el.getBoundingClientRect();
+      return (r.right - r.left) * (r.bottom - r.top) >= area * 0.5;
+    } catch {
+      return false;
+    }
+  };
+  const busyAt = (x, y) => {
+    let els = [];
+    try {
+      els = stack(x, y) || [];
+    } catch {
+      els = [];
+    }
+    for (const el of els) {
+      if (el === media) return false; // reached the picture: nothing above it here
+      if (el === host || (host && host.contains && host.contains(el))) continue;
+      if (media && el.contains && el.contains(media)) continue; // the picture's own ancestors
+      if (big(el)) continue;
+      if (isControl(el)) return true;
+    }
+    return false;
+  };
+  const free = (corner) => {
+    const b = chipBox(rect, size, corner, margin);
+    const y = (b.top + b.bottom) / 2;
+    for (const f of [0.1, 0.5, 0.9]) if (busyAt(b.left + (b.right - b.left) * f, y)) return false;
+    return true;
+  };
+  const order = keep && CHIP_CORNERS.includes(keep) ? [keep, ...CHIP_CORNERS.filter((c) => c !== keep)] : CHIP_CORNERS;
+  for (const c of order) if (free(c)) return c;
+  return 'tr';
+}
+
 export function createAutoHide(o) {
   const ms = Number.isFinite(o.ms) ? o.ms : 0;
   const setTimer = o.setTimer || ((fn, t) => setTimeout(fn, t));
@@ -264,7 +338,68 @@ export function createChip(root, actions, opts = {}) {
   render();
 
   // ── auto-hide ──────────────────────────────────────────────────────────────────────────
-  const auto = createAutoHide({ ms: opts.autoHideMs || 0, onChange: (v) => chip.classList.toggle('autohidden', !v) });
+  // ── corner ───────────────────────────────────────────────────
+  // opts.corner = { media, host, stack? }: keep the chip off the page's own controls (see
+  // pickChipCorner). Re-tested each time the chip shows and once shortly after, because players
+  // bring their buttons back with the pointer. Never moved from under the pointer.
+  let corner = 'tr';
+  let cornerTimer = 0;
+  let insetX = 0;
+  let insetY = 0;
+  // cfg.inset() = how far the picture sits inside the element's box on each side (a letterboxed
+  // <video>): the chip belongs on the picture, not in the bars or over the page beside it.
+  const readInset = () => {
+    let i = null;
+    try {
+      i = opts.corner && opts.corner.inset ? opts.corner.inset() : null;
+    } catch {
+      i = null;
+    }
+    return { x: Math.max(0, Math.round((i && i.x) || 0)), y: Math.max(0, Math.round((i && i.y) || 0)) };
+  };
+  const applyCorner = (c, i) => {
+    corner = c;
+    insetX = i.x;
+    insetY = i.y;
+    const s = chip.style;
+    s.top = c === 'tl' || c === 'tr' ? 8 + i.y + 'px' : 'auto';
+    s.bottom = c === 'bl' || c === 'br' ? 8 + i.y + 'px' : 'auto';
+    s.right = c === 'tr' || c === 'br' ? 8 + i.x + 'px' : 'auto';
+    s.left = c === 'tl' || c === 'bl' ? 8 + i.x + 'px' : 'auto';
+  };
+  const placeChip = () => {
+    const cfg = opts.corner;
+    if (!cfg || !opts.activityRect) return;
+    try {
+      if (chip.matches(':hover')) return;
+      const box = opts.activityRect();
+      if (!box) return;
+      const i = readInset();
+      const rect = { left: box.left + i.x, top: box.top + i.y, right: box.right - i.x, bottom: box.bottom - i.y };
+      const cr = chip.getBoundingClientRect();
+      const size = { w: cr.width || 150, h: cr.height || 30 };
+      const doc = root.ownerDocument || document;
+      const stack = cfg.stack || ((x, y) => doc.elementsFromPoint(x, y));
+      const next = pickChipCorner({ rect, size, stack, media: cfg.media, host: cfg.host, keep: corner });
+      if (next !== corner || i.x !== insetX || i.y !== insetY) applyCorner(next, i);
+    } catch {
+      /* placement is best effort: the chip keeps its corner */
+    }
+  };
+  const placeSoon = () => {
+    placeChip();
+    clearTimeout(cornerTimer);
+    cornerTimer = setTimeout(placeChip, 400);
+  };
+  if (opts.corner) placeSoon();
+
+  const auto = createAutoHide({
+    ms: opts.autoHideMs || 0,
+    onChange: (v) => {
+      if (v && opts.corner) placeSoon();
+      chip.classList.toggle('autohidden', !v);
+    },
+  });
   let offActivity = () => {};
   if (auto.enabled) {
     // Document-level capture: the element may sit under a player's own overlay, and the chip's
@@ -380,6 +515,7 @@ export function createChip(root, actions, opts = {}) {
       if (progress != null && auto.enabled) auto.poke();
     },
     dispose() {
+      clearTimeout(cornerTimer);
       clearTimeout(flashTimer);
       offActivity();
       offShield();
