@@ -7,6 +7,14 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Changed — lift built-in: the chip keeps off the player's own buttons
+
+- On a native lift (the browser's Convert to 3D) the chip tests the corners of the element for page
+  controls before it shows and takes the first free one: top-right, top-left, bottom-left,
+  bottom-right. With none free it stays top-right. It is tested again each time the chip comes
+  back and once 0.4 s later, and never moved from under the pointer. A page that lifts its own
+  media keeps the fixed top-right chip.
+
 ### Added — lift built-in (`tools/lift-builtin`): the browser's Convert state; the chip waits visibly
 
 - **The built-in reports its live-lift count to the browser** (`POST displayxr-lift://convert`
