@@ -91,7 +91,7 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
     // Clients (ChatGPT's composer chip, Claude) show this icon; without it ChatGPT draws a broken image.
     icons: [{ src: 'https://mcp.displayxr.org/icon.png', mimeType: 'image/png', sizes: ['512x512'] }],
   }, {
-    instructions: 'Tools for building @displayxr/inline3d web pages: glasses-free 3D that the DisplayXR Browser shows on 3D displays, with a 2D fallback everywhere else. Read get_authoring_guide before writing a page, start from scaffold_page, and run check_files (or check_url for a deployed page) before calling the page done.',
+    instructions: 'Tools for building @displayxr/inline3d web pages that show 3D on Spatial Displays in the DisplayXR Browser, with a 2D fallback everywhere else. Read get_authoring_guide before writing a page, start from scaffold_page, and run check_files (or check_url for a deployed page) before calling the page done.',
   });
   // Directories read the tool's display name from annotations.title as well as the top-level
   // title (the Claude directory flags a tool without it), so every tool carries both, equal.
@@ -170,7 +170,7 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
 
   server.registerTool('get_authoring_guide', {
     title: 'Inline-3D authoring guide',
-    description: 'The authoring checklist for @displayxr/inline3d pages (glasses-free 3D on 3D displays in the DisplayXR Browser, 2D everywhere else): content type and entry point, view rig, depth and comfort, woven-canvas rules, page chrome, exact pins, assets.',
+    description: 'The authoring checklist for @displayxr/inline3d pages (3D on Spatial Displays in the DisplayXR Browser, 2D everywhere else): content type and entry point, view rig, depth and comfort, woven-canvas rules, page chrome, exact pins, assets.',
     inputSchema: {},
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async () => {
