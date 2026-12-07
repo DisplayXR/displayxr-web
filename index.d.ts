@@ -859,6 +859,12 @@ export interface Inline3DUnsupported {
   supported: false;
   /** Always `'unknown'`: no session, nobody to track. Present so a page need not branch first. */
   trackingState: 'unknown';
+  /**
+   * A no-op on what {@link createInline3D} / {@link sharedInline3D} return, so a page can call
+   * `wall.close()` (on pagehide, say) without checking `supported` first. Optional here because
+   * pages also pass their own `{ supported: false }` to `addCall` and the like.
+   */
+  close?(): void;
   error?: unknown;
 }
 
@@ -1161,7 +1167,7 @@ export function sceneBufferSize(canvas: { clientWidth?: number; clientHeight?: n
  */
 export function createInline3D(
   opts?: CreateInline3DOptions,
-): Promise<Inline3D | Inline3DUnsupported>;
+): Promise<Inline3D | (Inline3DUnsupported & { close(): void })>;
 
 /**
  * The document's shared manager: the live {@link createInline3D} result if one exists, else a new
@@ -1175,7 +1181,7 @@ export function createInline3D(
  */
 export function sharedInline3D(
   opts?: CreateInline3DOptions,
-): Promise<Inline3D | Inline3DUnsupported>;
+): Promise<Inline3D | (Inline3DUnsupported & { close(): void })>;
 
 /**
  * Back-compatible single-scene helper: open a session, weave one canvas, drive a render callback
