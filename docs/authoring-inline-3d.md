@@ -652,6 +652,11 @@ the least disparity it needs ([making-3d-look-right.md](making-3d-look-right.md)
 cinema agrees: stereographers put the screen plane through the subject, so a part of it sits in
 front and most of it just behind, not set back from the glass as a whole.
 
+**Target: about a third of the subject's depth in front of the glass, two thirds behind**, inside
+the limits above. All-behind is a deliberate choice (content under a 2D UI), not a safe default: it
+reads timid. When a check reports the front past its limit, bring the front back just inside it;
+don't push the whole subject behind the glass.
+
 **The same content on different devices.** On a display rig at real proportions, depth in tile
 heights is `d · H` metres (`H` = the canvas's physical height), so the vergence load goes roughly
 as `d · H / V²`. Devices are sized for their distance, which keeps it in a narrow band, but close
