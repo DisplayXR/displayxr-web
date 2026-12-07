@@ -344,27 +344,44 @@ export function createChip(root, actions, opts = {}) {
   // bring their buttons back with the pointer. Never moved from under the pointer.
   let corner = 'tr';
   let cornerTimer = 0;
-  const applyCorner = (c) => {
+  let insetX = 0;
+  let insetY = 0;
+  // cfg.inset() = how far the picture sits inside the element's box on each side (a letterboxed
+  // <video>): the chip belongs on the picture, not in the bars or over the page beside it.
+  const readInset = () => {
+    let i = null;
+    try {
+      i = opts.corner && opts.corner.inset ? opts.corner.inset() : null;
+    } catch {
+      i = null;
+    }
+    return { x: Math.max(0, Math.round((i && i.x) || 0)), y: Math.max(0, Math.round((i && i.y) || 0)) };
+  };
+  const applyCorner = (c, i) => {
     corner = c;
+    insetX = i.x;
+    insetY = i.y;
     const s = chip.style;
-    s.top = c === 'tl' || c === 'tr' ? '8px' : 'auto';
-    s.bottom = c === 'bl' || c === 'br' ? '8px' : 'auto';
-    s.right = c === 'tr' || c === 'br' ? '8px' : 'auto';
-    s.left = c === 'tl' || c === 'bl' ? '8px' : 'auto';
+    s.top = c === 'tl' || c === 'tr' ? 8 + i.y + 'px' : 'auto';
+    s.bottom = c === 'bl' || c === 'br' ? 8 + i.y + 'px' : 'auto';
+    s.right = c === 'tr' || c === 'br' ? 8 + i.x + 'px' : 'auto';
+    s.left = c === 'tl' || c === 'bl' ? 8 + i.x + 'px' : 'auto';
   };
   const placeChip = () => {
     const cfg = opts.corner;
     if (!cfg || !opts.activityRect) return;
     try {
       if (chip.matches(':hover')) return;
-      const rect = opts.activityRect();
-      if (!rect) return;
+      const box = opts.activityRect();
+      if (!box) return;
+      const i = readInset();
+      const rect = { left: box.left + i.x, top: box.top + i.y, right: box.right - i.x, bottom: box.bottom - i.y };
       const cr = chip.getBoundingClientRect();
       const size = { w: cr.width || 150, h: cr.height || 30 };
       const doc = root.ownerDocument || document;
       const stack = cfg.stack || ((x, y) => doc.elementsFromPoint(x, y));
       const next = pickChipCorner({ rect, size, stack, media: cfg.media, host: cfg.host, keep: corner });
-      if (next !== corner) applyCorner(next);
+      if (next !== corner || i.x !== insetX || i.y !== insetY) applyCorner(next, i);
     } catch {
       /* placement is best effort: the chip keeps its corner */
     }

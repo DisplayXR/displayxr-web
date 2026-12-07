@@ -58,3 +58,14 @@ test('corner: a throwing hit test or missing inputs keep the current corner', ()
   assert.equal(pickChipCorner({ rect, size, stack: () => { throw new Error('x'); }, media, host, isControl }), 'tr');
   assert.equal(pickChipCorner({ rect: null, size, stack: () => [], keep: 'tl' }), 'tl');
 });
+
+test('picture inset: a wide player box around a narrower picture, and boxes that are filled', async () => {
+  const { pictureInset } = await import('../js/lift/lift.js');
+  const v = (fit, cw, ch, vw, vh) => ({ tagName: 'VIDEO', videoWidth: vw, videoHeight: vh, clientWidth: cw, clientHeight: ch, ownerDocument: { defaultView: { getComputedStyle: () => ({ objectFit: fit }) } } });
+  assert.deepEqual(pictureInset(v('contain', 1905, 640, 1280, 720)), { x: (1905 - 640 * (1280 / 720)) / 2, y: 0 });
+  assert.deepEqual(pictureInset(v('', 800, 800, 1600, 800)), { x: 0, y: 200 });
+  assert.deepEqual(pictureInset(v('cover', 1905, 640, 1280, 720)), { x: 0, y: 0 });
+  assert.deepEqual(pictureInset(v('contain', 1280, 720, 1280, 720)), { x: 0, y: 0 });
+  assert.deepEqual(pictureInset(v('contain', 0, 0, 1280, 720)), { x: 0, y: 0 });
+  assert.deepEqual(pictureInset({ tagName: 'IMG' }), { x: 0, y: 0 });
+});

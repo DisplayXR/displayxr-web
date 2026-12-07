@@ -985,7 +985,7 @@ export async function lift(element, opts = {}) {
         activityRect: () => (el.isConnected ? el.getBoundingClientRect() : null),
         // Native (the browser's Convert to 3D): the chip sits on someone else's player, so it
         // keeps off that player's own buttons. A page that lifts its own media keeps top-right.
-        corner: native ? { media: el, host: placement.host } : null,
+        corner: native ? { media: el, host: placement.host, inset: () => pictureInset(el) } : null,
       },
     );
   }
@@ -1215,6 +1215,27 @@ function mediaError(el) {
   const hint = c === 4 ? ' — the browser cannot play this source (unsupported codec/container; the DisplayXR Browser has no H.264/HEVC, use VP9/AV1)' : '';
   const e = new Error(`media: ${codes[c] || 'error'}${el.error?.message ? ` (${el.error.message})` : ''}${hint}`);
   e.name = 'MediaError'; e.code = c; return e;
+}
+
+/**
+ * How far the picture sits inside a <video>'s box on each side, CSS px: {x, y}. A video keeps its
+ * aspect inside its box (object-fit: contain, the default), so a wide player box around a narrower
+ * picture leaves bars; cover / fill use the whole box.
+ */
+export function pictureInset(el) {
+  try {
+    if (!el || el.tagName !== 'VIDEO' || !(el.videoWidth > 0) || !(el.videoHeight > 0)) return { x: 0, y: 0 };
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    const fit = (view && view.getComputedStyle(el).objectFit) || 'contain';
+    if (fit !== 'contain' && fit !== 'scale-down') return { x: 0, y: 0 };
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    if (!(w > 0) || !(h > 0)) return { x: 0, y: 0 };
+    const s = Math.min(w / el.videoWidth, h / el.videoHeight);
+    return { x: Math.max(0, (w - el.videoWidth * s) / 2), y: Math.max(0, (h - el.videoHeight * s) / 2) };
+  } catch {
+    return { x: 0, y: 0 };
+  }
 }
 
 /** `<media file name or id>-3d.sog`, filesystem-safe. */
