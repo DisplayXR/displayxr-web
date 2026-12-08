@@ -5,7 +5,15 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
-## Unreleased
+## 1.66.0 — 2026-12-08
+
+### Docs: where the glass goes on a display rig
+
+- `docs/making-3d-look-right.md` rule 1 and the authoring guide now give a target: for a subject on
+  a display rig, about a third of its depth (its range along the view axis) in front of the glass
+  and two thirds behind, inside the comfort limits, holding as the subject turns. All-behind is a
+  deliberate choice (under a 2D UI), not a default. A world on a camera rig follows rule 4. The page
+  checker's `depth` check warns when a display-rig subject has almost nothing in front (#437, #438).
 
 ### Added — core: `close()` on the unsupported result is a no-op
 
@@ -53,8 +61,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ### The DisplayXR Browser's 2D/3D keys: hear conversion, hint "already 3D"
 
-Held for release until the browser ships the DisplayXR-wide key plan (2026-12-04): Ctrl+Shift+1 = 3D,
-2 = 2D, 3 = switch 2D/3D, 4 = "Convert video to 3D" (converts the video the browser picks on screen).
+The DisplayXR Browser's key plan (from v1.14.0): Ctrl+Shift+1 = 3D, 2 = 2D, 3 = switch 2D/3D,
+4 = "Convert video to 3D" (converts the video the browser picks on screen).
 Auto-3D no longer has a key: the address-bar icon and the menu item turn it on and off.
 
 - **New event `liftchange`** (core, additive): `on('liftchange', ({element, on, state}) => …)` on the
