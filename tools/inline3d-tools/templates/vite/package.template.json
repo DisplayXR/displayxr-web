@@ -9,7 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@displayxr/inline3d": "1.65.1",
+    "@displayxr/inline3d": "1.66.0",
     "three": "0.180.0"
   },
   "devDependencies": {
