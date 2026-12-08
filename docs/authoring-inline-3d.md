@@ -1762,7 +1762,9 @@ if (wall.supported) {
 ```
 
 Call `handle.remove()` (returned by each `add*`) to drop one window, or `wall.close()` to
-end the session and release everything.
+end the session and release everything. Where inline 3D is unavailable, `close()` on the
+`{ supported: false }` result is a no-op, so a `pagehide` handler can call it without checking
+`supported` first (SDK 1.x after this change; on an older SDK, guard it with `wall.supported &&`).
 
 `remove()` drops a window. It is not how to swap what a window shows: keep the window and change
 its content, and release what each swap replaces (on `addModel` / `addSplat`'s PlayCanvas tiles,

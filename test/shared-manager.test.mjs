@@ -116,6 +116,21 @@ test('sharedInline3D: unsupported resolves { supported: false } and is not cache
     assert.equal(u1.supported, false);
     assert.equal(u1.trackingState, 'unknown');
     assert.notEqual(u1, u2, 'each probe is fresh: the weave service can bind after load');
+    assert.equal(typeof u1.close, 'function', 'close() is there, so pagehide cleanup needs no branch');
+    assert.doesNotThrow(() => u1.close());
+    assert.equal(Object.hasOwn(u1, 'error'), false, 'no error key when nothing threw');
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', { value: nav, configurable: true, writable: true });
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { xr: { requestSession: async () => { throw new Error('denied'); } } },
+    configurable: true, writable: true,
+  });
+  try {
+    const u3 = await createInline3D();
+    assert.equal(u3.supported, false);
+    assert.equal(u3.error.message, 'denied');
+    assert.doesNotThrow(() => u3.close(), 'the rejected-session shape has the no-op close() too');
   } finally {
     Object.defineProperty(globalThis, 'navigator', { value: nav, configurable: true, writable: true });
   }

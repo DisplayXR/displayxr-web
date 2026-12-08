@@ -7,6 +7,14 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — core: `close()` on the unsupported result is a no-op
+
+- `createInline3D()` / `sharedInline3D()` now return `{ supported: false, trackingState: 'unknown',
+  close() }` where inline 3D is unavailable: `close()` does nothing. A page that closes its wall on
+  `pagehide` without checking `supported` first no longer throws "wall.close is not a function" in
+  the 2D fallback. Additive; `Inline3DUnsupported.close` is optional in the types, so a page's own
+  `{ supported: false }` literal passed to `addCall` and the like still typechecks.
+
 ### Changed — lift built-in: the chip keeps off the player's own buttons
 
 - On a native lift (the browser's Convert to 3D) the chip tests the corners of the element for page

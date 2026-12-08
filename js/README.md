@@ -14,7 +14,9 @@ gate (DisplayXR Browser with the feature on). Use it to decide page UI up front.
 `navigator.xr.isSessionSupported()` (that async probe false-negatives before the weave service binds).
 
 **`await createInline3D(opts?) → Inline3D | { supported: false }`** — opens the page's inline-3d
-session and returns a manager (the "wall"). Check `.supported`:
+session and returns a manager (the "wall"). Check `.supported` (the unsupported shape still has
+`trackingState: 'unknown'` and a no-op `close()`, so reading the one and calling the other need no
+branch):
 
 ```js
 const wall = await createInline3D();     // opts: { referenceSpace='viewer', lazy=true, rootMargin,

@@ -708,7 +708,7 @@ function noteRigWinsOverHeight() {
  *        `easing` ('smoothstep' | 'linear' | 'easeOutCubic') instead of snapping in one frame.
  *        On by default; `false` restores the snap. A renderer's own `viewerEase` option
  *        overrides this. A page rendering its own addScene uses the exported `ViewerEase`.
- * @returns {Promise<Inline3D | {supported:false, trackingState:'unknown', error?:Error}>} the
+ * @returns {Promise<Inline3D | {supported:false, trackingState:'unknown', close():void, error?:Error}>} the
  *        manager, which also carries
  *        the display API (`getDisplayInfo` / `getRenderingModes` / `requestRenderingMode` /
  *        `setStereoEnabled`, `on`/`off`) and `undock` — `{model, splat}` on a browser with
@@ -724,16 +724,17 @@ export async function createInline3D(opts = {}) {
     untrackedFallback = 'none',
     viewerEase,
   } = opts;
-  // The unsupported shapes carry `trackingState` too, so a page can read it without branching on
-  // `supported` first. There is no on() here to pair with it: nothing would ever fire.
-  if (!inline3DAvailable()) return { supported: false, trackingState: 'unknown' };
+  // The unsupported shapes carry `trackingState` and a no-op `close()` too, so a page can read the
+  // one and call the other (on pagehide, say) without branching on `supported` first. There is no
+  // on() here to pair with them: nothing would ever fire.
+  if (!inline3DAvailable()) return unsupportedWall();
   let session;
   try {
     // requestSession is Blink-local and resolves immediately when the feature is present —
     // the correct detection path (see inline3DAvailable's note on isSessionSupported).
     session = await navigator.xr.requestSession('inline-3d');
   } catch (e) {
-    return { supported: false, trackingState: 'unknown', error: e };
+    return unsupportedWall(e);
   }
   if (viewerEase !== undefined) setSessionViewerEase(session, viewerEase);
   let refSpace = null;
@@ -743,6 +744,13 @@ export async function createInline3D(opts = {}) {
     /* rAF still fires without a ref space; views are just null (fine for image/video). */
   }
   return new Inline3D(session, refSpace, { lazy, rootMargin, autoChrome, modeSwitch, untrackedFallback });
+}
+
+/** `createInline3D`'s answer where inline 3D is unavailable: nothing to close, so close() is a no-op. */
+function unsupportedWall(error) {
+  const w = { supported: false, trackingState: 'unknown', close() {} };
+  if (error !== undefined) w.error = error;
+  return w;
 }
 
 // The one shared creation in flight, so two callers racing before the first session resolves
@@ -767,7 +775,7 @@ let sharedPending = null;
  * it (the call module never does; it only closes a wall it created — which it no longer does).
  *
  * @param {object} [opts]  see {@link createInline3D}
- * @returns {Promise<Inline3D | {supported:false, trackingState:'unknown', error?:Error}>}
+ * @returns {Promise<Inline3D | {supported:false, trackingState:'unknown', close():void, error?:Error}>}
  */
 export function sharedInline3D(opts = {}) {
   if (liveManager && liveManager._running) return Promise.resolve(liveManager);
