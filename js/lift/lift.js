@@ -909,6 +909,22 @@ export async function lift(element, opts = {}) {
     loadstart: () => machine.send('emptied'),
   };
   if (kind === 'video') for (const [k, f] of Object.entries(media)) el.addEventListener(k, f);
+  // A player can MOVE its element without resizing it (one parks the <video> above the page until
+  // playback starts, then slides it into place at the same size). Nothing above sees that: the
+  // ResizeObserver only fires on a size change, and in native live mode no frames run here. So the
+  // host, and the chip in it, stayed where the element used to be, off the page (panel 2026-12-07).
+  // The host is re-derived on the media events that go with such a move, and on pointer activity
+  // (followPointer, below), which is when the chip is about to show.
+  const onMediaMove = () => syncBacking(false);
+  const MOVE_EVENTS = ['play', 'playing', 'pause', 'loadedmetadata', 'loadeddata', 'seeked', 'timeupdate'];
+  let lastTimeSync = 0;
+  const onTimeSync = () => {
+    const now = performance.now();
+    if (now - lastTimeSync < 1000) return; // timeupdate fires several times a second
+    lastTimeSync = now;
+    syncBacking(false);
+  };
+  if (kind === 'video') for (const k of MOVE_EVENTS) el.addEventListener(k, k === 'timeupdate' ? onTimeSync : onMediaMove);
   const onVis = () => machine.send(document.visibilityState === 'hidden' ? 'hidden' : 'visible');
   document.addEventListener('visibilitychange', onVis);
   const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => syncBacking(false)) : null;
@@ -938,6 +954,7 @@ export async function lift(element, opts = {}) {
     if (abort) abort.abort();
     cancelSogExport();
     if (kind === 'video') for (const [k, f] of Object.entries(media)) el.removeEventListener(k, f);
+    if (kind === 'video') for (const k of MOVE_EVENTS) el.removeEventListener(k, k === 'timeupdate' ? onTimeSync : onMediaMove);
     document.removeEventListener('visibilitychange', onVis);
     window.removeEventListener('resize', onWinResize);
     if (ro) ro.disconnect();
@@ -969,6 +986,7 @@ export async function lift(element, opts = {}) {
     // flat at the screen plane (plane split, browser 0333 for <video>, 0474 for <img>), so hiding
     // is no longer needed to keep it out of the conversion. The web path keeps it always visible.
     const autoHideMs = o.uiAutoHideMs ?? (native ? UI_AUTOHIDE_MS : 0);
+    let lastPointerSync = 0;
     chip = createChip(
       placement.shadow,
       {
@@ -982,7 +1000,17 @@ export async function lift(element, opts = {}) {
       },
       {
         autoHideMs,
-        activityRect: () => (el.isConnected ? el.getBoundingClientRect() : null),
+        activityRect: () => {
+          if (!el.isConnected) return null;
+          // Pointer activity is when the chip shows: put the host where the element is NOW first
+          // (see onMediaMove). At most ten times a second: this runs on every pointermove.
+          const now = performance.now();
+          if (now - lastPointerSync >= 100) {
+            lastPointerSync = now;
+            syncBacking(false);
+          }
+          return el.getBoundingClientRect();
+        },
         // Native (the browser's Convert to 3D): the chip sits on someone else's player, so it
         // keeps off that player's own buttons. A page that lifts its own media keeps top-right.
         corner: native ? { media: el, host: placement.host, inset: () => pictureInset(el) } : null,
