@@ -134,7 +134,7 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
 
 ### 4. Woven-canvas checklist (`docs/woven-canvas-rules.md`)
 
-- [ ] **One** `createInline3D()` per document (or `sharedInline3D()`); `close()` on `pagehide`.
+- [ ] **One** `createInline3D()` per document (or `sharedInline3D()`); `close()` on `pagehide` **only on a supported wall**: `addEventListener('pagehide', () => { if (wall.supported) wall.close(); })`. The 2D fallback (`{ supported: false }`) has no `close()`, so an ungated call throws in every browser without inline 3D.
 - [ ] **One persistent canvas**; never remount it on state change (React keys, Strict Mode). Swap
       content inside it (`setSource`, redraw the source, change the scene). `add*()` twice on a canvas
       is not a swap: `remove()` first.
