@@ -248,6 +248,33 @@ export function regionDiff(A, B) {
 }
 
 /** depth-underused: a camera rig using less than this share of the comfort zone WARNs (= cameraRigComfortFactor above ~3.3). */
+// The `depth` check's verdict (no browser). `ds`: on-glass disparity per textured block, mm,
+// signed (< 0 in front of the glass). Placement guidance (making-3d-look-right.md rule 1): a
+// subject on a display rig looks best with about a third of its depth in front of the glass and
+// two thirds behind; a world on a camera rig converges at its centre of interest, so the
+// front-share floor never applies to it. Every placement finding is a WARN, never a FAIL.
+export const DEPTH_FRONT_SHARE_FLOOR = 0.1;
+// Below this near-to-far span (mm on the glass) a scene is too flat for a front share to mean
+// anything; block-disparity noise alone would decide it.
+export const DEPTH_SPLIT_MIN_SPAN_MM = 1.0;
+export function depthPlacement(ds, zone, rigType = 'display') {
+  const p05 = quantile(ds, 0.05), p50 = quantile(ds, 0.5), p95 = quantile(ds, 0.95);
+  const span = Math.max(1e-6, p95 - p05);
+  const frontShare = Math.max(0, Math.min(1, -p05 / span));
+  const details = { frontMostMm: +p05.toFixed(2), medianMm: +p50.toFixed(2), backMostMm: +p95.toFixed(2), frontShare: +frontShare.toFixed(2), rig: rigType, comfortZoneMm: { front: +zone.frontMm.toFixed(1), behind: +zone.behindMm.toFixed(1) }, blocks: ds.length, sign: '- = in front of the glass, + = behind' };
+  const warns = [];
+  if (p05 < -zone.frontMm) warns.push(`pops out ${(-p05).toFixed(1)} mm (comfort zone ${zone.frontMm.toFixed(1)} mm in front)`);
+  if (p95 > zone.behindMm) warns.push(`recedes ${p95.toFixed(1)} mm (comfort zone ${zone.behindMm.toFixed(1)} mm behind)`);
+  const entirely = Math.abs(p50) > Math.max(1.5, 0.6 * span) && (p05 > 0 || p95 < 0);
+  if (entirely) warns.push(`the subject sits entirely ${p50 > 0 ? 'behind' : 'in front of'} the glass (median ${p50.toFixed(1)} mm): put the glass through it (a subject on a display rig: about a third of its depth in front, two thirds behind; a world on a camera rig: convergence at the centre of interest)`);
+  else if (rigType === 'display' && span >= DEPTH_SPLIT_MIN_SPAN_MM && frontShare < DEPTH_FRONT_SHARE_FLOOR) warns.push(`only ${Math.round(frontShare * 100)}% of the subject's depth is in front of the glass (${p05.toFixed(1)} … ${p95.toFixed(1)} mm): a subject on a display rig looks best with about a third in front and two thirds behind`);
+  return {
+    status: warns.length ? 'warn' : 'pass',
+    summary: warns.length ? warns.join('; ') : `screen disparity ${p05.toFixed(1)} … ${p95.toFixed(1)} mm (median ${p50.toFixed(1)}), inside the comfort zone`,
+    details,
+  };
+}
+
 export const DEPTH_ZONE_USE_FLOOR = 0.3;
 /** depth-underused: a display rig with ipdFactor below this (and above 0, which is 2D on purpose) WARNs. */
 export const DISPLAY_IPD_UNDERUSED = 0.5;
