@@ -5,6 +5,16 @@ entry points (`.`, `./three`) are frozen for 1.x, while the **scene subpaths** (
 `./splat`, `./model`) are a preview tier whose options may change in any release. Entries below say
 which tier they touch, because that is what tells you whether an upgrade can move your pixels.
 
+## Unreleased
+
+### Fixed — lift built-in: the chip follows a player that moves its video without resizing it
+
+- A player can park its `<video>` above the page until playback starts and then slide it into
+  place at the same size. The chip's host was re-derived only on a size change or a rendered
+  frame, and a native live lift renders no frames, so with Convert turned on before pressing play
+  the chip stayed above the top of the page. The host is now re-derived on the media events that go
+  with such a move and on pointer activity.
+
 ## 1.66.0 — 2026-12-08
 
 ### Docs: where the glass goes on a display rig
