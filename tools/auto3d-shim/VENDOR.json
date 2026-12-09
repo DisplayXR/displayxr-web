@@ -1,20 +1,20 @@
 {
   "name": "displayxr-auto3d",
-  "version": "0.9.6",
-  "sourceCommit": "0fb2e7c78e7658b9c80be18898ab9881dd64c404",
-  "sourceSha256": "0156708daec297e3a862267c86153a7e1fe081d582c0e090eaa720c5bcf36ec4",
+  "version": "0.9.7",
+  "sourceCommit": "9ed5fd3ab8a8c3fa2d3ddfce8e35ed5fad210dcc",
+  "sourceSha256": "26373d33ba0a7997052d1f8e0ae48082296ca922483289fe8b1065a005ce6713",
   "files": {
     "dist/auto3d-sentinel.js": {
       "bytes": 26433,
-      "sha256": "52b28175227a9ce4f605da9c726e11f8b7a6d45f70b2680b05d54ff716bfcd31"
+      "sha256": "7d6fa202075a27c7e9045152d1c6348dcdf3bd7fb139374a92a97f82970908b6"
     },
     "dist/auto3d-core.js": {
-      "bytes": 514613,
-      "sha256": "09046346dc7a29d34baab51406b03faa975a3bae1992e2d96be9c26d1d749de4"
+      "bytes": 519722,
+      "sha256": "f4cc917e98525720d6bc178b3cc8800a866b4a06492ce5f9dae11beb72ef344f"
     },
     "dist/auto3d-dev.js": {
-      "bytes": 543915,
-      "sha256": "140bb573e4ff2947af11f969ad0b682b1c6631bb7c57ed9508f07ce428b4a0f5"
+      "bytes": 549024,
+      "sha256": "3e849237f152c750eb0180dacaf789cb552aeb503ec3c848eeaaac8ab0d783ba"
     }
   }
 }

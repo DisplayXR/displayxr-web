@@ -310,6 +310,12 @@ function dxrCore(cfg, cap, S) {
   let owner = null;             // the one canvas converted (or converting) — one inline-3D session per document
   let lastTarget = null;        // the last canvas we converted: the chip keeps pointing at it after release
   let candidate = null;         // while OFF (offer / block in dev): a canvas that would convert — the chip's target
+  // THE WINDOW IS IN 2D (v0.9.7). The browser's window 2D/3D command (Ctrl+Shift+2 / 3, "3D in this window") stops
+  // weaving this window and says so on the session: 'renderingmodechange', with the 1-view mode active in
+  // getRenderingModes(). A converted canvas is then a side-by-side store nobody weaves, so it goes back to the
+  // page's own mono picture (the staged turn-off) and its session ends; nothing converts until the mode changes
+  // again. That change is heard by a watch session of the core's own (enterFlat, openWatch).
+  let winFlat = null;           // { session, canvas, layer, st, at, tries } while the window is in 2D (session: the watch session)
   let foreign = null;           // why we stood down for good in this document (the page owns inline-3D / XR)
   const engines = [];           // adapter names, for the HUD / console
 
@@ -565,7 +571,7 @@ function dxrCore(cfg, cap, S) {
     const t = now();
     guard.draw(st, t); // the page's 2D rate (the frame-rate guard's baseline)
     if (!on()) { if (!foreign && !owner) considerCandidate(st); return; }
-    if (foreign || owner || guard.tripped || guard.retrying || st.lifted) return;
+    if (foreign || owner || winFlat || guard.tripped || guard.retrying || st.lifted) return;
     if (t < st.nextTry) return;
     st.nextTry = t + 500;
     if (S.optedOut()) { standDownForGood(); notify(); return; } // <meta name="displayxr-auto3d" content="off">
@@ -626,6 +632,7 @@ function dxrCore(cfg, cap, S) {
       st.session = session;
       st.ref = await session.requestReferenceSpace('viewer');
       session.addEventListener('end', () => { if (st.session === session) stand(st, 'the inline-3d session ended'); });
+      session.addEventListener('renderingmodechange', () => modeChanged(st, session));
       st.armed = { at: now() };
       // Flip on the page's next draw, in its own task (the mono frame it just drew is the cover). A
       // render-on-demand page may not draw again, so flip from here after a short wait if it does not.
@@ -742,6 +749,7 @@ function dxrCore(cfg, cap, S) {
     guard.onFlip(st);
     st.drawnAt = 0; // the no-views timer starts at the first draw / replay on the SBS store from here
     if (!T.fakeViews) probeDisplay(st, st.layer); // fakeViews (tests) run where there is no display on purpose
+    modeChanged(st, st.session); // a window already in 2D when the page went live
     notify();
   }
   // Back to 2D. Two orders:
@@ -791,8 +799,112 @@ function dxrCore(cfg, cap, S) {
   }
   function closeLayer(st) {
     if (st.layer) { try { st.layer.close(); } catch (e) { /* ignore */ } st.layer = null; }
-    if (st.session) { const s = st.session; st.session = null; try { s.end().catch(() => {}); } catch (e) { /* ignore */ } }
+    if (st.session) {
+      const s = st.session; st.session = null;
+      try { s.end().catch(() => {}); } catch (e) { /* ignore */ }
+    }
   }
+  // Which mode is this window showing? Asked of the layer when it is made and on every 'renderingmodechange'
+  // (the event carries nothing). Flat only on a positive answer: the active mode has one view AND the display
+  // has a mode with two or more. A display with no 3D mode, a build without isActive, a failed read: not flat.
+  async function readFlat(layer) {
+    if (!layer || typeof layer.getRenderingModes !== 'function') return null;
+    let modes = null;
+    try { modes = await layer.getRenderingModes(); } catch (e) { return null; }
+    if (!Array.isArray(modes)) return null;
+    const active = modes.find((m) => m && m.isActive === true);
+    if (!active || !modes.some((m) => m && m.viewCount >= 2)) return null;
+    return active.viewCount === 1;
+  }
+  async function modeChanged(st, session) {
+    if (winFlat) return; // the watch session has its own listener
+    const layer = st.layer;
+    if (st.session !== session || !layer) return;
+    const flat = await readFlat(layer);
+    if (flat !== true || winFlat || st.session !== session || st.layer !== layer) return;
+    enterFlat(st);
+  }
+  // The window is in 2D. The page's own session ENDS, as at any stand: while a session holds the canvas the
+  // browser shows its left half at twice the width (it takes the canvas for a pair), whatever the page draws
+  // (panel, 2026-12-07). The change back is heard by a WATCH session on a 2x1 canvas of the core's own. That
+  // canvas must be in the document and its session must run a frame loop, or the browser reports nothing for
+  // it (same panel run: a detached canvas, or one without a loop, never saw the mode change). No context is
+  // made on it, so it draws nothing.
+  function enterFlat(st) {
+    winFlat = { session: null, canvas: null, st, at: now(), tries: 0 };
+    info('the window is in 2D (the browser\'s window 2D/3D switch): back to the page\'s own picture until it is 3D again');
+    st.wasLive = st.wasLive || st.active;
+    if (st.active) turnOff(st, 'the window is in 2D');
+    else stand(st, 'the window is in 2D');
+    openWatch(winFlat);
+    notify();
+  }
+  async function openWatch(w) {
+    if (winFlat !== w || w.session) return;
+    const again = () => {
+      // The page's session may still be ending (the fade, then the staged stand): try again. Never heard after
+      // watchTries: convert again and let the next mode read decide.
+      if (winFlat !== w) return;
+      if (++w.tries >= (T.watchTries || 40)) { leaveFlat('the mode could not be watched'); return; }
+      setTimeout(() => openWatch(w), 500);
+    };
+    if (owner || [...tracked].some((tw) => { const s = tw.deref(); return s && (s.session || s.releasing); })) { again(); return; }
+    let session = null;
+    try { session = await xrRequest('inline-3d'); } catch (e) { again(); return; }
+    if (winFlat !== w || w.session) { try { session.end().catch(() => {}); } catch (e) { /* ignore */ } return; }
+    let layer = null;
+    const c = document.createElement('canvas');
+    try {
+      c.width = 2; c.height = 1;
+      c.setAttribute('aria-hidden', 'true');
+      c.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:1px;pointer-events:none;margin:0;padding:0;border:0';
+      document.documentElement.appendChild(c);
+      layer = new XRDisplayLayer(session, c, { virtualDisplayHeight: 0.24 });
+    } catch (e) {
+      try { c.remove(); } catch (e2) { /* ignore */ }
+      try { session.end().catch(() => {}); } catch (e2) { /* ignore */ }
+      again(); return;
+    }
+    w.session = session; w.canvas = c; w.layer = layer;
+    const loop = () => { if (winFlat !== w || w.session !== session) return; try { session.requestAnimationFrame(loop); } catch (e) { /* ended */ } };
+    try { session.requestAnimationFrame(loop); } catch (e) { /* ignore */ }
+    const check = async () => {
+      const flat = await readFlat(layer);
+      if (winFlat === w && w.session === session && flat === false) leaveFlat('the display mode changed');
+    };
+    session.addEventListener('renderingmodechange', check);
+    session.addEventListener('end', () => { if (winFlat === w && w.session === session) leaveFlat('the watch session ended'); });
+    check(); // already back in 3D while the page was standing down
+  }
+  function closeWatch(w) {
+    const ws = w.session; w.session = null;
+    if (ws) { try { ws.end().catch(() => {}); } catch (e) { /* ignore */ } }
+    if (w.canvas) { try { w.canvas.remove(); } catch (e) { /* ignore */ } w.canvas = null; }
+    w.layer = null;
+  }
+  function leaveFlat(why) {
+    const w = winFlat;
+    if (!w) return;
+    winFlat = null;
+    closeWatch(w);
+    info(`the window left 2D (${why}): converting again`);
+    if (on() && +T.resumeMs > 0) { resumeUntil = now() + +T.resumeMs; clearTimeout(resumeTimer); resumeTimer = setTimeout(notify, +T.resumeMs + 30); }
+    for (const tw of tracked) {
+      const st = tw.deref();
+      if (!st) continue;
+      st.nextTry = 0; st.tries = 0; st.lastWhy = null;
+      if (st.offTok) st.offTok = null; // a turn-off still fading does not stand any more
+      if (st.releasing) st.wakeOnRelease = true; else wake(st);
+    }
+    // Still live (the fade to flat had not ended): fade the depth back up, as the site switch does.
+    const o = owner;
+    if (o && o.active && !o.releasing) {
+      if (o.cover && o.cover.out) dropCover(o);
+      if (!o.cover && !o.coverForced && ((o.ramp && o.ramp.to === 0) || (!o.ramp && o.rigScale && rampK(o) < 1))) { o.outCoverDue = null; startRamp(o, 1); }
+    }
+    notify();
+  }
+
   // The adapter drew (or replayed) a frame on the live SBS store: starts the no-views timer once.
   function drew(st) {
     if (!st.active) return;
@@ -2904,6 +3016,7 @@ function dxrCore(cfg, cap, S) {
     // A canvas Convert to 3D took, and nothing else to convert or offer: a stand-down for that canvas.
     if (!st && !candidate) { const lf = liftedNote(); if (lf) return { status: 'standdown', engine: lf.engine, reason: 'lifted' }; }
     if (!on()) return { status: site.decision === 'offer' && once === null ? 'offer' : 'off' };
+    if (!st && winFlat && lastTarget) return { status: 'flat', engine: lastTarget.engine, reason: 'window-2d' };
     if (!st && lastTarget && lastTarget.noDisplay) return { status: 'flat', engine: lastTarget.engine, reason: 'no-display' };
     const flat = flatNote();
     if (flat) return { status: 'flat', engine: flat.engine, reason: flat.flatReason };
@@ -2982,7 +3095,7 @@ function dxrCore(cfg, cap, S) {
   }
 
   // Product behaviour, not a dev feature (risk R8): leaving the page releases the session at once.
-  window.addEventListener('pagehide', () => { if (owner) stand(owner, 'pagehide'); });
+  window.addEventListener('pagehide', () => { if (owner) stand(owner, 'pagehide'); if (winFlat) { const w = winFlat; winFlat = null; closeWatch(w); } });
 
   // ------------------------------------------------------------ the parts
   const meta = {}; // per-engine facts adapters publish (three.js revision, PlayCanvas detection path, …)

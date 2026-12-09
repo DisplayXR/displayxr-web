@@ -443,6 +443,58 @@ export default function cases({ P, productShim }) {
       },
     },
     {
+      // v0.9.6: the browser's window 2D/3D switch (Ctrl+Shift+2). The session hears 'renderingmodechange' and the
+      // 1-view mode reads active: the canvas goes back to the page's mono picture, the session is KEPT without a
+      // layer to hear the way back, nothing converts meanwhile, and the next event brings 3D back.
+      id: 'chip-window-2d', name: 'window in 2D (renderingmodechange, 1-view mode active): mono canvas, page session ended, a watch session open, chip OUTLINE "This window is in 2D", report { flat, window-2d }; back to 3D on the next event',
+      url: P + 'three-corner-ui.html', shim: allowDev, fake: { windowModes: true },
+      async run(page, h) {
+        await page.waitForFunction(liveChip, W8);
+        await h.sleep(1500);
+        const size = () => page.evaluate(() => { const r = window.__dxrAuto3D.state().renderers[0].real; return { w: r[0], h: r[1] }; }); // the REAL store (the page reads its own mono size throughout)
+        const live = await size();
+        await page.evaluate(() => window.__fakeXR.setWindowFlat(true));
+        await page.waitForFunction(chipIn('win2d'), W8);
+        await h.sleep(2500); // well past the 500 ms activation clock: nothing may convert while flat
+        const A = await page.evaluate(chipInfo);
+        const F = await page.evaluate(() => { const X = window.__fakeXR, s = window.__dxrAuto3D.state(); const wc = [...document.querySelectorAll('canvas')].filter((c) => c.width === 2 && c.height === 1); return { layers: X.layers.length, closed: X.layers[0].closedAt !== null, watchOpen: X.layers.length === 2 && X.layers[1].closedAt === null, sessions: X.sessionObjs.length, ended: X.sessionObjs[0].ended, watchEnded: X.sessionObjs.length === 2 ? X.sessionObjs[1].ended : null, watchCanvas: wc.length, watchCtx: wc.length === 1 ? [wc[0].getBoundingClientRect().width, wc[0].getBoundingClientRect().height] : null, anyActive: s.renderers.some((x) => x.active || x.pending) }; });
+        const flat = await size();
+        const H1 = await page.evaluate(host);
+        await page.evaluate(() => window.__fakeXR.setWindowFlat(false));
+        await page.waitForFunction(liveChip, W8);
+        await h.sleep(800);
+        const B = await page.evaluate(() => { const X = window.__fakeXR; return { layers: X.layers.length, sessions: X.sessionObjs.length, watchEnded: X.sessionObjs[1].ended, watchCanvas: [...document.querySelectorAll('canvas')].filter((c) => c.width === 2 && c.height === 1).length, open: X.layers[X.layers.length - 1].closedAt === null }; });
+        return { live, flat, back: await size(), A, F, B, H1, H2: await page.evaluate(host) };
+      },
+      check(r, t) {
+        t('went flat', r.ok && !!r.F, r.error || '');
+        if (!r.F) return;
+        t('the page layer closed and its session ended, nothing converted or converting while the window is in 2D', r.F.closed && r.F.ended === true && !r.F.anyActive, JSON.stringify(r.F));
+        t('one watch session, open, with its layer on a 2x1 canvas of the core in the document', r.F.sessions === 2 && r.F.watchEnded === false && r.F.watchOpen && r.F.watchCanvas === 1 && r.F.watchCtx && r.F.watchCtx[0] === 2 && r.F.watchCtx[1] === 1, JSON.stringify(r.F));
+        t('the canvas is the page\'s mono store again (half the live width)', r.flat.w * 2 === r.live.w && r.flat.h === r.live.h, `${r.live.w}x${r.live.h} -> ${r.flat.w}x${r.flat.h}`);
+        t('chip: OUTLINE pill, hollow dot, tooltip says the window is in 2D', r.A && r.A.state === 'win2d' && !!r.A.rect && r.A.outline === true && r.A.dot === 'dot o' && /^This window is in 2D/.test(r.A.title || '') && r.A.pill.label === r.A.title,
+          JSON.stringify(r.A && { state: r.A.state, rect: !!r.A.rect, outline: r.A.outline, dot: r.A.dot, title: r.A.title }));
+        t('report: { flat, window-2d }', r.H1 && r.H1.last && r.H1.last.status === 'flat' && r.H1.last.reason === 'window-2d', r.H1 && JSON.stringify(r.H1.last));
+        t('back in 3D on the next event: watch session ended and its canvas removed, a new layer open, the SBS store, report live', r.B.watchEnded && r.B.watchCanvas === 0 && r.B.sessions === 3 && r.B.layers === 3 && r.B.open && r.back.w === r.live.w && r.H2.last.status === 'live', `${JSON.stringify(r.B)} ${r.back.w}x${r.back.h} ${r.H2 && JSON.stringify(r.H2.last)}`);
+        t('the console says both', r.log.some((l) => /the window is in 2D/.test(l)) && r.log.some((l) => /the window left 2D/.test(l)), '');
+      },
+    },
+    {
+      // The same event on a browser whose mode table has no isActive (older than the window switch), or whose
+      // active mode is still the 3D one (the panel followed another app): not a reason to leave 3D.
+      id: 'chip-mode-event-not-flat', name: 'renderingmodechange without a 1-view mode reported active: stays 3D',
+      url: P + 'three-corner-ui.html', shim: allowDev, fake: {},
+      async run(page, h) {
+        await page.waitForFunction(liveChip, W8);
+        await page.evaluate(() => { for (const s of window.__fakeXR.sessionObjs) s.dispatchEvent(new Event('renderingmodechange')); });
+        await h.sleep(2000);
+        return { A: await page.evaluate(chipInfo), F: await page.evaluate(() => ({ layers: window.__fakeXR.layers.length, open: window.__fakeXR.layers[0].closedAt === null })) };
+      },
+      check(r, t) {
+        t('still live on the same layer', r.ok && r.A && r.A.state === 'live' && r.F.layers === 1 && r.F.open, r.error || JSON.stringify({ s: r.A && r.A.state, F: r.F }));
+      },
+    },
+    {
       // P0.2 fix 2, the other trigger: the layer's display API says there is no display (displayOk false).
       // The stand-down is immediate (nothing is woven), and the chip still tells the user why.
       id: 'chip-no-display', name: 'no display behind the layer (displayOk false): back to 2D at once; chip OUTLINE "no display" with tooltip, report { flat, no-display }',

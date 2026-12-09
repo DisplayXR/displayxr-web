@@ -82,6 +82,9 @@
   const CANVAS_W = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width');
   const CANVAS_H = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height');
   const H = (window.__fakeXR = { skew: SKEW, sessions: [], sessionObjs: [], layers: [], rigPushes: 0, lastRig: null, frames: 0, renderStates: [], closes: [], committed: null, history: [], watch: null, committedBy: new Map() });
+  // The browser's window 2D/3D switch (Ctrl+Shift+2 / 1): every open session hears 'renderingmodechange'.
+  H.windowFlat = false;
+  H.setWindowFlat = (flat) => { H.windowFlat = !!flat; for (const s of H.sessionObjs) { if (!s.ended) s.dispatchEvent(new Event('renderingmodechange')); } };
   let openLayer = null; // the FakeLayer not yet closed (kept off H: the harness reads H.layers by value)
   // The canvas the harness reads pixels from: the last one bound to a layer, else the page's first.
   window.__fakeXRCanvas = () => H.watch || document.querySelector('canvas:not([data-dxr-auto3d-cover])');
@@ -246,7 +249,12 @@
       if (OPTS.noPanel) return Promise.resolve({ fake: true, displayPixelWidth: 3840, displayPixelHeight: 2160 });
       return Promise.resolve({ fake: true, ...PANEL, recommendedViewScaleX: 0.5, recommendedViewScaleY: 0.5 });
     }
-    getRenderingModes() { return Promise.resolve([{ name: 'fake-stereo', viewCount: 2 }]); }
+    // OPTS.windowModes: the table a browser with the window 2D/3D switch reports (modeIndex, isActive), the
+    // 1-view mode active while H.windowFlat (H.setWindowFlat). Without it: the older answer, no isActive.
+    getRenderingModes() {
+      if (OPTS.windowModes) return Promise.resolve([{ modeIndex: 0, name: '2D', viewCount: 1, isActive: !!H.windowFlat }, { modeIndex: 1, name: 'fake-stereo', viewCount: 2, isActive: !H.windowFlat }]);
+      return Promise.resolve([{ name: 'fake-stereo', viewCount: 2 }]);
+    }
     close() {
       if (this.closed) return;
       this.closed = true;

@@ -402,6 +402,47 @@ Tests: `rig-bg-load` (the tab hidden for 14 s after go-live, the model loads mea
 the same way: still the camera rig). The background tab is simulated in the page (`cases/autorig.mjs` `bgHold`:
 `document.hidden` true and no animation frame, the page's or the session's, for the hold; timers keep running).
 
+### The window's 2D / 3D switch (v0.9.7)
+
+The browser can put one window in 2D (its window 2D/3D switch: Ctrl+Shift+2 for 2D, Ctrl+Shift+1 for 3D,
+Ctrl+Shift+3 toggles). In a 2D window the browser stops weaving that window's canvases and draws each side-by-side
+canvas as its left eye. Until 0.9.6 the core did not know: the page kept drawing two eyes that nobody wove, and the
+pill stayed green.
+
+- **How the core learns it.** The inline-3d session gets `renderingmodechange` on both edges. The core then reads
+  the layer's `getRenderingModes()`: the window is in 2D when the active mode has one view and the display also
+  offers a mode with two or more. A mode change that leaves a multi-view mode active changes nothing. The same
+  read is made once when the layer is created, so a page loaded in a window that is already in 2D goes back to its
+  own picture under the go-live cover.
+- **In 2D** the core turns the page off the usual way (the depth fade, then the page's own single picture at its
+  full size) and **ends its session**. Nothing converts on the page while the window is in 2D. The status reported
+  to the browser is `{ status: 'flat', reason: 'window-2d' }`.
+- **The way back is heard by a watch session** on a 2x1 canvas of the core's own (fixed at the bottom-left corner,
+  no context, so it draws nothing), opened once the page's session has ended and closed with its canvas when the
+  window is 3D again. It is tried every 500 ms, `watchTries` (40) times; after that the core converts again and
+  the next mode read decides.
+- **The pill** is outlined with a hollow dot; its tooltip reads *This window is in 2D. Ctrl+Shift+1 brings 3D
+  back*. A click opens the menu. The site's saved choice is not touched.
+- **Back in 3D** the core converts again at once, with the amber pill of
+  [Back to 3D on a page that was live](#back-to-3d-on-a-page-that-was-live-v094).
+
+Measured in the browser on a panel (2026-12-07, three.js keyframes, a simulated viewer), and why it is built this
+way:
+
+- Left alone (0.9.6), the session of a 2D window still gets two views, with `wovenState` `pending` and a square
+  projection for the whole display in place of the window's. The pair drawn with it, shown as its left eye, is
+  the small off-centre picture testers saw.
+- While any session holds the canvas, a 2D window shows the canvas's **left half at twice the width**, also after
+  `layer.close()` and with the canvas back at its mono size. Only the end of the session clears it. So the page's
+  session cannot be the one kept to listen.
+- A session whose canvas is not in the document, or that runs no frame loop, never gets `renderingmodechange`
+  and keeps reading the 3D mode as active. So the watch canvas is in the document and its session runs an empty
+  loop.
+- With 0.9.7: the page's own picture 1.1 s after Ctrl+Shift+2 (the fade), live again 0.7 s after Ctrl+Shift+1,
+  and a page reloaded in a 2D window is back on its own picture 0.2 s after it went live.
+
+Tests: `chip-window-2d`, `chip-mode-event-not-flat`.
+
 ## What each adapter converts, and where it stands down
 
 ### three.js (r105+ `WebGLRenderer`; r178+ `WebGPURenderer`)
@@ -1473,7 +1514,8 @@ canvas or its cover). States: **offer** (outlined; a click converts and saves `a
 (green dot; amber after 1 s continuously without two-view frames, while the depth fade runs, or
 while the frame-rate guard waits to retry; expanded for 3 s when it first appears), **off**
 (outlined; expanded for 5 s after a turn-off), **no display** (v0.5.2: outlined, hollow dot, tooltip
-*3D display not available to this window*; a click opens the menu). The dot is **debounced**: eye
+*3D display not available to this window*; a click opens the menu), **window in 2D** (v0.9.7: outlined, hollow
+dot, tooltip *This window is in 2D. Ctrl+Shift+1 brings 3D back*; a click opens the menu). The dot is **debounced**: eye
 tracking flips `isTracking` 0/1 every few seconds in normal use, so it turns amber only after
 `eyesOffMs` (1 s) without two-view frames and back to green after `eyesOnMs` (300 ms) with them.
 **No display** is shown when the session is live but no two-view frame has arrived in the
