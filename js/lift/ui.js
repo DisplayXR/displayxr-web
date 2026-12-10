@@ -176,19 +176,23 @@ export function pickChipSpot(o) {
   };
   const free = (corner, shift = 0) => {
     const b = chipBox(rect, size, corner, margin, shift);
-    const y = (b.top + b.bottom) / 2;
-    for (const f of [0.1, 0.5, 0.9]) if (busyAt(b.left + (b.right - b.left) * f, y)) return false;
+    // Three rows of three points: a control that only reaches into the box's top or bottom edge counts.
+    for (const fy of [0.1, 0.5, 0.9]) {
+      const y = b.top + (b.bottom - b.top) * fy;
+      for (const fx of [0.1, 0.5, 0.9]) if (busyAt(b.left + (b.right - b.left) * fx, y)) return false;
+    }
     return true;
   };
   const order = keep && CHIP_CORNERS.includes(keep) ? [keep, ...CHIP_CORNERS.filter((c) => c !== keep)] : CHIP_CORNERS;
-  if (keep && keepShift && free(keep, keepShift)) {
+  const step = size.h + margin;
+  const max = (rect.bottom - rect.top) / 3 - size.h - margin;
+  // (A kept shift is dropped when the picture has shrunk and it no longer fits in the top third.)
+  if (keep && keepShift && keepShift <= max && free(keep, keepShift)) {
     // A stepped-down spot is kept while it is free, unless a corner has come free again.
     for (const c of CHIP_CORNERS) if (free(c)) return { corner: c, shift: 0 };
     return { corner: keep, shift: keepShift };
   }
   for (const c of order) if (free(c)) return { corner: c, shift: 0 };
-  const step = size.h + margin;
-  const max = (rect.bottom - rect.top) / 3 - size.h - margin;
   for (let shift = step; shift <= max; shift += step) if (free('tr', shift)) return { corner: 'tr', shift };
   return { corner: 'tr', shift: 0 };
 }
@@ -456,14 +460,25 @@ export function createChip(root, actions, opts = {}) {
     },
   });
   let offActivity = () => {};
-  if (auto.enabled) {
-    // Document-level capture: the element may sit under a player's own overlay, and the chip's
-    // buttons stop propagation. A rect test decides whether the pointer is "over the element".
-    const inside = (ev) => {
-      const r = opts.activityRect ? opts.activityRect() : null;
-      if (!r) return false;
-      return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+  // Document-level capture: the element may sit under a player's own overlay, and the chip's
+  // buttons stop propagation. A rect test decides whether the pointer is "over the element".
+  const inside = (ev) => {
+    const r = opts.activityRect ? opts.activityRect() : null;
+    if (!r) return false;
+    return ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+  };
+  if (!auto.enabled && opts.corner) {
+    // No auto-hide (autoHideMs: 0): the chip is always showing, so pointer movement is the only
+    // moment a player's hidden controls can be seen and the corner re-tested.
+    const onDocPointer = (ev) => {
+      if (inside(ev)) retest.soon();
     };
+    const doc = root.ownerDocument || document;
+    const cap = { capture: true, passive: true };
+    doc.addEventListener('pointermove', onDocPointer, cap);
+    offActivity = () => doc.removeEventListener('pointermove', onDocPointer, cap);
+  }
+  if (auto.enabled) {
     // (A closed shadow root hides the chip from composedPath() at document level, so the chip
     // gets its own capture listeners — its buttons stop propagation of pointerdown.)
     const onDocPointer = (ev) => {

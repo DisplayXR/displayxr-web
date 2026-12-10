@@ -68,6 +68,11 @@ test('corner: no free corner, a button in each top corner: the chip steps down f
   assert.deepEqual(chipBox(rect, size, 'tr', 8, 38), { left: 742, top: 96, right: 892, bottom: 126 });
   assert.deepEqual(spot([help, follow, bar], { corner: 'tr', shift: 38 }), { corner: 'tr', shift: 38 }, 'kept while it is free');
   assert.deepEqual(spot([bar], { corner: 'tr', shift: 38 }), { corner: 'tr', shift: 0 }, 'back in the corner once it is free');
+  const tall = box(850, 60, 890, 110, { control: true }); // reaches 14 px into the first row down
+  assert.deepEqual(spot([tall, follow, bar]), { corner: 'tr', shift: 76 }, 'a control at the edge of a row counts: the next row');
+  const small = { left: 100, top: 50, right: 900, bottom: 230 }; // top third no longer holds a row at shift 76
+  const kept = pickChipSpot({ rect: small, size, stack: () => [host, media], media, host, isControl, keep: { corner: 'tl', shift: 76 } });
+  assert.equal(kept.shift, 0, 'a kept shift that no longer fits the picture is dropped');
   const column = box(850, 50, 890, 450, { control: true });
   assert.deepEqual(spot([column, follow, bar]), { corner: 'tr', shift: 0 }, 'nothing free in the top third: the home corner');
 });
