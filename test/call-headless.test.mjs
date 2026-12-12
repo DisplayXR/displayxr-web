@@ -240,6 +240,25 @@ test('app messages: send / broadcast, 16 KiB cap, 20/s per peer, only type app s
   assert.equal(call.send(PEER, 1), false, 'after leave');
 });
 
+test('a peer the server let go and that is back before its left tile is gone gets a tile that stays', { timeout: 10000 }, async () => {
+  const { call, sig } = await headless({ supported: false });
+  try {
+    // The server frees a peer whose connection is down: the pair is dropped, its tile shows "left".
+    sig.hooks.onPeerLeft(PEER);
+    assert.equal(call.peers[0].state, 'left');
+    // Back within LEFT_TILE_MS, and its new connection is not up when that timer would fire.
+    sig.hooks.onPeerJoined(PEER);
+    const { dc, recv } = tap();
+    await sleep(2700);
+    assert.equal(call.peers.length, 1, 'the returning peer keeps a tile');
+    dc.onopen();
+    recv(makeHello({ format: 'sbs', width: 1280, height: 480 }));
+    assert.equal(call.peers[0].format, 'sbs', 'and its hello reaches that tile');
+  } finally {
+    call.leave();
+  }
+});
+
 test('signal: connected on join, reconnecting / connected / closed (+ code) from the adapter, null after leave', async () => {
   const { call, events, sig } = await headless({ supported: false });
   try {

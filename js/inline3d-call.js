@@ -490,7 +490,11 @@ class Call {
   }
 
   _onPeer(id) {
-    if (this.tiles.has(id)) return;
+    const old = this.tiles.get(id);
+    if (old && !old.leaveTimer) return;
+    // Back before its 'left' tile was removed (a drop the server already counted as a leave):
+    // that tile's removal would take the new connection's tile with it, so start a fresh one.
+    if (old) old.destroy();
     const tile = new Tile(this, id);
     this.tiles.set(id, tile);
     this._layout();
