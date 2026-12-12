@@ -613,6 +613,22 @@ test('transport: a peer dropped and seen again is offered above the last generat
   assert.equal(sig2.sent.filter((m) => m.data.kind === 'answer').at(-1).data.gen, 1);
 });
 
+test('transport: a peer that rejoins or asks for a restart after a long outage is redialled at once', async () => {
+  const sig = fakeSignaling({ existing: ['zz111111'] });
+  const redials = [];
+  const log = (ev, d) => ev === 'redial' && redials.push(d);
+  const t = new MeshTransport({ signaling: sig, id: 'aa000000', maxPeers: 4, RTCPeerConnection: FakePC, log });
+  await t.start({ room: 'r'.repeat(22), localStream: null });
+  const rec = t.peers.get('zz111111');
+  rec.attempts = 8; // the outage's failed dials: the next backoff is ~30 s
+  sig.hooks.onPeerJoined('zz111111');
+  rec.builtAt = 0; // its last build is old: the ask is not swallowed by the 5 s guard
+  await sig.hooks.onSignal('zz111111', { kind: 'restart', gen: rec.gen });
+  t.stop();
+  assert.deepEqual(redials.map((r) => r.why), ['rejoined', 'peer-asked']);
+  for (const r of redials) assert.ok(r.inMs <= 1200, `${r.why} redials in ${r.inMs} ms`);
+});
+
 test('transport: stale-generation candidates and answers are dropped; an answerer builds on offer', async () => {
   FakePC.all = [];
   const sig = fakeSignaling();

@@ -190,7 +190,10 @@ export class MeshTransport {
     const rec = this.peers.get(pid);
     if (rec) {
       rec.absent = false; // back in the signalling room (a reconnect); media may never have stopped
-      if (rec.state !== 'connected' && isOfferer(this.id, pid)) this._rebuild(rec, 'rejoined');
+      if (rec.state !== 'connected' && isOfferer(this.id, pid)) {
+        rec.attempts = 0; // reachable again: redial now, not after the outage's backoff
+        this._rebuild(rec, 'rejoined');
+      }
       return;
     }
     if (this.peers.size >= this.maxPeers - 1) {
@@ -360,6 +363,9 @@ export class MeshTransport {
           // whose connection is gone. The one exception is a fresh build already in flight.
           if (!rec.offerer) return;
           if (rec.pc && rec.state !== 'connected' && Date.now() - rec.builtAt < 5000) return;
+          // The ask proves the peer is reachable. Keeping the outage's backoff (~30 s) would let
+          // each new ask push the pending dial out again, so the link could stay down for minutes.
+          rec.attempts = 0;
           this._rebuild(rec, 'peer-asked');
           break;
         case 'bye':
