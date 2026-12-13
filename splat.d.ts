@@ -156,7 +156,10 @@ export interface ResolvedRig {
   typeSource: 'caller' | 'block' | 'block-present' | 'default' | 'setRig';
   rest: { position: number[]; rotation: number[] };
   intrinsics: SogIntrinsics;
-  intrinsicsSource: 'block' | 'caller' | 'estimated' | 'fallback-28mm';
+  /** `'view-inherited'`: a `setView` view with no `intrinsics` of its own, on the default view's lens. */
+  intrinsicsSource: 'block' | 'caller' | 'estimated' | 'fallback-28mm' | 'view-inherited';
+  /** After `handle.setView`: the id of the view this rig was resolved for. */
+  viewId?: string;
   /** 35 mm-equivalent focal of whatever lens was resolved. */
   focalEqMm: number;
   /** The live focus, in the splat's own space. */
@@ -503,6 +506,21 @@ export interface SplatOptions {
    * detectable when `src` is BYTES.
    */
   rig?: 'auto' | 'display' | 'camera';
+  /**
+   * The `.sog`'s named viewpoints (`views` beside its `camera` block — docs/playcanvas-adapter.md
+   * §Viewpoints). `'ui'` (default): prev / next chevrons and a label in the tile when the file has
+   * two or more views (never under `controls:'page'`), plus `handle.setView`; `'api'`: no chrome,
+   * `handle.views` / `setView` only; `false`: the list is not read (`handle.views` is empty).
+   * Moving between views is PlayCanvas-backend only; Spark lists them read-only.
+   */
+  viewpoints?: 'ui' | 'api' | false;
+  /**
+   * How `setView` makes a big jump (a rig change, a large turn, or `transition: 'fade'`) after
+   * flattening the stereo depth: `'crossfade'` (default) lerps the flat old frame into the flat new
+   * one; `'dip'` fades the splat out to the tile's backdrop and back in (never black, never the 2D
+   * lens mode). PlayCanvas backend.
+   */
+  viewpointJump?: 'crossfade' | 'dip';
   /**
    * Camera rig only: what gives when the canvas is not the capture's shape. `'height'` (default,
    * the 1.7 behaviour) keeps the capture's vertical extent and widens or narrows the horizontal to
@@ -1032,6 +1050,52 @@ export interface SplatStats {
 }
 
 /** What {@link addSplat} returns: a TileHandle plus the objects behind it. */
+/**
+ * One named viewpoint of a `.sog` (`handle.views`). docs/playcanvas-adapter.md §Viewpoints.
+ */
+export interface SplatViewpoint {
+  readonly id: string;
+  readonly name: string;
+  /**
+   * The rig this view is shown on: the caller's `rig` option › the entry's `rig` › (a camera block
+   * at all ? `'camera'` : `'display'`) — the waterfall's order, unchanged.
+   */
+  readonly rig: 'camera' | 'display';
+  /** The file's advisory transition for arriving here, or null. */
+  readonly transition: 'move' | 'cut' | 'fade' | null;
+  /** A zip entry name (or a path relative to `lod-meta.json`), carried as read; null when none. */
+  readonly thumbnail: string | null;
+  /** The view the file opens on (the `ref: "camera"` entry, or a leading "Default"). */
+  readonly isDefault: boolean;
+}
+
+/** `handle.setView` options. */
+export interface SplatViewOptions {
+  /**
+   * `'auto'` (default): the view's own advisory `transition`, else a short hop on the same rig
+   * (under ~20° of turn) flies (`'move'`) and anything else jumps (`'fade'`). `'move'`: an eased
+   * pose flight with the stereo depth dipped mid-way (a move between two rigs plays as `'fade'`,
+   * with a warning). `'fade'`: flatten, then `viewpointJump`'s crossfade or dip, then restore.
+   * `'cut'`: at once.
+   */
+  transition?: 'auto' | 'move' | 'fade' | 'cut';
+  /** `'move'`: the flight (default 800). `'fade'`: the crossfade between the flattened frames (default 400). */
+  ms?: number;
+}
+
+/** What `handle.setView` resolves to. */
+export type SplatViewResult =
+  | { superseded: true }
+  | { superseded: false; view: string; transition: 'move' | 'fade' | 'cut' };
+
+/** `handle.onViewChange`'s argument. */
+export interface SplatViewChange {
+  /** The view current before the call (null after `setRig`). */
+  from: string | null;
+  to: string;
+  transition: 'move' | 'fade' | 'cut';
+}
+
 export interface SplatHandle {
   /**
    * SceneViewer on Spark; the PlayCanvas backend's own viewer on `engine: 'playcanvas'` (null
@@ -1146,6 +1210,24 @@ export interface SplatHandle {
    */
   setRig(type: 'display', opts?: SplatSetRigDisplayOptions): Promise<SplatHandle>;
   setRig(type: 'camera' | 'auto'): Promise<SplatHandle>;
+  /**
+   * The asset's named viewpoints, frozen, in the file's order (empty with no `views` list, before
+   * the asset has loaded, or with `viewpoints: false`). Replaced on `setSource`.
+   */
+  readonly views: readonly SplatViewpoint[];
+  /** The current view's id; null with no views, or after `setRig` moved the pose. */
+  readonly view: string | null;
+  /**
+   * PlayCanvas backend only — throws on Spark and with `controls:'page'` (the page owns the
+   * camera; `views` still lists the file's viewpoints). Go to a view by id or index; the pose
+   * resets to its rest, as `setRig` does. Resolves on arrival, after `onViewChange`. Latest wins:
+   * a newer call (or `setRig`, `setSource`, `setVideo`, `remove`) overtakes this one, which
+   * resolves `{ superseded: true }`. Rejects for an unknown id or an asset with no views.
+   * docs/playcanvas-adapter.md §Viewpoints.
+   */
+  setView(view: string | number, opts?: SplatViewOptions): Promise<SplatViewResult>;
+  /** Called when a `setView` arrives. PlayCanvas backend; assign any time, even before `ready`. */
+  onViewChange: ((change: SplatViewChange) => void) | null;
   /**
    * PlayCanvas backend only — throws on Spark. Live stereo strength: re-declares the rig in force
    * with these scalars on the next frame, with NO cut (pose, focus and framing stay) — a depth

@@ -250,13 +250,28 @@ function cameraBlockOf(meta) {
  * @returns {object|null} a normalised camera descriptor, or null.
  */
 export function sogCameraFromMeta(meta) {
-  const c = cameraBlockOf(meta);
+  return validateCameraBlock(cameraBlockOf(meta), CAMERA_WORDS);
+}
+
+/** The warnings sogCameraFromMeta prints for the default `camera` block. */
+const CAMERA_WORDS = Object.freeze({
+  what: '.sog camera block',
+  refused: 'so the block is IGNORED and this asset stays on the display rig.',
+  lens: 'they are DROPPED and the lens is estimated from the cloud instead; the rest of the block still applies.',
+  quiet: false,
+});
+
+/**
+ * THE validator, shared by the `camera` block and every full entry of `views` (one rule set, so a
+ * viewpoint can never be read more loosely than the camera it sits beside). `words` only changes
+ * what the warnings say (and `quiet` silences them, for a second read of a block already warned
+ * about); the accept / refuse decisions are identical.
+ */
+function validateCameraBlock(c, words) {
   if (!c || typeof c !== 'object') return null;
+  const warn = words.quiet ? () => {} : (...a) => console.warn(...a);
   if (c.convention !== 'opencv') {
-    console.warn(
-      `[inline3d/splat] .sog camera block has convention "${c.convention}" — only "opencv" is ` +
-        'understood, so the block is IGNORED and this asset stays on the display rig.',
-    );
+    warn(`[inline3d/splat] ${words.what} has convention "${c.convention}" — only "opencv" is understood, ${words.refused}`);
     return null;
   }
   const i = c.intrinsics;
@@ -271,11 +286,7 @@ export function sogCameraFromMeta(meta) {
     if (!(fx > 0) || !(fy > 0) || !(width > 0) || !(height > 0) || cx === null || cy === null) {
       // Half-believing a lens is worse than having none: with intrinsics optional in v2 there is
       // a well-defined thing to do instead, which is estimate one from the cloud.
-      console.warn(
-        '[inline3d/splat] .sog camera block has unusable intrinsics — they are DROPPED and the ' +
-          'lens is estimated from the cloud instead; the rest of the block still applies.',
-        i,
-      );
+      warn(`[inline3d/splat] ${words.what} has unusable intrinsics — ${words.lens}`, i);
     } else {
       intrinsics = { fx, fy, cx, cy, width, height };
     }
@@ -289,7 +300,7 @@ export function sogCameraFromMeta(meta) {
   let rig = null;
   if (c.rig === 'camera' || c.rig === 'display') rig = c.rig;
   else if (c.rig !== undefined) {
-    console.warn(`[inline3d/splat] .sog camera block has rig "${c.rig}" — ignored`, c.rig);
+    warn(`[inline3d/splat] ${words.what} has rig "${c.rig}" — ignored`, c.rig);
   }
 
   // v2 `focus`. The point is the only required part; the three distances are advisory and are
@@ -305,7 +316,7 @@ export function sogCameraFromMeta(meta) {
       source: typeof c.focus.source === 'string' ? c.focus.source : null,
     };
   } else if (c.focus !== undefined) {
-    console.warn('[inline3d/splat] .sog camera block has an unusable focus — ignored', c.focus);
+    warn(`[inline3d/splat] ${words.what} has an unusable focus — ignored`, c.focus);
   }
 
   // v2 `dxr`. These are the camera rig's ABSOLUTE scalars, and they stay absolute: normalising
@@ -352,6 +363,107 @@ export function sogCameraFromMeta(meta) {
         }
       : null,
   };
+}
+
+// ── `views`: named viewpoints beside the default `camera` ────────────────────────────────
+
+/** The advisory transitions a view entry may name. */
+export const VIEW_TRANSITIONS = Object.freeze(['move', 'cut', 'fade']);
+
+/**
+ * Where the `views` list lives, mirroring {@link cameraBlockOf}: `extras.displayxr.views` first,
+ * else the top-level `views` (a v2 file, next to its top-level `camera`).
+ */
+function viewsListOf(meta) {
+  if (!meta || typeof meta !== 'object') return undefined;
+  const ns = meta.extras && typeof meta.extras === 'object' ? meta.extras.displayxr : null;
+  if (ns && typeof ns === 'object' && ns.views !== undefined) return ns.views;
+  return meta.views;
+}
+
+const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
+
+/**
+ * Parse the optional `views` list of a `.sog` `meta.json` (or `lod-meta.json`): an ORDERED list of
+ * named viewpoints. Purely additive — `camera` stays ONE object, the view a file opens on, and a
+ * file with no `views` key reads exactly as before (this returns `[]` and says nothing).
+ *
+ *     "views": [
+ *       { "id": "home", "name": "Courtyard", "ref": "camera" },          // the default view, by reference
+ *       { "id": "fountain", "name": "Fountain", "convention": "opencv", "rig": "camera",
+ *         "rest": {…}, "focus": { "point": […] }, "transition": "move", "thumbnail": "views/f.webp" }
+ *     ]
+ *
+ * An entry is either `ref: "camera"` (it takes the validated `camera` block — never a copy, so a
+ * writer that rewrites `camera` cannot leave the list stale) or a FULL block, read by the same
+ * validator as `camera` (`convention: "opencv"` required in every entry, never defaulted).
+ * `id` and `name` are required strings. Optional: `transition` (advisory `move | cut | fade`),
+ * `thumbnail` (a zip entry name, or a path relative to `lod-meta.json`; carried, not loaded here).
+ *
+ * Guidelines, not guardrails: a bad entry is DROPPED on its own with a warning and the rest load.
+ * Duplicate ids, or a second `ref` entry: the first wins, the rest are dropped with a warning. A
+ * `ref` entry whose `camera` block is absent or refused resolves to nothing and is dropped (one
+ * warning) — the default view is not invented from it.
+ *
+ * Each result: `{ id, name, ref, block, transition, thumbnail }` — `ref` true for the reference
+ * entry (its `block` is the camera descriptor), `block` the validated descriptor otherwise (its
+ * `intrinsics` / `focus` may be null: the viewer inherits the default view's lens and convergence
+ * distance for those). The caller decides what is the default view and what each one's rig is.
+ *
+ * @param {object|null} meta  a parsed `meta.json` / `lod-meta.json`.
+ * @returns {Array<object>}
+ */
+export function sogViewsFromMeta(meta) {
+  const list = viewsListOf(meta);
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) {
+    console.warn('[inline3d/splat] .sog `views` is not an array — ignored (the file opens on its camera block as before).', list);
+    return [];
+  }
+  // The camera block the `ref` entry points at. Read QUIETLY: sogCameraFromMeta has already said
+  // what is wrong with it (or was deliberately not consulted, under rig:'display').
+  const camera = validateCameraBlock(cameraBlockOf(meta), { ...CAMERA_WORDS, quiet: true });
+  const out = [];
+  const seen = new Set();
+  let refSeen = false;
+  const drop = (i, why, e) => console.warn(`[inline3d/splat] .sog views[${i}] ${why} — that view is dropped; the rest still load.`, e);
+  list.forEach((e, i) => {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) return drop(i, 'is not an object', e);
+    if (!nonEmpty(e.id)) return drop(i, 'has no `id` (a non-empty string is required)', e);
+    if (!nonEmpty(e.name)) return drop(i, `("${e.id}") has no \`name\` (a non-empty string is required)`, e);
+    if (seen.has(e.id)) return drop(i, `repeats the id "${e.id}" (the first one wins)`, e);
+    let transition = null;
+    if (e.transition !== undefined) {
+      if (VIEW_TRANSITIONS.includes(e.transition)) transition = e.transition;
+      else console.warn(`[inline3d/splat] .sog views[${i}] ("${e.id}") has transition "${e.transition}" — ignored (expected ${VIEW_TRANSITIONS.join(' | ')}).`);
+    }
+    let thumbnail = null;
+    if (e.thumbnail !== undefined) {
+      if (nonEmpty(e.thumbnail)) thumbnail = e.thumbnail;
+      else console.warn(`[inline3d/splat] .sog views[${i}] ("${e.id}") has an unusable thumbnail — ignored.`, e.thumbnail);
+    }
+    let block;
+    let ref = false;
+    if (e.ref !== undefined) {
+      if (e.ref !== 'camera') return drop(i, `("${e.id}") has ref "${e.ref}" (only "camera" is understood)`, e);
+      if (refSeen) return drop(i, `("${e.id}") is a second ref:"camera" entry (the first one wins)`, e);
+      refSeen = true;
+      if (!camera) return drop(i, `("${e.id}") is ref:"camera" but the file has no usable camera block`, e);
+      block = camera;
+      ref = true;
+    } else {
+      block = validateCameraBlock(e, {
+        what: `.sog views[${i}] ("${e.id}")`,
+        refused: 'so that view is DROPPED; the rest still load.',
+        lens: "they are DROPPED and the view inherits the default view's lens; the rest of the entry still applies.",
+        quiet: false,
+      });
+      if (!block) return;
+    }
+    seen.add(e.id);
+    out.push({ id: e.id, name: e.name, ref, block, transition, thumbnail });
+  });
+  return out;
 }
 
 /**

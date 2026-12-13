@@ -42,7 +42,32 @@ import {
   RIG_MIN_OPACITY,
   FRAME_SAMPLE_CAP,
 } from './inline3d-splat-rig.js';
-import { readSogMeta, sogCameraFromMeta, sogEngineNote } from './inline3d-sog.js';
+import { readSogMeta, sogCameraFromMeta, sogEngineNote, sogViewsFromMeta } from './inline3d-sog.js';
+import {
+  buildViewList,
+  publicViews,
+  viewBlockFor,
+  viewConeDeg,
+  pickTransition,
+  viewLabel,
+  displayViewQuat,
+  eulerZXYFromQuat,
+  quatFromEulerZXY,
+  quatAngleDeg,
+  cameraFlightState,
+  cameraFlightAt,
+  rigTransition,
+  smoothstep,
+  ipdDip,
+  logLerp,
+  VIEW_MOVE_MS,
+  VIEW_FLATTEN_MS,
+  VIEW_FADE_MS,
+  VIEW_CONE_DEG,
+  VIEW_SET_TRANSITIONS,
+  VIEW_JUMP_STYLES,
+  VIEWPOINT_MODES,
+} from './inline3d-splat-viewpoints.js';
 import {
   playcanvasPerfSettings,
   patchPlayCanvasQuadExtent,
@@ -3236,6 +3261,196 @@ const SET_RIG_ENV_TONE_MAPPING = Object.freeze({ neutral: 'neutral', room: 'none
 export const SET_RIG_TYPES = Object.freeze(['display', 'camera', 'auto']);
 const SET_RIG_FITS = ['contain', 'cover', 'height', 'none'];
 let warnedSetRigKeys = false;
+// ── the viewpoint chrome (handle.setView's UI) ───────────────────────────────────────────────
+//
+// Prev / next chevrons and a label ("Fountain · camera · 2 / 3") in a small pill at the bottom of
+// the tile; the label opens the list. It follows the overlay contract the player's transport does
+// (docs/authoring-inline-3d.md § "2D overlays ON a 3D window"): every element is a PARTIAL region of
+// the tile marked `data-inline3d-overlay`, no `backdrop-filter`, promotion by `will-change`.
+// Touch: buttons only (a horizontal drag on the canvas is the orbit). Keys only while the tile (its
+// canvas or this chrome) has focus: PageDown / `]` next, PageUp / `[` previous, Home the default
+// view. No global listener, no chords, no auto-cycling.
+
+const VIEW_UI_STYLE_ID = 'dxr-viewpoints-style';
+const VIEW_UI_CSS = `
+.dxr-views{--dxr-accent:#4da3ff;--dxr-ink:#fff;--dxr-shell:rgba(10,11,15,.92);
+  position:absolute;z-index:2;display:flex;align-items:center;gap:2px;padding:3px;box-sizing:border-box;
+  transform:translate(-50%,-100%);will-change:transform;border-radius:999px;background:var(--dxr-shell);
+  color:var(--dxr-ink);font:13px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  box-shadow:0 2px 10px rgba(0,0,0,.35);max-width:90%;user-select:none;-webkit-user-select:none;}
+.dxr-views *{box-sizing:border-box;}
+.dxr-views-btn{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;
+  height:30px;min-width:30px;padding:0 8px;border-radius:999px;cursor:pointer;font:inherit;flex:none;
+  display:inline-flex;align-items:center;justify-content:center;transition:background-color .14s ease;}
+.dxr-views-btn:hover{background:rgba(255,255,255,.16);}
+.dxr-views-btn:active{transform:scale(.94);}
+.dxr-views-btn:focus-visible{outline:2px solid var(--dxr-accent);outline-offset:1px;}
+.dxr-views-btn svg{width:16px;height:16px;fill:currentColor;display:block;}
+.dxr-views-label{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-variant-numeric:tabular-nums;}
+.dxr-views-list{--dxr-accent:#4da3ff;--dxr-ink:#fff;--dxr-shell:rgba(10,11,15,.92);
+  position:absolute;z-index:3;transform:translate(-50%,-100%);will-change:transform;
+  display:flex;flex-direction:column;gap:1px;padding:4px;border-radius:10px;background:var(--dxr-shell);
+  color:var(--dxr-ink);font:13px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  box-shadow:0 2px 10px rgba(0,0,0,.35);max-height:40%;overflow:auto;}
+.dxr-views-list[hidden]{display:none;}
+.dxr-views-item{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;
+  font:inherit;text-align:left;padding:5px 10px;border-radius:6px;cursor:pointer;white-space:nowrap;}
+.dxr-views-item:hover{background:rgba(255,255,255,.16);}
+.dxr-views-item[aria-current="true"]{color:var(--dxr-accent);}
+.dxr-views-item:focus-visible{outline:2px solid var(--dxr-accent);outline-offset:-2px;}
+`;
+const VIEW_PREV_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>';
+const VIEW_NEXT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.6 5.4 10 4l8 8-8 8-1.4-1.4 6.6-6.6z"/></svg>';
+
+/** The key → action map (exported for the tests): null for a key the chrome leaves alone. */
+export function viewKeyAction(e) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return null;
+  switch (e.key) {
+    case 'PageDown':
+    case ']':
+      return 'next';
+    case 'PageUp':
+    case '[':
+      return 'prev';
+    case 'Home':
+      return 'home';
+    default:
+      return null;
+  }
+}
+
+function buildViewChrome(canvas, { onPrev, onNext, onHome, onPick, exclude }) {
+  const doc = canvas.ownerDocument || document;
+  const container = canvas.parentElement;
+  if (!doc.getElementById(VIEW_UI_STYLE_ID)) {
+    const st = doc.createElement('style');
+    st.id = VIEW_UI_STYLE_ID;
+    st.textContent = VIEW_UI_CSS;
+    (doc.head || doc.documentElement).appendChild(st);
+  }
+  // Undone in dispose(), and only if made here: the container and canvas are the page's.
+  const setPosition = getComputedStyle(container).position === 'static';
+  if (setPosition) container.style.position = 'relative';
+  const setTab = !canvas.hasAttribute('tabindex');
+  if (setTab) canvas.tabIndex = 0;
+
+  const bar = doc.createElement('div');
+  bar.className = 'dxr-views';
+  bar.setAttribute('data-inline3d-overlay', '');
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Viewpoints');
+  const mk = (cls, html, label) => {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    if (html) b.innerHTML = html;
+    if (label) b.setAttribute('aria-label', label);
+    return b;
+  };
+  const prev = mk('dxr-views-btn', VIEW_PREV_ICON, 'Previous viewpoint');
+  const label = mk('dxr-views-btn dxr-views-label', '', null);
+  label.setAttribute('aria-haspopup', 'listbox');
+  label.setAttribute('aria-expanded', 'false');
+  const next = mk('dxr-views-btn', VIEW_NEXT_ICON, 'Next viewpoint');
+  bar.append(prev, label, next);
+
+  const list = doc.createElement('div');
+  list.className = 'dxr-views-list';
+  list.setAttribute('data-inline3d-overlay', '');
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', 'Viewpoints');
+  list.hidden = true;
+  container.append(bar, list);
+  exclude?.(bar);
+  exclude?.(list);
+
+  let source = () => ({ list: [], current: -1 });
+  function place() {
+    const cx = canvas.offsetLeft + canvas.offsetWidth / 2;
+    const bottom = canvas.offsetTop + canvas.offsetHeight - 10;
+    bar.style.left = `${cx}px`;
+    bar.style.top = `${bottom}px`;
+    list.style.left = `${cx}px`;
+    list.style.top = `${bottom - (bar.offsetHeight || 36) - 6}px`;
+  }
+  function renderList() {
+    const { list: views, current } = source();
+    list.textContent = '';
+    views.forEach((v, i) => {
+      const it = mk('dxr-views-item', '', null);
+      it.setAttribute('role', 'option');
+      it.setAttribute('aria-current', String(i === current));
+      it.textContent = `${v.name} · ${v.rig}`;
+      it.addEventListener('click', () => {
+        close();
+        onPick(i);
+      });
+      list.appendChild(it);
+    });
+  }
+  function open() {
+    renderList();
+    list.hidden = false;
+    label.setAttribute('aria-expanded', 'true');
+    place();
+  }
+  function close() {
+    list.hidden = true;
+    label.setAttribute('aria-expanded', 'false');
+  }
+  function update() {
+    const { list: views, current } = source();
+    const i = current >= 0 ? current : 0;
+    const v = views[i];
+    label.textContent = v ? viewLabel(v, i, views.length) : '';
+    label.setAttribute('aria-label', v ? `Viewpoint: ${v.name}, ${i + 1} of ${views.length}. Show the list.` : 'Viewpoints');
+    if (!list.hidden) renderList();
+  }
+  const onKey = (e) => {
+    if (e.key === 'Escape' && !list.hidden) {
+      close();
+      e.preventDefault();
+      return;
+    }
+    const a = viewKeyAction(e);
+    if (!a) return;
+    e.preventDefault();
+    if (a === 'next') onNext();
+    else if (a === 'prev') onPrev();
+    else onHome();
+  };
+  prev.addEventListener('click', onPrev);
+  next.addEventListener('click', onNext);
+  label.addEventListener('click', () => (list.hidden ? open() : close()));
+  canvas.addEventListener('keydown', onKey);
+  bar.addEventListener('keydown', onKey);
+  list.addEventListener('keydown', onKey);
+  let ro = null;
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(place);
+    ro.observe(canvas);
+    ro.observe(container);
+  }
+  place();
+  return {
+    setViews(fn) {
+      source = fn;
+      update();
+      place();
+    },
+    update,
+    dispose() {
+      ro?.disconnect();
+      canvas.removeEventListener('keydown', onKey);
+      bar.remove();
+      list.remove();
+      if (setPosition) container.style.position = '';
+      if (setTab) canvas.removeAttribute('tabindex');
+    },
+  };
+}
+
 const VIDEO_BUSY = (what) =>
   `@displayxr/inline3d/splat: ${what}() while a video is on — call handle.setVideo(null) first ` +
   '(the video holds the display rig and hides the splat until it exits).';
@@ -3566,6 +3781,15 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
   // The rig question is answered by the page: its camera IS the rig.
   const rigOpts = pageMode ? { ...opts, rig: 'camera' } : opts;
+  // `views` (docs/playcanvas-adapter.md §Viewpoints): 'ui' (default) | 'api' | false.
+  const viewpointsMode = opts.viewpoints === undefined ? 'ui' : opts.viewpoints;
+  if (!VIEWPOINT_MODES.includes(viewpointsMode)) {
+    throw new TypeError(`@displayxr/inline3d/splat: viewpoints "${opts.viewpoints}" — expected 'ui', 'api' or false.`);
+  }
+  const jumpStyle = opts.viewpointJump === undefined ? 'crossfade' : opts.viewpointJump;
+  if (!VIEW_JUMP_STYLES.includes(jumpStyle)) {
+    throw new TypeError(`@displayxr/inline3d/splat: viewpointJump "${opts.viewpointJump}" — expected ${VIEW_JUMP_STYLES.map((v) => `'${v}'`).join(' or ')}.`);
+  }
 
   const perfResolved = playcanvasPerfSettings(perf);
   const viewer = new PlayCanvasSplatViewer(canvas, {
@@ -3633,6 +3857,25 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     diag.log(`on — switches [${[...diag.switches].join(', ') || 'none'}]; dump: copy(__dxrDiag.dump())`);
   }
   let removed = false;
+  // ── handle.setView state (docs/playcanvas-adapter.md §Viewpoints). Declared up here: remove(),
+  // replayed from the deferred stub during attach, and the handle's `views` / `view` getters read it.
+  /** The current asset's views, internal entries (./inline3d-splat-viewpoints.js buildViewList). */
+  let viewList = [];
+  /** handle.views: the frozen public list. */
+  let viewPublic = Object.freeze([]);
+  /** handle.view: the current view's id; null with no views, or after setRig moved the pose. */
+  let viewId = null;
+  /** Where the latest setView is heading (index), so next / previous step from the destination. */
+  let viewTarget = -1;
+  let viewSeq = 0;
+  /** The pending setView's resolver and its cleanup (snapshot / coverage fade), or null. */
+  let viewPending = null;
+  /** setView's stereo multiplier on the declared rig's ipd (1 outside a transition). */
+  let viewDepthK = 1;
+  /** Views already warned about (the camera-rig comfort cone), per asset. */
+  let viewWarned = new Set();
+  /** The tile chrome (chevrons + label), or null. */
+  let viewUi = null;
   // handle.setLayerRig: the per-rig cameras and where they read the declared rig from.
   // Kill switch `nolayerrig`: requests are recorded but every layer stays on the eye camera.
   function layerRigs() {
@@ -3684,7 +3927,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     rig: null,
     perf: perfResolved.applied,
     setPose: (p) => viewer.setPose(p),
-    resetPose: () => viewer.resetPose(),
+    // On a display-rig view (setView) the rest pose is that view's turn of the subject.
+    resetPose: () => {
+      viewer.resetPose();
+      if (out.rig?.viewId && !pageMode) applyViewOrbit(out.rig);
+    },
     /**
      * controls:'page' — the page's camera for the next frame drawn. See normalizeCameraPose for
      * the arguments; last call wins; a page that stops calling keeps its last pose.
@@ -3750,6 +3997,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     },
     prepareSource,
     setRig,
+    setView,
     /**
      * Compile `entity`'s mesh programs (content under handle.engine.root) off the frame, before
      * it is shown — viewer.warmEntity. Resolves the number of programs warmed.
@@ -3885,6 +4133,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     effects: () => (fx ? fx.list() : []),
     remove() {
       removed = true;
+      cancelViewFlight({ resetDepth: false });
+      viewUi?.dispose();
+      viewUi = null;
       depth.dispose();
       dropVideo(); // before the app goes: the plane's rVFC, and a <video> this handle made
       current = null;
@@ -3905,6 +4156,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   // `onFocusChange` is a plain data property of the handle, read at CALL time — so a callback
   // assigned before this module loaded (on the stub ./splat returned) is the one that fires.
   if (!('onFocusChange' in out)) out.onFocusChange = null;
+  // `onViewChange` likewise: ({ from, to, transition }) on a setView's arrival.
+  if (!('onViewChange' in out)) out.onViewChange = null;
+  // handle.views / handle.view: real accessors (Object.assign above would copy a value once).
+  Object.defineProperty(out, 'views', { get: () => viewPublic, enumerable: true, configurable: true });
+  Object.defineProperty(out, 'view', { get: () => viewId, enumerable: true, configurable: true });
 
   /** Model (the file's own frame) → content (the engine world, after the flip). */
   function modelToContent(m) {
@@ -4185,7 +4441,8 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       },
       {
         convergence: d,
-        ipdFactor: out.rig.ipdFactor,
+        // × setView's transition multiplier (1 outside a transition): the hop's dip, the jump's flatten
+        ipdFactor: out.rig.ipdFactor * viewDepthK,
         parallaxFactor: out.rig.parallaxFactor,
         out: camRigObj,
       },
@@ -4398,8 +4655,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     }
     // The camera block off the SAME bytes, before the engine takes them (as the Spark path).
     let camera = null;
+    let meta = null;
     let t0 = performance.now();
-    if (bytes && rigOpts.rig !== 'display') camera = sogCameraFromMeta(await readSogMeta(bytes));
+    if (bytes && (rigOpts.rig !== 'display' || viewpointsMode !== false)) meta = await readSogMeta(bytes);
+    if (bytes && rigOpts.rig !== 'display') camera = sogCameraFromMeta(meta);
     perfSpan('readSogMeta(async)', t0);
 
     const url = bytes
@@ -4424,6 +4683,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     // A URL `.sog` carries its meta in the resource (the engine keeps unknown keys); a Streamed
     // SOG carries it in lod-meta.json (extras.displayxr.camera, else the top level). Both validated by the same reader.
     if (!bytes && rigOpts.rig !== 'display') camera = sogCameraFromMeta(desc.meta);
+    if (!bytes) meta = desc.meta;
+    // `views` (docs/playcanvas-adapter.md §Viewpoints): off the same meta as the camera block.
+    const views = viewpointsMode === false ? [] : sogViewsFromMeta(meta);
     // SOG version 3 on an engine older than 2.24.1 (or a version this SDK does not know) loads
     // with no error and draws wrong: say so by name, once per file.
     const sogNote = sogEngineNote(desc.meta?.version, pc.version);
@@ -4457,7 +4719,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       perfSpan('cloud:pick-set', t);
       await y();
     }
-    return { asset, res, desc, camera, cloud, pre };
+    return { asset, res, desc, camera, cloud, pre, views };
   }
 
   /**
@@ -4522,6 +4784,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     } else {
       applyRig(resolved, bounds, false);
     }
+    adoptViews(loaded, resolved);
     return { pickCentres, alpha8: cloud?.alpha8 || null, rigIn };
   }
 
@@ -4560,9 +4823,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     if (!raw) lastDisplayBase = base;
     // The `depth` option's comfort factor (1 without it), × setStereo's: never on setVideo's rig.
     const kd = raw ? 1 : depth.factor;
+    // setView's transition multiplier (the hop's dip, the jump's flatten): ipd only, never on setVideo's rig.
+    const kv = raw ? 1 : viewDepthK;
     const f =
-      (stereoOverride || kd !== 1) && !raw
-        ? { ...base, ipdFactor: stereoScalar(base.ipdFactor ?? 1, 'ipd') * kd, parallaxFactor: stereoScalar(base.parallaxFactor ?? 1, 'parallax') * kd }
+      (stereoOverride || kd !== 1 || kv !== 1) && !raw
+        ? { ...base, ipdFactor: stereoScalar(base.ipdFactor ?? 1, 'ipd') * kd * kv, parallaxFactor: stereoScalar(base.parallaxFactor ?? 1, 'parallax') * kd }
         : base;
     const key = `${f.vH}|${f.ipdFactor ?? 1}|${f.parallaxFactor ?? 1}|${f.perspectiveFactor ?? 1}`;
     if (declaredDisplay === key) return;
@@ -4913,6 +5178,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
           viewer.useSceneColor(false);
         }
       }
+      // The page moved the pose: no named view is current any more (a transition in flight ends).
+      cancelViewFlight({ resetDepth: true });
+      setCurrentView(null);
       const resolved = resolveFor(current.rigIn, req.type);
       out.rig = resolved;
       applyRig(resolved, current.rigIn.bounds, true);
@@ -4920,6 +5188,376 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       if (req.type === 'display') await ensureRigEnvironment(req.o, seq);
       return out;
     });
+  }
+
+  // ── handle.setView: named viewpoints (`views` in the .sog — docs/playcanvas-adapter.md §Viewpoints) ──
+
+  /** The new asset's views, after its waterfall: the list, the default as current, the chrome. */
+  function adoptViews(loaded, resolved) {
+    cancelViewFlight({ resetDepth: true });
+    viewWarned = new Set();
+    viewList = buildViewList(loaded.views || [], { callerRig: rigOpts.rig, camera: loaded.camera });
+    viewPublic = publicViews(viewList);
+    const def = viewList.find((v) => v.isDefault) || null;
+    // A sticky setRig choice is not the default view's rig: no named view is current then.
+    viewId = def && !rigOverride ? def.id : null;
+    viewTarget = viewId ? viewList.indexOf(def) : -1;
+    if (viewList.length && !pageMode && resolved) warnViewCone(resolved);
+    syncViewUi();
+  }
+
+  /**
+   * A camera-rig view far outside the capture's ±15° cone (about the default view's focus) shows
+   * the holes a photo lift has there. Warned once per view, at load; never refused.
+   */
+  function warnViewCone(def) {
+    if (def.type !== 'camera') return;
+    for (const v of viewList) {
+      if (v.isDefault || v.rig !== 'camera' || !v.block || viewWarned.has(v.id)) continue;
+      const deg = viewConeDeg(v.block.rest, def);
+      if (deg !== null && deg > VIEW_CONE_DEG) {
+        viewWarned.add(v.id);
+        console.warn(
+          `[inline3d/splat] view "${v.id}" sits ${deg.toFixed(1)}° from the capture camera (seen from the ` +
+            `focus); a photo-lifted scene has no data much past ±${VIEW_CONE_DEG}°, so expect holes. Shown as authored.`,
+        );
+      }
+    }
+  }
+
+  function setCurrentView(id) {
+    viewId = id;
+    if (id === null) viewTarget = -1;
+    viewUi?.update();
+  }
+
+  /** The default view's resolved rig: exactly the load-time waterfall on the asset's kept inputs. */
+  function defaultViewRig() {
+    return resolveFor(current.rigIn, 'auto');
+  }
+
+  /**
+   * What a view resolves to. The default view: the load-time waterfall. Any other: the same
+   * waterfall on the entry's own block (lens and focus inherited from the default view when it
+   * left them out — no cloud pass), with addSplat's `rig` option still first in the rig order.
+   */
+  function resolveView(v) {
+    const def = defaultViewRig();
+    if (v.isDefault) {
+      def.viewId = v.id;
+      def.displayQuat = null; // the display rig as it opens today: unturned
+      return def;
+    }
+    const { block, inheritedLens } = viewBlockFor(v, def);
+    const box = canvas.getBoundingClientRect();
+    const r = resolveRig({
+      camera: block,
+      opts: { rig: rigOpts.rig, ipdFactor: rigOpts.ipdFactor, parallaxFactor: rigOpts.parallaxFactor },
+      cloud: null,
+      canvasAspect: box.height > 0 ? box.width / box.height : 4 / 3,
+    });
+    if (inheritedLens) r.intrinsicsSource = 'view-inherited';
+    r.viewId = v.id;
+    r.stereoDefault = { ipdFactor: r.ipdFactor, parallaxFactor: r.parallaxFactor };
+    applyStereoTo(r);
+    r.focusDefault = r.focus.slice();
+    r.focusDefaultSource = r.focusSource;
+    r.displayQuat = r.type === 'display' ? displayViewQuat(block.rest, def.rest, flipY) : null;
+    return r;
+  }
+
+  /** Where a display-rig view's orbit centre sits, in content space (applyRig's own choice). */
+  function displayFocusContent(r) {
+    if (r.focusSource === 'caller' || r.focusSource === 'block') return modelToContent(r.focus);
+    const b = current?.rigIn?.bounds;
+    return b ? b.center.slice() : modelToContent(r.focus);
+  }
+
+  /** Put the viewer on a view at once (the arrival of every transition, and 'cut'). */
+  function applyView(r) {
+    rigOverride = null; // a view's rig is the view's, not a sticky setRig choice
+    // setRig('display')'s environment and grab pass belong to that override, not to a view.
+    dropRigEnvironment();
+    if (rigGrab) {
+      rigGrab = false;
+      viewer.useSceneColor(false);
+    }
+    out.rig = r;
+    applyRig(r, current.rigIn.bounds, true);
+    applyViewOrbit(r);
+    viewer.onTick?.();
+  }
+
+  /** A display-rig view's turn of the subject, as the orbit's rest (identity: nothing to do). */
+  function applyViewOrbit(r) {
+    if (r?.type === 'display' && r.displayQuat) {
+      const e = eulerZXYFromQuat(r.displayQuat);
+      if (Math.abs(e.yaw) > 1e-9 || Math.abs(e.pitch) > 1e-9 || Math.abs(e.roll) > 1e-9) {
+        const [lo, hi] = viewer.pitchLimit;
+        if ((e.pitch < lo || e.pitch > hi) && !viewWarned.has(`pitch:${r.viewId}`)) {
+          viewWarned.add(`pitch:${r.viewId}`);
+          console.warn(`[inline3d/splat] view "${r.viewId}" looks ${e.pitch.toFixed(1)}° up/down; the orbit's pitch limit is [${lo}, ${hi}]°, so it is shown at the limit.`);
+        }
+        viewer.setPose({ yaw: e.yaw, pitch: e.pitch, roll: e.roll });
+      }
+    }
+  }
+
+  /** setView's stereo multiplier, applied to whatever rig is declared now. */
+  function setViewDepth(k) {
+    viewDepthK = k;
+    if (pageMode || vid?.on || !out.rig) return;
+    if (out.rig.type === 'camera') pushViewRig(true);
+    else declareDisplay(lastDisplayBase || { vH: bootFraming.vH });
+  }
+
+  /**
+   * End the setView in flight: its promise resolves { superseded: true }, its overlay / fade come
+   * down. `resetDepth`: back to full stereo at once (setRig / setSource / setVideo take the rig
+   * over); a newer setView keeps the depth where it is and carries on from there.
+   */
+  function cancelViewFlight({ resetDepth }) {
+    viewSeq++;
+    const p = viewPending;
+    viewPending = null;
+    if (p) {
+      p.cleanup?.();
+      p.resolve({ superseded: true });
+    }
+    if (resetDepth && viewDepthK !== 1) {
+      viewDepthK = 1;
+      if (!removed) setViewDepth(1);
+    }
+  }
+
+  /** Run `step(u)` once per drawn frame for `ms` (u: 0 → 1). Resolves false if superseded. */
+  function animateView(ms, step, seq, delayTicks = 0) {
+    return new Promise((resolve) => {
+      if (removed || seq !== viewSeq) return resolve(false);
+      if (!(ms > 0)) {
+        step(1);
+        return resolve(true);
+      }
+      let t0 = null;
+      let ticks = 0;
+      viewer._hooks.push((t) => {
+        if (removed || seq !== viewSeq) {
+          resolve(false);
+          return false;
+        }
+        if (++ticks <= delayTicks) return true;
+        if (t0 === null) t0 = t;
+        const u = Math.min(1, Math.max(0, (t - t0) / ms));
+        viewer._lastInput = now(); // the idle turntable waits out the transition
+        step(u);
+        if (u >= 1) {
+          resolve(true);
+          return false;
+        }
+        return true;
+      });
+    });
+  }
+
+  /** The short hop: dxr_rig_transition's pose fly, with the stereo dip on top. */
+  async function flyToView(from, to, ms, seq) {
+    const k0 = viewDepthK;
+    const pose0 = viewer.getPose();
+    if (to.type === 'camera') {
+      const a = cameraFlightState(from);
+      const b = cameraFlightState(to);
+      return animateView(ms, (u) => {
+        const s = smoothstep(u);
+        const st = cameraFlightAt(a, b, s);
+        // out.rig follows the flight, so a setView that overtakes this one starts from here.
+        out.rig.rest = st.rest;
+        out.rig.intrinsics = st.intrinsics;
+        out.rig.focus = st.focus;
+        out.rig.convergence = st.convergence;
+        out.rig.ipdFactor = st.ipdFactor;
+        out.rig.parallaxFactor = st.parallaxFactor;
+        viewer.useCaptureCamera(out.rig);
+        // an orbit / zoom the viewer had made relaxes home over the same flight
+        viewer.setPose({ yaw: pose0.yaw * (1 - s), pitch: pose0.pitch * (1 - s), roll: pose0.roll * (1 - s), zoom: logLerp(pose0.zoom, 1, s), depthOffset: pose0.depthOffset * (1 - s) });
+        viewDepthK = (k0 + (1 - k0) * s) * ipdDip(u);
+        viewer.setFocus(modelToContent(st.focus), { snap: true, recentre: false });
+        pushViewRig(true);
+      }, seq);
+    }
+    // display → display: the orbit orientation and the orbit centre, as two dxr display rigs
+    const vH = viewer.vH;
+    const rig = (q, f, r) => ({ type: 'display', pose: { position: f, orientation: q }, virtualDisplayHeight: vH, perspectiveFactor: 1, ipdFactor: r.ipdFactor, parallaxFactor: r.parallaxFactor });
+    const f0 = viewer.getFocus();
+    const A = rig(quatFromEulerZXY(pose0.yaw, pose0.pitch, pose0.roll), [f0.x, f0.y, f0.z], from);
+    const B = rig(to.displayQuat || [0, 0, 0, 1], displayFocusContent(to), to);
+    return animateView(ms, (u) => {
+      const s = smoothstep(u);
+      const r = rigTransition(A, B, s);
+      const e = eulerZXYFromQuat(r.pose.orientation);
+      viewer.setPose({ yaw: e.yaw, pitch: e.pitch, roll: e.roll, zoom: logLerp(pose0.zoom, 1, s), depthOffset: pose0.depthOffset * (1 - s) });
+      viewer.setFocus(r.pose.position, { snap: true, recentre: true });
+      setViewDepth((k0 + (1 - k0) * s) * ipdDip(u));
+    }, seq);
+  }
+
+  /**
+   * The big jump: flatten (stereo depth → 0), then either a FRAME_SNAPSHOT crossfade from the
+   * flat old frame to the flat new one (setSource's), or — viewpointJump: 'dip' — the splat fades
+   * out to the tile's backdrop (never black, never the 2D lens mode) and back in. Depth restores
+   * after. No frame capture (a hidden tab): flatten → cut → restore.
+   */
+  async function jumpToView(to, ms, seq, pending) {
+    const k0 = viewDepthK;
+    const entity = current?.entity;
+    const dip = jumpStyle === 'dip' && !!fx && !!entity;
+    if (dip) pending.cleanup = () => setFade(entity, null);
+    let ok = await animateView(VIEW_FLATTEN_MS, (u) => {
+      const s = smoothstep(u);
+      setViewDepth(k0 * (1 - s));
+      if (dip) setFade(entity, coverageExponent(1 - s));
+    }, seq);
+    if (!ok) return false;
+    let snapped = false;
+    if (!dip) {
+      snapped = await viewer.captureFrame();
+      if (removed || seq !== viewSeq) return false;
+      if (snapped) {
+        viewer.setSnapshotAlpha(1);
+        pending.cleanup = () => {
+          viewer.setSnapshotAlpha(0);
+          viewer.releaseSnapshot();
+        };
+      }
+    }
+    applyView(to); // declared with viewDepthK = 0: the new view arrives flat
+    if (snapped) {
+      // The fade clock starts on the second tick after the cut, as setSource's does: the first
+      // frame of a new pose can be a slow one, and must not eat the crossfade.
+      ok = await animateView(ms, (u) => {
+        if (!viewer.setSnapshotAlpha(1 - u)) viewer.setSnapshotAlpha(0);
+      }, seq, 2);
+      if (!ok) return false; // overtaken: the cancel already took the overlay down
+      viewer.setSnapshotAlpha(0);
+      viewer.releaseSnapshot();
+      pending.cleanup = null;
+    }
+    ok = await animateView(VIEW_FLATTEN_MS, (u) => {
+      const s = smoothstep(u);
+      setViewDepth(s);
+      if (dip) setFade(entity, coverageExponent(s));
+    }, seq);
+    if (!ok) return false; // overtaken: the cancel already cleared the coverage fade
+    if (dip) setFade(entity, null);
+    pending.cleanup = null;
+    return true;
+  }
+
+  /**
+   * handle.setView(idOrIndex, { transition, ms }) — go to a named view. Latest wins: a newer call
+   * (or setRig / setSource / setVideo / remove) overtakes this one, which then resolves
+   * { superseded: true }. Resolves { superseded: false, view, transition } on arrival, after
+   * `onViewChange` fired. The pose resets to the view's rest (as setRig does).
+   */
+  function setView(target, o = {}) {
+    if (pageMode) {
+      throw new Error("@displayxr/inline3d/splat: setView() is not available with controls:'page' — the page owns the camera (handle.views still lists the file's viewpoints).");
+    }
+    if (vid) throw new Error(VIDEO_BUSY('setView'));
+    if (o === null || typeof o !== 'object') throw new TypeError('@displayxr/inline3d/splat: setView options must be an object.');
+    const requested = o.transition === undefined ? 'auto' : o.transition;
+    if (!VIEW_SET_TRANSITIONS.includes(requested)) {
+      throw new Error(`@displayxr/inline3d/splat: setView — transition "${o.transition}", expected ${VIEW_SET_TRANSITIONS.map((v) => `'${v}'`).join(' | ')}.`);
+    }
+    if (o.ms !== undefined && !(typeof o.ms === 'number' && Number.isFinite(o.ms) && o.ms >= 0)) {
+      throw new TypeError(`@displayxr/inline3d/splat: setView — ms must be a finite number >= 0, got ${o.ms}.`);
+    }
+    if (typeof target !== 'string' && !(Number.isInteger(target) && target >= 0)) {
+      throw new TypeError('@displayxr/inline3d/splat: setView takes a view id (string) or an index (integer >= 0).');
+    }
+    // Latest wins from the CALL, not from when the asset lands.
+    cancelViewFlight({ resetDepth: false });
+    const seq = viewSeq;
+    let resolve;
+    const promise = new Promise((r) => (resolve = r));
+    const pending = { resolve, cleanup: null };
+    viewPending = pending;
+    const settle = (v) => {
+      if (viewPending === pending) viewPending = null;
+      resolve(v);
+    };
+    first.then(async () => {
+      if (removed || seq !== viewSeq) return;
+      if (!current || !viewList.length) {
+        settle(Promise.reject(new Error('@displayxr/inline3d/splat: setView — this asset has no views (no `views` list in its meta, or viewpoints: false).')));
+        return;
+      }
+      const index = typeof target === 'string' ? viewList.findIndex((v) => v.id === target) : target < viewList.length ? target : -1;
+      if (index < 0) {
+        settle(Promise.reject(new Error(`@displayxr/inline3d/splat: setView — no view ${typeof target === 'string' ? `"${target}"` : `#${target}`} (views: ${viewList.map((v) => v.id).join(', ')}).`)));
+        return;
+      }
+      pendingSwap?.finish(); // a setSource transition in flight ends at its end state (the overlay is one)
+      const v = viewList[index];
+      viewTarget = index;
+      viewUi?.update();
+      const from = viewId;
+      const to = resolveView(v);
+      const fromRig = out.rig;
+      const angle = fromRig ? quatAngleDeg(fromRig.rest.rotation, to.rest.rotation) : 180;
+      const pick = pickTransition({ requested, advisory: v.transition, fromRig: fromRig?.type, toRig: to.type, angleDeg: angle });
+      if (pick.warn) console.warn(`[inline3d/splat] setView("${v.id}"): ${pick.warn}.`);
+      let ok = true;
+      if (pick.transition === 'cut' || !fromRig) {
+        applyView(to);
+        if (viewDepthK !== 1) setViewDepth(1);
+      } else if (pick.transition === 'move') {
+        ok = await flyToView(fromRig, to, o.ms ?? VIEW_MOVE_MS, seq);
+        if (ok) {
+          viewDepthK = 1;
+          applyView(to); // lands exactly: the flight's last frame IS this state
+        }
+      } else {
+        ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
+      }
+      if (!ok || removed || seq !== viewSeq) return; // overtaken: already resolved { superseded }
+      viewDepthK = 1;
+      setCurrentView(v.id);
+      const ev = { from, to: v.id, transition: pick.transition };
+      const cb = out.onViewChange;
+      if (typeof cb === 'function') {
+        try {
+          cb(ev);
+        } catch (err) {
+          console.warn('[inline3d/splat] onViewChange threw', err);
+        }
+      }
+      settle({ superseded: false, view: v.id, transition: pick.transition });
+    }, (err) => settle(Promise.reject(err)));
+    return promise;
+  }
+
+  /** Step through the list from where the latest setView is heading (wraps). */
+  function stepView(dir) {
+    if (viewList.length < 2) return;
+    const base = viewTarget >= 0 ? viewTarget : Math.max(0, viewList.findIndex((v) => v.id === viewId));
+    const next = (base + dir + viewList.length) % viewList.length;
+    setView(next).catch((err) => console.warn('[inline3d/splat] viewpoint step failed', err));
+  }
+  function homeView() {
+    const i = viewList.findIndex((v) => v.isDefault);
+    if (i >= 0) setView(i).catch((err) => console.warn('[inline3d/splat] viewpoint step failed', err));
+  }
+
+  /** The chrome: shown with `viewpoints: 'ui'`, 2+ views, the viewer's own controls, a DOM. */
+  function syncViewUi() {
+    const want = viewpointsMode === 'ui' && !pageMode && viewList.length >= 2 && typeof document !== 'undefined' && !!canvas.parentElement;
+    if (!want) {
+      viewUi?.dispose();
+      viewUi = null;
+      return;
+    }
+    if (!viewUi) viewUi = buildViewChrome(canvas, { onPrev: () => stepView(-1), onNext: () => stepView(1), onHome: homeView, onPick: (i) => setView(i).catch((err) => console.warn('[inline3d/splat] viewpoint pick failed', err)), exclude: (el) => out.exclude?.(el) });
+    viewUi.setViews(() => ({ list: viewList, current: viewTarget >= 0 ? viewTarget : viewList.findIndex((v) => v.id === viewId) }));
   }
 
   let pcModule = null;
@@ -5182,6 +5820,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     }
     const seq = ++videoSeq;
     cancelPendingVideo?.();
+    cancelViewFlight({ resetDepth: true }); // a video holds its own rig: a viewpoint transition ends here
     const prev = vid;
     const owned = typeof r.src === 'string';
     const el = owned ? makeVideoElement(r.src) : r.src;
@@ -5524,6 +6163,8 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
   async function setSourceNow(next, o = {}) {
     const plan = resolveSwap(o);
+    // A viewpoint transition on the outgoing asset ends now; the new asset brings its own views.
+    cancelViewFlight({ resetDepth: true });
     if (diag?.has('frozen')) plan.outgoing = 'frozen'; // kill switch: the 1.12.1 frozen outgoing
     const { resetPose = false } = o;
     const gen = ++sourceGen;

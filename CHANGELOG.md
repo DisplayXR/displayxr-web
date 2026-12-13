@@ -7,6 +7,36 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `./splat` (preview tier): named viewpoints, `views` in a `.sog`
+
+- **The reader.** A `.sog`'s `meta.json` (and a Streamed SOG's `lod-meta.json`) may carry an
+  ordered `views` list next to its `camera` block, in `extras.displayxr.views` (or a top-level
+  `views` beside a top-level `camera`). An entry is `{ id, name, ref: "camera" }` (the default view,
+  by reference) or a full block read by the same validator as `camera` (`convention: "opencv"`
+  required in each). Additive: `camera` stays one object, nothing changes version, and a file with
+  no `views` reads exactly as before. A bad entry, a duplicate id or a second `ref` is dropped on
+  its own with a warning; a `ref` whose camera block is refused is dropped, never filled in. A
+  view's rig follows the waterfall's order unchanged (caller › entry › block present › display);
+  with no `intrinsics` it takes the default view's resolved lens, with no `focus.point` it looks
+  straight ahead at the default view's convergence distance. No cloud pass per view.
+- **`handle.views`** (frozen `{ id, name, rig, transition, thumbnail, isDefault }`), **`handle.view`**
+  (the current id; `null` after `setRig`), **`handle.setView(idOrIndex, { transition, ms })`** and
+  **`handle.onViewChange`** — PlayCanvas backend; Spark lists `views` read-only and its `setView`
+  throws, as does `controls:'page'`. Latest wins: an overtaken call resolves `{ superseded: true }`.
+  The pose resets to the view's rest, as `setRig` does.
+- **Transitions.** `'auto'` (default): a short hop on the same rig (under ~20° of turn) flies, a big
+  jump fades. `'move'`: an 800 ms smoothstep flight ported from displayxr-common's
+  `dxr_rig_transition` (position linear, orientation slerped, convergence in diopters), with the
+  stereo depth dipped to 40 % mid-flight. `'fade'`: flatten the stereo depth, then crossfade the flat
+  frames (setSource's frame snapshot) or — new option **`viewpointJump: 'dip'`** — fade the splat to
+  the tile's backdrop and back, then restore depth. `'cut'`: at once. A camera-rig view far outside
+  the capture's ±15° gets a console warning, never a refusal. These timings have not been checked on
+  a 3D panel yet.
+- **The chrome** (`viewpoints: 'ui'`, the default, with two or more views): prev / next chevrons and
+  a label (`Fountain · camera · 2 / 3`) at the bottom of the tile; the label opens the list. Keys
+  only while the tile has focus: PageDown / `]`, PageUp / `[`, Home. `viewpoints: 'api'` keeps the
+  API without the chrome; `false` does not read the list. `docs/playcanvas-adapter.md` §Viewpoints.
+
 ### Fixed — lift built-in: the chip follows a player that moves its video without resizing it
 
 - A player can park its `<video>` above the page until playback starts and then slide it into

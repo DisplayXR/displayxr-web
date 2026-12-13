@@ -52,7 +52,7 @@ const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
 - **Extra options:** `preserveDrawingBuffer` (default false; the weave's zero-copy read race on
   large canvases, browser-pvt#24), `orbitMaxDeg` / `orbitEase`, `zoom` (§Zoom bounds and relax), and `captureFit` (both backends).
 - **Extra handle members:** `setSource(src, { fadeMs, resetPose, transition, reveal })` (it throws
-  on Spark), `setRig` / `setVideo` (§setRig, §setVideo), `setViewOffset` (§View offset), `engine` → `{ app, root, camera }`, and the splat effects — `reveal`, `playEffect`,
+  on Spark), `setRig` / `setView` / `setVideo` (§setRig, §Viewpoints, §setVideo), `setViewOffset` (§View offset), `engine` → `{ app, root, camera }`, and the splat effects — `reveal`, `playEffect`,
   `setEffect`, `stopEffect`, `effects()` ([`splat-effects.md`](splat-effects.md)).
 - **Third-party notices:** the engine is MIT; shader code adapted from it (the footprint fix, the
   quad-extent cap, the dissolve effect) is listed in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
@@ -336,6 +336,104 @@ MAE is RGB on 0–255, over the whole buffer. The MSAA-off residual is all silho
 pixels match exactly. In the round trip, the mono camera, projection, rig-node matrix, fit scale,
 tone mapping and the declared camera-rig descriptor are bit-identical to before the switch. The
 IBL installed for the display rig is gone afterwards.
+
+## Viewpoints — `views` in a `.sog`, `handle.setView`
+
+A `.sog` can carry named viewpoints next to its `camera` block: a courtyard and then the fountain
+in it, three sides of a scanned object. `camera` stays what it always was, ONE object and the view
+the file opens on. The list is a sibling, `extras.displayxr.views` (or a top-level `views` next to
+a top-level `camera`, in a v2 file), and it is purely additive: no version changes, an SDK that
+predates it ignores the key, and a file without it behaves exactly as before.
+
+```json
+"extras": { "displayxr": {
+  "version": 1,
+  "camera": { "convention": "opencv", "rig": "camera", "rest": {…}, "intrinsics": {…}, "focus": { "point": [0.05, 0.10, 2.4] } },
+  "views": [
+    { "id": "home", "name": "Courtyard", "ref": "camera" },
+    { "id": "fountain", "name": "Fountain", "convention": "opencv", "rig": "camera",
+      "rest": { "position": [0.30, 0, 0.20], "rotation": [0, -0.087, 0, 0.996] },
+      "focus": { "point": [0.0, 0.15, 1.6] }, "transition": "move", "thumbnail": "views/fountain.webp" },
+    { "id": "door", "name": "Doorway", "convention": "opencv", "rig": "display",
+      "rest": { "position": [-0.40, 0, 0.50], "rotation": [0, 0.131, 0, 0.991] },
+      "focus": { "point": [-0.1, 0.0, 3.1] }, "transition": "fade" } ] } }
+```
+
+**Reading the list.**
+- An entry is `{ id, name, ref: "camera" }` — the default view, by reference, so a writer that
+  rewrites `camera` cannot leave the list stale — or a full block, read by the **same validator** as
+  `camera` (`convention: "opencv"` in every entry, never defaulted). `id` and `name` are required.
+- Optional per entry: `rig`, `rest`, `focus.point`, `intrinsics`, `dxr`, an advisory `transition`
+  (`move | cut | fade`) and `thumbnail` (a zip entry name, or a path relative to `lod-meta.json`;
+  carried as read, not loaded yet).
+- A bad entry is dropped on its own with a warning; the rest load. Duplicate ids or a second `ref`
+  entry: the first wins. A `ref` entry whose `camera` block is absent or refused is dropped (one
+  warning), never filled in.
+- With no `ref` entry, the view the file opens on is put first as `{ id: 'default', name: 'Default' }`:
+  the default view always exists, because it is what loading the file shows.
+- **Rig per view**: the waterfall's order, unchanged — addSplat's `rig` option › the entry's `rig`
+  › (a block at all ? camera : display). A view that states no rig is read exactly like a camera
+  block that states none.
+- **Lens and focus**: an entry with no `intrinsics` takes the DEFAULT view's resolved lens
+  (`handle.rig.intrinsics` at load, whatever its source). With no `focus.point`, the focus is
+  straight ahead of the entry's `rest` at the default view's convergence distance. Neither is
+  re-estimated from the cloud, so a view costs no cloud pass.
+- **A display-rig view** is subject-centric: the subject turns about the view's focus in front of
+  the fixed display-rig eye. Its `rest` orientation becomes that turn (yaw / pitch / roll of the
+  orbit), **relative to the default view's rest** — so the default view opens unturned, exactly as a
+  display rig does today. Its `rest` position only matters through the focus; the distance is the
+  framing's. The orbit's pitch limit still applies (a warning says so).
+- **A camera-rig view** puts the capture camera at the view's `rest`. A photo-lifted scene has no
+  data much past the orbit's ±15°, so a camera-rig view more than 15° from the capture camera (seen
+  from the default view's focus) gets a console warning at load. It is shown as authored.
+- `dxr` on a **display**-rig view is carried but not declared: a display rig declares no block
+  `dxr` today (only `setStereo`'s factors), and a view does not change that.
+
+**API** (PlayCanvas backend; Spark lists `views` read-only and its `setView` throws):
+
+```js
+const h = addSplat(wall, canvas, sogBytes, { engine: 'playcanvas' });
+await h.ready;
+h.views;      // frozen [{ id, name, rig, transition, thumbnail, isDefault }, …]
+h.view;       // 'home'
+h.onViewChange = ({ from, to, transition }) => console.log(from, '→', to, transition);
+await h.setView('fountain');                       // 'auto': a short hop flies, a big jump fades
+await h.setView(2, { transition: 'cut' });
+const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superseded: false, view, transition }
+```
+
+- `setView(idOrIndex, { transition?, ms? })` resolves on arrival, after `onViewChange`. Latest wins:
+  a newer call, or `setRig` / `setSource` / `setVideo` / `remove`, overtakes it and it resolves
+  `{ superseded: true }`. An unknown id rejects.
+- The pose resets to the view's rest, as `setRig` does. `setRig` sets `handle.view` to `null`;
+  `setSource` brings the new asset's list (or none), current on its default view.
+- `controls:'page'` throws: the page owns the camera. `handle.views` still lists the viewpoints for
+  a page that flies its own camera.
+- `addSplat` option `viewpoints`: `'ui'` (default — chrome when there are two or more views),
+  `'api'` (no chrome), `false` (the list is not read).
+
+**Transitions.**
+
+| `transition` | What happens |
+|---|---|
+| `'auto'` (default) | The view's advisory `transition`; else a short hop (same rig, under ~20° of turn) is `'move'`, anything else `'fade'`. |
+| `'move'` | ~800 ms smoothstep flight: position linear, orientation slerped (short way), convergence in diopters, vertical FOV in angle — a port of displayxr-common's `dxr_rig_transition` for two rigs of the same type — with the stereo depth (ipd) dipped to 40 % mid-flight and restored. An orbit or zoom the viewer had made relaxes home over the same flight. Between two different rigs it plays as `'fade'` (with a warning): there is no in-between rig to fly through. |
+| `'fade'` | Flatten (ipd → 0 over ~250 ms), then the look `viewpointJump` picks, then depth back over ~250 ms. `'crossfade'` (default): the flat old frame is captured (`captureFrame`, both eyes) and lerped into the flat new one through setSource's FRAME_SNAPSHOT overlay (`ms`, default 400). `'dip'`: the splat fades out to the tile's backdrop (its clear colour, or the page behind a transparent tile) and back in. Never black, never the 2D lens mode. With no frame to capture (a hidden tab): flatten → cut → restore. |
+| `'cut'` | At once. |
+
+Unlike `dxr_rig_transition`, the web port does not clamp the interpolated convergence for comfort:
+the SDK warns, it does not clamp a page's numbers.
+
+**The chrome** (`viewpoints: 'ui'`, two or more views, not `controls:'page'`): a pill at the bottom
+of the tile with ‹ › and the label `Fountain · camera · 2 / 3`; the label opens the list. It is a
+partial overlay (`data-inline3d-overlay`, no `backdrop-filter`) like the player's transport. Touch:
+buttons only — a horizontal drag on the canvas is the orbit. Keys, only while the tile (canvas or
+chrome) has focus: PageDown / `]` next, PageUp / `[` previous, Home the default view. No global
+listener, no chords, no auto-cycling. The canvas gets `tabindex="0"` if it has none.
+
+**Not yet**: the thumbnail strip (the parser carries `thumbnail`); a move across rig types; a dip
+tinted from the scene's own colours. The timings (0.8 s, 40 %, crossfade vs dip) have not been
+checked on a 3D panel.
 
 ## `setStereo` — live stereo strength, no cut
 
