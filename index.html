@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DisplayXR — inline-3D web samples</title>
+<title>DisplayXR Browser — apps and samples</title>
 <style>
   :root { color-scheme: light dark; }
   html,body{margin:0;font:16px/1.6 system-ui,sans-serif}
@@ -15,103 +15,381 @@
   .soon{opacity:.55;font-size:14px}
   code{background:#8882;padding:1px 5px;border-radius:4px}
   a{color:#3b82f6}
+  .grid{display:grid;grid-template-columns:1fr;gap:0 14px}
+  @media (min-width:760px){.grid{grid-template-columns:1fr 1fr}}
+  @media (min-width:960px){.grid3{grid-template-columns:1fr 1fr 1fr}}
+  .wrap{max-width:1000px}
+  section{margin:34px 0 0}
+  section>h2{font-size:22px;margin:0 0 2px}
+  section>p.lead{opacity:.7;margin:0 0 6px}
+  .feature{border-width:2px}
+  .toc{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:14px;margin:0 0 8px}
+  .tag{font-size:12px;opacity:.65;font-weight:normal}
+  /* "Made with the SDK" showcase: thumbnail cards for projects built outside this repo */
+  .show{display:flex;flex-direction:column;padding:0;overflow:hidden}
+  .show>a.shot{display:block;aspect-ratio:16/10;background:#8882;border-bottom:1px solid #8884}
+  .show>a.shot img{display:block;width:100%;height:100%;object-fit:cover}
+  .show .body{padding:12px 16px 14px;display:flex;flex-direction:column;flex:1}
+  .show .kind{font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.6;margin:0 0 2px}
+  .show p{margin:4px 0 0;font-size:15px}
+  .show .go{margin-top:auto;padding-top:10px;font-size:14px}
+  .submit{font-size:14px;opacity:.75;margin:4px 0 0}
+  h2.part{font-size:26px;margin:44px 0 4px;padding-top:18px;border-top:2px solid #8884}
+  p.shows{font-size:13px;opacity:.8;margin:0 0 4px}
+  .doors{margin:0 0 18px}
+  .doors .card{margin:8px 0}
+  .doors .card p{margin:4px 0 0;font-size:15px}
+  .doors .go{font-size:14px;padding-top:6px}
 </style>
 </head>
 <body>
 <div class="wrap">
-  <h1>DisplayXR — inline-3D web samples</h1>
-  <p class="sub">Glasses-free 3D elements inside ordinary web pages, for the
-    <a href="https://github.com/DisplayXR/displayxr-browser">DisplayXR Browser</a>. The analog of
-    <code>immersive-web/webxr-samples</code>.
-    <br><strong><a href="https://github.com/DisplayXR/displayxr-browser/releases">Get the DisplayXR Browser</a></strong>
-    and open a sample below on DisplayXR hardware to see it in glasses-free 3D — in any other browser the
-    pages render as normal 2D, so they're safe to view anywhere.</p>
+  <h1>DisplayXR Browser &mdash; the web, in depth</h1>
+  <p class="sub">3D products, movies, photos, maps and video calls, right inside ordinary web pages.
+    In the <a href="https://displayxr.org/browser">DisplayXR Browser</a> on a spatial display they are 3D;
+    in any other browser they are ordinary 2D pages, so they're safe to open anywhere.</p>
+  <div class="grid grid3 doors">
+    <div class="card">
+      <h2>See it</h2>
+      <p>Open the apps and samples on this page in the DisplayXR Browser on a spatial display.</p>
+      <p class="go"><strong><a href="https://github.com/DisplayXR/displayxr-browser/releases/latest">Get the DisplayXR Browser</a></strong>
+        &middot; <a href="https://displayxr.org/browser">what it is</a> &middot; <a href="#see">apps below</a></p>
+    </div>
+    <div class="card">
+      <h2>Ask an AI to build one</h2>
+      <p>Describe a page to Claude or ChatGPT. The DisplayXR connector writes it with this SDK and checks it
+        in a simulated 3D browser. No code, and no DisplayXR account.</p>
+      <p class="go"><a href="https://claude.ai/directory/connectors/displayxr-inline-3d">Claude</a>
+        &middot; <a href="https://chatgpt.com/plugins/plugin_asdk_app_6afea716345881919f6fe6568cfc4d8e">ChatGPT</a>
+        &middot; <a href="https://displayxr.org/developers#ai-assistants">other assistants</a>
+        &middot; <a href="https://displayxr.org/create">made by asking</a></p>
+    </div>
+    <div class="card">
+      <h2>Code it</h2>
+      <p><code>npm install @displayxr/inline3d</code>, then follow the small samples below: one SDK feature each,
+        with the source in this repo.</p>
+      <p class="go"><a href="#learn">code samples</a> &middot; <a href="#build">quick start</a>
+        &middot; <a href="js/README.md">SDK reference</a></p>
+    </div>
+  </div>
+  <nav class="toc"><strong><a href="#see">See it</a>:</strong>
+    <a href="#apps">Featured apps</a><a href="#made-with">Made with the SDK</a><a href="#auto">Automatic 3D</a>
+  </nav>
+  <nav class="toc"><strong><a href="#learn">Learn it</a>:</strong>
+    <a href="#start">Start here</a><a href="#media">Photos &amp; video</a><a href="#content">3D models &amp; splats</a>
+    <a href="#scenes">Scenes &amp; cameras</a><a href="#calls">Video calls</a><a href="#composition">Page composition</a>
+    <a href="#build">Build your own</a>
+  </nav>
 
-  <div class="card">
+  <h2 class="part" id="see">See it</h2>
+  <p class="lead">Finished apps and sites, for everyone. On a spatial display, open them in the DisplayXR
+    Browser to see depth; anywhere else they are ordinary 2D pages. Want to make your own with no code?
+    <a href="https://displayxr.org/create">See what people made by asking an AI assistant</a>, then
+    <a href="https://displayxr.org/developers#ai-assistants">ask yours</a>.</p>
+
+  <section id="apps">
+    <h2>Featured apps</h2>
+    <p class="lead">Complete web apps built on the DisplayXR Browser and the <code>@displayxr/inline3d</code> SDK.</p>
+    <div class="grid grid3">
+<div class="card feature show">
+    <a class="shot" href="https://displayxr-gallery.vercel.app"><img src="img/showcase/gallery.webp" alt="A 3D macro photo of a passion flower in the DisplayXR Gallery feed" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Social</p>
+    <h2><a href="https://displayxr-gallery.vercel.app">DisplayXR Gallery</a></h2>
+    <p>A full 3D-photo and video social app (a social wall of 3D photos): browse, upload and view a feed of woven 3D posts.</p>
+    <p class="go"><a href="https://displayxr-gallery.vercel.app">Browse &rarr;</a></p>
+    </div>
+  </div>
+<div class="card feature show">
+    <a class="shot" href="https://displayxr-ride.vercel.app"><img src="img/showcase/ride.webp" alt="DisplayXR Ride: a red car in a sunlit driveway with its frunk, hatch and charge-port controls" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">In-car</p>
+    <h2><a href="https://displayxr-ride.vercel.app">DisplayXR Ride</a></h2>
+    <p>An in-car rider screen with real depth: a captured destination as an immersive Gaussian-splat scene, a one-tap 2D/3D toggle, and photoreal 3D maps with fly-to in its 2D mode, built on <code>addSplat()</code>.</p>
+    <p class="go"><a href="https://displayxr-ride.vercel.app">Ride &rarr;</a></p>
+    </div>
+  </div>
+    </div>
+  </section>
+
+  <section id="made-with">
+    <h2>Made with the SDK</h2>
+    <p class="lead">Apps built on <code>@displayxr/inline3d</code> outside this repo, each on its own site.
+      In the DisplayXR Browser on a spatial display they open in 3D; anywhere else they run in 2D.</p>
+    <div class="grid grid3">
+<div class="card show">
+    <a class="shot" href="https://2pbattles.vercel.app/"><img src="img/showcase/splitshot.webp" alt="Splitshot title screen: two soldiers in a block arena" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Game</p>
+    <h2><a href="https://2pbattles.vercel.app/">Splitshot</a> <span class="tag">by a young builder</span></h2>
+    <p>A couch 1v1 arena shooter: two players, one screen, first to five. Controller or keyboard and mouse, or duel a friend on another device &mdash; including in arenas scanned from real historic sites.</p>
+    <p class="go"><a href="https://2pbattles.vercel.app/">Play &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://3dlaern.vercel.app/"><img src="img/showcase/physics-in-3d.webp" alt="Physics in 3D: a projectile-motion lesson with velocity vectors and its equations" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Education</p>
+    <h2><a href="https://3dlaern.vercel.app/">Physics in 3D</a> <span class="tag">by a young builder</span></h2>
+    <p>Interactive physics from high school to college to the Feynman Lectures: projectiles, orbits, electric fields, a quantum particle in a box. Each lesson is a live simulation you look into, with the equations beside it.</p>
+    <p class="go"><a href="https://3dlaern.vercel.app/">Start learning &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://leia-display-demo.vercel.app/"><img src="img/showcase/display-explainer.webp" alt="A 3D walkthrough of an eye-tracked display: a head, a monitor and the tracker's numbers" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Explainer</p>
+    <h2><a href="https://leia-display-demo.vercel.app/">Inside a 3D display</a> <span class="tag">by <a href="https://github.com/byungjul">@byungjul</a></span></h2>
+    <p>An interactive walkthrough of how an eye-tracked 3D display works &mdash; the tracker, the two views, the pixels and the lenses &mdash; taken apart step by step. Its numbers are illustrative.</p>
+    <p class="go"><a href="https://leia-display-demo.vercel.app/">Take it apart &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://azbleia.github.io/arcade/"><img src="img/showcase/arcade.webp" alt="DisplayXR Arcade menu: Dino Run, Tetris and Gem Swap" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Games</p>
+    <h2><a href="https://azbleia.github.io/arcade/">DisplayXR Arcade</a> <span class="tag">by <a href="https://github.com/azbleia">@azbleia</a></span></h2>
+    <p>Three small games with real depth: <a href="https://azbleia.github.io/arcade/tetris3d/">Tetris 3D</a> (the stack sits behind the glass, the falling piece hovers in front), <a href="https://azbleia.github.io/arcade/dino3d/">Dino Run 3D</a> and <a href="https://azbleia.github.io/arcade/gems3d/">Gem Swap 3D</a>.</p>
+    <p class="go"><a href="https://azbleia.github.io/arcade/">Play &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://dfattal.github.io/F1000/"><img src="img/showcase/historic-sites.webp" alt="Historic Sites Navigator: a globe with photo pins on historic sites" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Travel</p>
+    <h2><a href="https://dfattal.github.io/F1000/">Historic Sites Navigator</a> <span class="tag">by <a href="https://github.com/dfattal">@dfattal</a></span></h2>
+    <p>Pick a historic site off a globe and drop into it: scanned castles, monuments and museums you walk through in depth.</p>
+    <p class="go"><a href="https://dfattal.github.io/F1000/">Explore &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://displayxr-conquer.vercel.app/play"><img src="img/showcase/conquer.webp" alt="DisplayXR Conquer screenshot: an army of archers attacking a walled base mid-match, with the resource bar, minimap and command card" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Game &middot; early preview</p>
+    <h2><a href="https://displayxr-conquer.vercel.app/play">DisplayXR Conquer</a> <span class="tag">by <a href="https://github.com/dfattal">@dfattal</a></span></h2>
+    <p>An original real-time strategy game in 3D: build a base, gather ore and command an army against the AI or a friend online. An early playable preview, still a work in progress.</p>
+    <p class="go"><a href="https://displayxr-conquer.vercel.app/play">Play &rarr;</a></p>
+    </div>
+  </div>
+<div class="card show">
+    <a class="shot" href="https://displayxr.org/create/pelagia"><img src="img/showcase/pelagia.webp" alt="Pelagia: a glowing orange jellyfish among pale jellyfish in a deep blue ocean" width="640" height="400" loading="lazy"></a>
+    <div class="body">
+    <p class="kind">Experience &middot; made by asking</p>
+    <h2><a href="https://displayxr.org/create/pelagia">Pelagia</a> <span class="tag">by <a href="https://github.com/dfattal">@dfattal</a></span></h2>
+    <p>Glowing jellyfish drifting in a deep ocean: drag to turn the scene, tap a jellyfish to send a pulse of light. Made by asking ChatGPT with the DisplayXR connector.</p>
+    <p class="go"><a href="https://displayxr.org/create/pelagia">Dive in &rarr;</a></p>
+    </div>
+  </div>
+    </div>
+    <p class="submit">Built something with the SDK? <a href="https://github.com/DisplayXR/displayxr-web/issues/new?title=Showcase%3A%20">Tell us</a> and we&rsquo;ll consider it for this list.</p>
+  </section>
+
+  <section id="auto">
+    <h2>Automatic 3D</h2>
+    <p class="lead">No SDK, no change to the site: the browser converts ordinary WebGL and WebGPU scenes on its own.</p>
+    <div class="grid">
+<div class="card">
+    <h2><a href="https://superspl.at/scene/ca6a4c9b">SuperSplat viewer</a> <span class="tag">public site</span></h2>
+    <p>A Gaussian splat in PlayCanvas&rsquo;s own viewer, rendering through WebGPU. The browser finds
+       the page&rsquo;s renderer and draws it once per eye &mdash; the site was never written for
+       DisplayXR.</p>
+  </div>
+<div class="card">
+    <h2><a href="https://threejs.org/examples/webgpu_loader_gltf.html">three.js glTF on WebGPU</a> <span class="tag">public site</span></h2>
+    <p>The damaged-helmet model on three.js&rsquo;s WebGPU renderer, straight from the three.js
+       examples. Converged on the camera&rsquo;s own look-at target.</p>
+  </div>
+<div class="card">
+    <h2><a href="https://threejs.org/examples/webgl_animation_keyframes.html">three.js Littlest Tokyo</a> <span class="tag">public site</span></h2>
+    <p>An animated glTF city block on WebGL &mdash; the classic three.js keyframes example, in depth,
+       with its animation and orbit controls untouched.</p>
+  </div>
+<div class="card">
+    <h2><a href="https://threejs.org/examples/webgl_postprocessing_unreal_bloom.html">three.js bloom</a> <span class="tag">public site</span></h2>
+    <p>The three.js post-processing example: an animated model under an Unreal-style bloom pass.
+       The glow is rendered per eye, so it sits in depth with the model, not on the glass.</p>
+  </div>
+<div class="card">
+    <h2><a href="https://wlt-ai-cdn.art/spark-2.0/260413/explore.html?url=https://wlt-ai-cdn.art/spark-2.0/rad/coit-40m-sh1-lod.rad&amp;orient=1,0,0,0&amp;scale=10&amp;startPos=-0.858,2.203,-1.128&amp;startQuat=-0.043,-0.909,-0.097,0.402&amp;moveSpeed=1&amp;splatCount=40%20M&amp;credit=Vincent%20Woo&amp;creditLink=https%3A%2F%2Fvincentwoo.com%2F&amp;showHelp=true&amp;showPaging=true&amp;backgroundColor=cafefe&amp;lodSplatScale=1.5&amp;highDpi=true">Coit Tower, San Francisco</a> <span class="tag">public site</span></h2>
+    <p>A 40-million-splat capture by Vincent Woo, streamed with level-of-detail by World Labs&rsquo;
+       Spark 2.0 viewer. Walk the hill in depth; the browser converges on the world as it streams in.</p>
+  </div>
+    </div>
+    <p class="lead">Conversion is on by default from browser v1.2. A page-info toggle turns it off per
+       site, and any page that uses the SDK keeps its own 3D &mdash; the converter stands down.</p>
+  </section>
+
+  <h2 class="part" id="learn">Learn it: code samples</h2>
+  <p class="lead">Small pages for developers, one SDK feature each. Each card says what it shows; the source is
+    in <a href="https://github.com/DisplayXR/displayxr-web/tree/main/samples">this repo</a>.</p>
+
+  <section id="start">
+    <h2>Start here</h2>
+    <p class="lead">The smallest complete inline-3D pages.</p>
+    <div class="grid">
+<div class="card">
     <h2><a href="samples/hello-cube/">hello cube</a></h2>
+    <p class="shows">Shows: the smallest 3D page: one live scene.</p>
     <p>The minimal sample — one rotating three.js cube in a bordered canvas, re-projected off-axis
        so you look <em>around</em> it. Start here to see the smallest complete inline-3D page.</p>
   </div>
-
-  <div class="card">
-    <h2><a href="https://displayxr-shop.vercel.app">Northline storefront</a> — live app</h2>
-    <p>A full shop, except the products are actually there: four departments, a product page whose
-       hero you look <em>around</em> rather than spin a turntable of photos, search, a cart — and a
-       studio that turns one photograph into a 3D item you can keep. Sign in with Google to scan
-       your own. Open it in the DisplayXR Browser on hardware for glasses-free 3D; anywhere else it
-       degrades to 2D.</p>
+<div class="card">
+    <h2><a href="samples/windows/">mixed 3D windows</a></h2>
+    <p class="shows">Shows: 3D photos, a 3D video and a live scene on one page.</p>
+    <p>Still 3D photos, a live 3D video, and a real-time three.js scene — every kind of 3D
+       content, each woven with one <a href="docs/authoring-inline-3d.md">SDK</a> call, all on one session.
+       The runtime batches every visible window into a single weave per frame, so it scales to a wall.</p>
   </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2><a href="samples/splat/">gaussian splat</a></h2>
-    <p>A photoreal 3D Gaussian splat as a glasses-free tile — loaded with one
-       <code>addSplat()</code> call, auto-framed on the zero-disparity plane, drag to spin, with a
-       2D price plate composited crisply over the woven 3D.</p>
+  <section id="media">
+    <h2>Photos &amp; video</h2>
+    <p class="lead">3D photos, 3D video and a full media player.</p>
+    <div class="grid">
+<div class="card">
+    <h2><a href="samples/player/">media player</a></h2>
+    <p class="shows">Shows: 3D video with play controls (<code>addPlayer</code>).</p>
+    <p>A 3D media title with real transport via <code>addPlayer()</code> — play/pause/seek/mute
+       from an SDK-drawn bar or the keyboard, built on <code>addVideo()</code>. Default (SBS) and
+       <code>format:'mono'</code> side by side.</p>
   </div>
+<div class="card">
+    <h2><a href="samples/wall-3d/">3D picture wall</a></h2>
+    <p class="shows">Shows: a long scrolling page of 3D photos.</p>
+    <p>A lazy-loading scrolling wall of 3D pictures — each tile's weave layer is created as it nears
+       the viewport and closed as it scrolls away, so a long wall only pays for what's on screen.</p>
+  </div>
+<div class="card">
+    <h2><a href="samples/demo-gallery/">demo gallery</a></h2>
+    <p class="shows">Shows: a grid of small 3D tiles.</p>
+    <p>A grid of the DisplayXR demo logos, each woven inline as a 3D tile — a compact
+       showcase of the multi-element weave.</p>
+  </div>
+<div class="card">
+    <h2><a href="samples/lift/">Convert to 3D</a></h2>
+    <p class="shows">Shows: turning a video, photo or canvas into 3D in place (<code>lift</code>).</p>
+    <p>Any <code>&lt;video&gt;</code>, <code>&lt;img&gt;</code> or <code>&lt;canvas&gt;</code>, converted where it
+       sits: live 3D while a video plays, a scene you can orbit when it pauses, and Alt-click on any media
+       to convert it. The conversion is the runtime&rsquo;s, so it needs the DisplayXR Browser on a
+       spatial display with 3D conversion available; anywhere else the media stays 2D.</p>
+  </div>
+<div class="card">
+    <h2><a href="samples/camera/">3D camera</a></h2>
+    <p class="shows">Shows: a 3D self view, 3D photos and 3D clips from a stereo camera (<code>/camera</code>).</p>
+    <p>Open the best camera, show a correctly mirrored self view, take a 3D photo or record a 3D clip.
+       The files are plain side-by-side pairs with the layout in the name (<code>_2x1</code>), so they open
+       in the <a href="samples/player/">media player</a>. Without a stereo camera or a spatial display the
+       self view is the left eye, flat.</p>
+  </div>
+    </div>
+  </section>
 
-  <div class="card">
+  <section id="content">
+    <h2>3D models &amp; splats</h2>
+    <p class="lead">Product models and captured scenes, one call each.</p>
+    <div class="grid">
+<div class="card">
     <h2><a href="samples/model/">glTF model</a></h2>
-    <p>A glTF mesh as a glasses-free tile via <code>addModel()</code> — and, beside it, a mesh and a
+    <p class="shows">Shows: a 3D model you can turn (<code>addModel</code>), mixed with a splat.</p>
+    <p>A glTF mesh as a 3D tile via <code>addModel()</code> — and, beside it, a mesh and a
        Gaussian splat sharing one scene and sorting against each other, so a catalogue can mix
-       captured and authored content instead of committing to one.</p>
+       captured and authored content instead of committing to one. PlayCanvas by default,
+       <code>?engine=three</code> for the three.js twin.</p>
   </div>
-
-  <div class="card">
+<div class="card">
     <h2><a href="samples/shopify/">Shopify product</a></h2>
+    <p class="shows">Shows: a store&rsquo;s existing 3D product file, loaded by URL.</p>
     <p>A real product from a Shopify demo storefront, loaded straight from
        <code>cdn.shopify.com</code> by URL — no conversion, no re-export, no copy in this repo.
        Shopify serves 3D product media uncompressed, CORS-open and at real-world metre scale, so a
        merchant&rsquo;s existing catalogue already works. Paste another URL to try your own.</p>
   </div>
+<div class="card">
+    <h2><a href="samples/splat/">gaussian splat</a></h2>
+    <p class="shows">Shows: a captured place or object (<code>addSplat</code>).</p>
+    <p>A 3D Gaussian splat as a 3D tile, loaded with one
+       <code>addSplat()</code> call and rendered with the PlayCanvas engine. It auto-frames on
+       the display plane and turns slowly (a <code>.sog</code> that records its capture camera
+       opens at that camera instead), drag to tilt, with a 2D plate composited crisply over the
+       woven 3D. <code>?engine=spark</code> renders the same tile with Spark.</p>
+  </div>
+    </div>
+  </section>
 
-  <div class="card">
+  <section id="scenes">
+    <h2>Scenes &amp; cameras</h2>
+    <p class="lead">Your own renderer, your own camera, and the display it runs on.</p>
+    <div class="grid">
+<div class="card">
+    <h2><a href="samples/hands/">tracked hands</a></h2>
+    <p class="shows">Shows: tracked hands and pinch (Windows, with a hand tracker).</p>
+    <p>Hands on an inline-3D session: one dot per tracked joint, placed in the element&rsquo;s own
+       rig so it sits on your real hand, and a pinch computed from the fingertips. The raw
+       <code>@displayxr/inline3d/hands</code> surface; <code>?hands</code> on the model and splat
+       samples turns it into controls &mdash; pinch to turn, two pinches to zoom. Needs the
+       DisplayXR Browser with a hand tracker (Windows).</p>
+  </div>
+<div class="card">
     <h2><a href="samples/camera-rig/">camera rig</a></h2>
+    <p class="shows">Shows: driving the 3D camera yourself (<code>setViewRig</code>).</p>
     <p>Hand the runtime <em>your</em> camera instead of a virtual display: pose, vertical FOV and a
        convergence distance, sent every frame with <code>setViewRig()</code>. Drag to orbit — your
        framing, the runtime&rsquo;s stereo. Sliders for convergence and FOV with a live comfort
        readout, and <code>C</code> to cut between a camera rig and the display rig that frames the
        same cube, which is the clearest way to see what each one is for.</p>
   </div>
-
-  <div class="card">
+<div class="card">
+    <h2><a href="samples/orbit-labels/">orbit viewer + depth helpers</a></h2>
+    <p class="shows">Shows: an orbit viewer that keeps the model on the glass, with labels.</p>
+    <p>An ordinary three.js orbit viewer of a glTF made 3D with the SDK&rsquo;s optional helpers:
+       <code>orbitDisplayRig</code> keeps the model on the glass at every angle and zoom,
+       <code>onEyesMoved</code> renders only when the viewer or the camera moved, two in-scene labels sit
+       just in front of what they name, and a 2D button morphs to the page camera&rsquo;s own picture.</p>
+  </div>
+<div class="card">
     <h2><a href="samples/display-modes/">display modes</a></h2>
+    <p class="shows">Shows: reading the panel and switching between 2D and 3D.</p>
     <p>Ask the panel what it is &mdash; metres, pixels, the view scale it recommends &mdash; and what
        rendering modes the runtime can put it in, then ask it to change one. A 2D/3D
        <strong>lens</strong> toggle that fades the page&rsquo;s own stereo out with it (the lens
        alone leaves the woven atlas showing flat, which is blurry), a per-mode <em>request</em>
        button with the non-2-view modes greyed out, and a live log of the two session events.</p>
   </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2><a href="samples/windows/">mixed 3D windows</a></h2>
-    <p>Still 3D photos, a live 3D video, and a real-time three.js scene — every kind of glasses-free-3D
-       content, each woven with one <a href="docs/authoring-inline-3d.md">SDK</a> call, all on one session.
-       The runtime batches every visible window into a single weave per frame, so it scales to a wall.</p>
+  <section id="calls">
+    <h2>Video calls</h2>
+    <p class="lead">Peer-to-peer calls with depth, as an API or a drop-in element.</p>
+    <div class="grid">
+<div class="card">
+    <h2><a href="samples/call/">3D video call</a></h2>
+    <p class="shows">Shows: a video call with depth (<code>addCall</code>).</p>
+    <p>A peer-to-peer video call via <code>addCall()</code> — share a link (or its QR code) and up
+       to four people join. A stereo camera is sent as a real side-by-side pair and woven with depth;
+       everyone else, and every other browser, is an ordinary 2D call.</p>
   </div>
-
-  <div class="card">
-    <h2><a href="samples/demo-gallery/">demo gallery</a></h2>
-    <p>A grid of the DisplayXR demo logos, each woven inline as a glasses-free-3D tile — a compact
-       showcase of the multi-element weave.</p>
+<div class="card">
+    <h2><a href="samples/call-embed/">3D call embed</a></h2>
+    <p class="shows">Shows: the same call as one drop-in element.</p>
+    <p>The same call as a drop-in widget: one <code>&lt;dxr-call&gt;</code> element and one
+       <code>&lt;script&gt;</code> tag, no options, no build step, no account &mdash; with a
+       copy-this-snippet box for your own page. 2D in any browser, 3D on the DisplayXR
+       Browser. Guide: <a href="docs/call.md">docs/call.md</a>.</p>
   </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2><a href="samples/wall-3d/">3D picture wall</a></h2>
-    <p>A lazy-loading scrolling wall of 3D pictures — each tile's weave layer is created as it nears
-       the viewport and closed as it scrolls away, so a long wall only pays for what's on screen.</p>
-  </div>
-
-  <div class="card">
-    <h2><a href="samples/sticky-header/">sticky header</a></h2>
-    <p>The same scrolling wall under a sticky, translucent page header — the chrome-occlusion path.
-       Tiles pass <em>under</em> the bar as flat 2D with no page wiring at all: auto-chrome finds the
-       sticky bar and excludes it from every tile's weave.</p>
-  </div>
-
-  <div class="card">
+  <section id="composition">
+    <h2>Page composition</h2>
+    <p class="lead">How flat page content and 3D tiles layer over each other.</p>
+    <div class="grid">
+<div class="card">
     <h2><a href="samples/composition/">composition showcase</a></h2>
+    <p class="shows">Shows: flat page content layered over 3D tiles.</p>
     <p>Every hard way flat 2D and woven 3D can land on top of each other, as
-       <strong>14 numbered cases on one page</strong> — translucent chrome, frosted glass, opaque
+       <strong>15 numbered cases on one page</strong> — translucent chrome, frosted glass, opaque
        plates, a page modal, a nested scroller, a sticky tile, tile-on-tile, partial visibility at
        all four viewport edges, and a mixed scene&nbsp;+&nbsp;video&nbsp;+&nbsp;photo load. It is both
        the demo of what draw-order occlusion buys an author <em>and</em> the standing hardware
@@ -119,33 +397,49 @@
        every section carries a stable <code>data-case</code> marker so a test session can be
        scripted against it.</p>
   </div>
-
-  <div class="card">
-    <h2><a href="https://displayxr-gallery.vercel.app">DisplayXR Gallery</a> — live app</h2>
-    <p>A full 3D-photo/video social app (a glasses-free-3D Instagram) built on the inline-3D SDK and
-       hosted on Vercel — browse, upload, and view a feed of woven 3D posts. Open it in the DisplayXR
-       Browser on hardware for glasses-free 3D; anywhere else it degrades to 2D.</p>
+<div class="card">
+    <h2><a href="samples/sticky-header/">sticky header</a></h2>
+    <p class="shows">Shows: a translucent page header the 3D tiles scroll under, with no extra code.</p>
+    <p>An ordinary sticky header over a wall of 3D tiles. The tiles pass under it as flat 2D, never woven
+       over it, and the header needs no inline-3D wiring at all. A button drops the bar to half
+       transparency so you can watch the wall through it.</p>
   </div>
+    </div>
+  </section>
 
-  <div class="card">
-    <h2>The SDK — <code>js/inline3d.js</code></h2>
+
+  <section id="build">
+    <h2>Build your own</h2>
+    <div class="grid">
+<div class="card">
+    <h2>The SDK &mdash; <code>@displayxr/inline3d</code></h2>
     <p>A dependency-free helper over the <code>inline-3d</code> WebXR surface:
        <code>wall.addImage()</code> / <code>addVideo()</code> / <code>addScene()</code> turn any canvas into a
        weaved 3D window and manage the side-by-side buffer, feature detection, and (for many windows) a lazy
        create/close lifecycle. Optional three.js glue in <code>js/inline3d-three.js</code>.
        Start here: <a href="docs/authoring-inline-3d.md">Authoring inline-3D pages</a>.</p>
   </div>
-
   <div class="card">
-    <h2>Build your own</h2>
-    <p>Clone <a href="https://github.com/DisplayXR/displayxr-web"><code>displayxr-web</code></a> and turn any
-       canvas into a woven 3D window with one SDK call:</p>
-    <pre style="background:#8882;padding:12px;border-radius:8px;overflow:auto"><code>import { createInline3D } from './js/inline3d.js';
+    <h2>Quick start</h2>
+    <pre style="background:#8882;padding:12px;border-radius:8px;overflow:auto"><code>npm install @displayxr/inline3d</code></pre>
+    <pre style="background:#8882;padding:12px;border-radius:8px;overflow:auto"><code>import { createInline3D } from '@displayxr/inline3d';
 const wall = await createInline3D();
 if (wall.supported) wall.addImage(canvas, 'photo-sbs.png');</code></pre>
-    <p>Full API in the <a href="js/README.md">SDK reference</a>, authoring details in
-       <a href="docs/authoring-inline-3d.md">Authoring inline-3D pages</a>.</p>
+    <p>Or clone <a href="https://github.com/DisplayXR/displayxr-web"><code>displayxr-web</code></a> (these
+       samples import the SDK by relative path). Full API in the <a href="js/README.md">SDK reference</a>,
+       authoring details in <a href="docs/authoring-inline-3d.md">Authoring inline-3D pages</a>.</p>
   </div>
+  <div class="card">
+    <h2>With an AI assistant</h2>
+    <p>The DisplayXR inline 3D tools give Claude, ChatGPT, Codex or any MCP client the authoring guide, a
+       starter template and a page checker that runs your page in a simulated DisplayXR Browser and in a
+       plain 2D browser.
+       <a href="https://claude.ai/directory/connectors/displayxr-inline-3d">Claude connector</a> &middot;
+       <a href="https://chatgpt.com/plugins/plugin_asdk_app_6afea716345881919f6fe6568cfc4d8e">ChatGPT plugin</a> &middot;
+       <a href="https://displayxr.org/developers#ai-assistants">Codex, Claude Code and local setup</a>.</p>
+  </div>
+    </div>
+  </section>
 </div>
 <!-- Update check (displayxr-browser#154). This page is the DisplayXR Browser's startup page,
      which makes it the one place a check reaches users without shipping an updater. It is a

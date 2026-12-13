@@ -65,7 +65,7 @@ column as the shopping list.
 | `requestReferenceSpace('local-floor' \| 'local' \| 'bounded-floor')` | None. There is one space and you never ask for it | The canvas plane is world `z = 0` and the viewer is a few tens of cm in front of it. There is no room, no floor and no origin to negotiate. |
 | Locomotion by `getOffsetReferenceSpace(new XRRigidTransform(...).inverse)` — teleport, snap-turn, smooth locomotion | Move your camera | This is the single biggest simplification. Offset reference spaces exist because in a headset you cannot move the user's head, so you move the world under it. Here the "user" is a viewer sitting at a desk: the app camera is the viewpoint, you move it the way you did before WebXR, and you tell the runtime where it went with a **view rig**. Delete the rig object, the offset space, and the inverse-transform bookkeeping. |
 | `renderer.xr.getCamera()` → an `ArrayCamera` of two sub-cameras | Two `EyeCamera`s from `@displayxr/inline3d/three` | Same idea, explicit. `EyeCamera` has `matrixAutoUpdate` off and takes `projectionMatrix` + `transform.matrix` straight off the `XRView` — `setFromView` for a world pose, `setLocalFromView` for the [attach pattern](#the-attach-pattern-and-the-frame-of-lag). |
-| Controllers, hands, `XRInputSource`, `squeeze`/`select` events, gesture detection, haptics | None. Keyboard, mouse, touch, pointer events — exactly as on the flat page | An inline-3D session is **sensorless** apart from the eye tracking that drives the weave. There are no input sources to enumerate and no `inputsourceschange` to listen for. Everything that was gated on a controller needs a DOM-input equivalent, and everything you already had on the flat page still works because the canvas is still a normal element receiving normal events. |
+| Controllers, hands, `XRInputSource`, `squeeze`/`select` events, gesture detection, haptics | **Hands: the standard WebXR Hand Input, where the display has a hand tracker.** Controllers, `select`/`squeeze`, haptics: none — keyboard, mouse, touch, pointer events, exactly as on the flat page | From DisplayXR Browser 1.8.0 (Windows) an inline-3D session with a hand provider (an Ultraleap tracker today) exposes one `XRInputSource` per tracked hand — `handedness`, `targetRayMode: 'tracked-pointer'`, `profiles: ['generic-hand']`, a 25-joint `.hand` — fires `inputsourceschange` as hands appear and vanish, and answers `frame.fillPoses()` / `getJointPose()` against any reference space you requested; the joints arrive in the **same rig frame as the eye views**, so a joint drawn where the API puts it sits on the real hand. Three.js's `XRHandModelFactory` works on `session.inputSources` as-is; what does **not** exist is a primary action — no `selectstart`/`select`/`selectend` on a hand source, so pinch is computed from the joints (`@displayxr/inline3d/hands` does it: `watchHands`, `HandGestureController`, and `hands: true` on `addModel`/`addSplat` for pinch-to-orbit). Hands are gated per frame: `session.handInputWithheldReason` is `null` when they can be delivered, else why not (`'camera-rig'`, `'not-fullscreen'`, `'scaled-rig'`, …) — a camera-rig page gets none. Every other browser, and a DisplayXR Browser with no tracker, reports zero input sources, so the code path is the same as before: nothing to enumerate. Everything you gated on a controller still needs a DOM-input equivalent. |
 | `session.updateRenderState({ depthNear, depthFar })` | The same call, on `wall.session` | Unchanged, and still worth making: `XRView.projectionMatrix` is built with the session's near/far, so leaving them at the defaults while your app camera uses `0.05 / 100` gives every eye a different depth range than the one your scene was tuned for. Set them from your camera once the session is up, and again if you change them. |
 | Foveation, `framebufferScaleFactor` | Scale the **backing store** yourself | See [§4](#resize-and-quality-scaling). There is no runtime-owned framebuffer to ask for a scale factor; there is your canvas, and you choose how many device pixels it holds. |
 
@@ -192,20 +192,26 @@ camera's transform twice. Flip them together, in one function, or you will flip 
 The runtime's own rule:
 
 ```
-ipdFactor × metersToVirtual × convergenceDiopters × N ≤ 1        (N ≈ 0.5 m, nominal viewing distance)
+ipdFactor × metersToVirtual × convergenceDiopters × N ≤ 1        (N = the display's nominal viewing distance, 0.6 m on desktop panels)
 ```
 
 At `1` the viewer's eyes are parallel on infinitely distant content; **past 1 they diverge**, and
 nobody can fuse that. With a camera rig's defaults (`ipdFactor` 1, `metersToVirtual` 1) it reduces
-to *keep convergence past about 0.5 world units*.
+to *keep convergence past about N world units* (0.6 on a desktop panel).
 
 Which is why **the units your scene is authored in are now load-bearing**. On a camera rig
 `ipdFactor` and `metersToVirtual` are **absolute**, in your world units — a scene built in
 centimetres, or in "1 unit = 1 tile", sails past the comfort limit at every plausible convergence
-and there is no clue in the code that anything is wrong. Either author at metre scale, or set
-`metersToVirtual` to your units-per-metre and leave it there. Nothing in the SDK enforces the rule
-(the runtime clamps its own inputs, once, with a warning); `samples/camera-rig/` prints it live, and
-is the fastest way to develop an intuition for it.
+and there is no clue in the code that anything is wrong. Never rescale the world; set
+`metersToVirtual`: your units-per-metre when the world has a true scale, else `convergence / 2`
+(the subject declared 2 m away). Nothing enforces the rule (neither the SDK nor the runtime clamps
+a rig the page declares); `samples/camera-rig/` prints it live.
+
+That is a **ceiling**. The floor matters as much: **too little depth is a failure too**, and a
+ported world kept far inside the ceiling comes out flat. Converge on the subject, set
+`metersToVirtual` as above, then `ipdFactor` ≈ 1 for an open scene or most of
+`cameraRigComfortFactor(...)` for a bounded one —
+[authoring — Aim for real depth](authoring-inline-3d.md#aim-for-real-depth).
 
 ### Capability gate and fallback
 
@@ -293,7 +299,10 @@ function onFrame(views, layer) {
 }
 
 function replayLastGood() {
-  if (!haveGood) return;             // before the first good frame do NOTHING — not even clear
+  if (!haveGood) {                   // before the first good frame: still PRESENT a frame — an
+    renderer.clear();                // undrawn canvas can drop out of the weave. A cleared frame
+    return;                          // counts (the SDK's viewers draw the mono camera flat here).
+  }
   renderer.clear();
   renderer.setScissorTest(true);
   for (let i = 0; i < 2; i++) {
@@ -313,6 +322,15 @@ frame that cannot draw stereo **repaints the last good one** instead of returnin
 one-frame-stale eye pose is imperceptible; a black frame and a smear are not. The state you replay
 from must be a **copy** of the two matrices per eye — hold the `XRView` and the replay reads
 whatever the next frame wrote into that memory, which is a worse bug than the blink.
+
+**A render-on-demand app draws when the eyes move, too.** An app that draws only when its
+controls or its scene change (most viewers and maps) has one more input in 3D: the viewer's head.
+In `onFrame`, a frame whose views are good is drawn with **those** views even when nothing in the
+scene changed, and so is the first stereo frame. `replayLastGood()` is for frames whose views
+cannot be used: a page that replays the stored pair, or draws nothing, while it is idle shows the
+pair frozen at the eye position it was drawn for (flat, if that was before the eyes were located),
+and it seems to "get 3D" only while the user drags. If a frame is too expensive to draw every
+time, draw when the eye pair has moved past a small threshold.
 
 Note the two halves of the validation are different in kind: `views.length < 2` is the session's
 per-frame **mono fallback** under load, `getViewport()` returning null is a layer that is not
@@ -377,19 +395,48 @@ Two ordering rules around the swap:
 
 ### Resize and quality scaling
 
+Size the store with **`sceneBufferSize`** (core, 1.58.0+), not by hand. Pass it the display info
+once you have it, so each eye gets what a native DisplayXR app renders: **window device px ×
+the runtime's recommended view scale**.
+
 ```js
+import { sceneBufferSize } from '@displayxr/inline3d';
+
+let viewInfo = wall.displayInfo; // 1.59.0+: the last read on this origin, or null (fine)
 function sizeSBS() {
-  const dpr = window.devicePixelRatio || 1;
-  const w = Math.round(canvas.clientWidth * dpr * renderScale);
-  const h = Math.round(canvas.clientHeight * dpr * renderScale);
-  const bufW = woven ? w * 2 : w;                       // DOUBLE-WIDTH while woven, 1:1 in mono
+  const s = sceneBufferSize(canvas, { sbs: woven, viewScale: viewInfo, renderScale });
   const el = renderer.domElement;
-  if (el.width === bufW && el.height === h) return;     // observer fired, geometry didn't move
-  renderer.setSize(bufW, h, false);
-  appCam.aspect = w / h; appCam.updateProjectionMatrix();
-  replayLastGood();                                     // repaint NOW, not next frame
+  if (el.width === s.width && el.height === s.height) return; // observer fired, nothing moved
+  renderer.setSize(s.width, s.height, false);
+  appCam.aspect = s.eyeWidth / s.eyeHeight; appCam.updateProjectionMatrix();
+  replayLastGood();                                           // repaint NOW, not next frame
 }
+woven = true; sizeSBS();               // same task as addScene(), BEFORE its first frame
+const handle = wall.addScene(canvas, onXRFrame, { onResize: sizeSBS /* … */ });
+handle.getDisplayInfo().then((info) => { viewInfo = info; sizeSBS(); }).catch(() => {});
 ```
+
+**Size before the first woven frame.** The store must already be side-by-side when the layer
+delivers its first frame: size it in the same task as `addScene`, never after an `await` or in a
+later `requestAnimationFrame`. A store that is still shaped for flat (1:1 to the box) on those
+frames gives each eye half the scene, which reads as a broken 3D effect for the first moments of
+the app. The SDK checks the shape every stereo frame (1.59.0+): it warns once (`[inline3d] this
+woven scene canvas's store is …`), says in one `console.debug` line how many frames were wrong
+once it is right, and holds `firstWoven` until it is right, so a cover released on `firstWoven`
+hides those frames (capped: `reason: 'store-capped'` four holds in). It never resizes your store.
+A later step from the cached to the live view scale changes resolution only, never the image.
+
+**Why not `clientWidth × devicePixelRatio × 2`.** It is what a tablet forgives and a big panel
+does not. Measured on an 8K panel at 300% scaling (dpr 3, DisplayXR Browser 1.10.6): a full-screen
+canvas sized that way asked for **15360×4320** (66 Mpx). The browser silently shrank the drawing
+buffer to 10861×3054: Chromium caps a WebGL drawing buffer at 5760² px on every platform (no GL limit was hit: MAX_TEXTURE_SIZE was 16384), while
+`canvas.width` still said 15360. `getViewport()` splits `canvas.width`, so each eye was drawn
+off-centre and the panel showed both images in one eye. A native app on the same panel renders
+3840×2160 per view (window × view scale 0.5), a quarter of that: the weave cannot show more.
+`sceneBufferSize` gives exactly that with `viewScale`, and without it caps devicePixelRatio at 2
+and fits the store inside both the GL limits and the browser's area cap (warning once if it had
+to shrink). The SDK's `[inline3d] the browser clamped this canvas's drawing buffer…` console
+warning is this failure: treat it as a bug, not noise.
 
 Two rules, both learned the same way:
 
@@ -427,6 +474,15 @@ Two rules, both learned the same way:
 ## 5. Gaussian splats (Spark)
 
 Splats are the one content type where "render twice" is not free, because a splat renderer sorts.
+
+This section is for a three.js app that keeps Spark in its own scene, next to its meshes. If
+the splat is the whole tile (a viewer, not a game world), use `addSplat()` instead: with
+`engine: 'playcanvas'` it renders every view from one camera with one sort, measured at least
+3.5× cheaper than Spark in two-view stereo on a 1.18M-gaussian photo lift, and it streams large
+scenes ([`playcanvas-adapter.md`](playcanvas-adapter.md)). The repo's `samples/splat/` renders
+that way. A split page, with PlayCanvas drawing the splat on one canvas and three drawing the
+meshes on another stacked over it, is **not** a shortcut: two WebGL contexts share no depth
+buffer, so the splat can never occlude a mesh.
 
 **Spark decides its sort per `render()` call**, keyed on `renderer.info.render.frame` — which
 increments per render, not per animation frame. So a stereo frame is two renders and buys **two
@@ -513,9 +569,10 @@ know:
   *there* and still measured — and it must be `display:none` **before** you register the tile. A
   start screen that fades out on `opacity` and a start screen that is `display:none` are the same
   picture and different weaves.
-- **No `backdrop-filter`** on anything that overlaps a tile, on either generation. It is by
-  definition a function of what is behind it, and what is behind it is the lens-interleaved buffer.
-  A near-solid background (`rgba(16,17,22,.92)`) reads much like a frosted panel.
+- **`backdrop-filter` over a tile only on DisplayXR Browser 0.1.16+**, and never over a whole
+  visible tile. It is by definition a function of what is behind it, and what is behind it is the
+  lens-interleaved buffer; from 0.1.16 the compositor draws the tile mono inside the frost rect.
+  On older browsers a near-solid background (`rgba(16,17,22,.92)`) reads much like a frosted panel.
 - **Never animate the canvas's own transform or size.** Not `transform: scale()`, not a width
   transition, not a CSS `filter`. A woven tile's rect reaches the compositor once per frame and the
   weave is computed for *that* rect; animate the element and the two disagree for the length of the
@@ -573,11 +630,31 @@ Browser, verify:
 6. **No raw-SBS drop when an overlay fades.** Trigger every full-bleed element you have — start
    screen, pause menu, modal — and watch the tile as it appears *and* as it goes. Two squished
    halves for a moment means the element is `opacity:0` rather than `display:none`.
-7. **Resize repaints.** Drag the window, zoom the browser, rotate the display, drag to a
-   different-DPI monitor. Any black flash is the no-op-resize clear from §4.
-8. **Frame rate at your `renderScale`.** Two renders per frame is roughly twice the fragment cost of
+7. **Resize repaints, and depth survives it.** Drag the window, zoom the browser, rotate the
+   display, drag to a different-DPI monitor. Any black flash is the no-op-resize clear from §4.
+   Then widen and narrow the window across every layout breakpoint and enter full screen: the
+   subject must stay on the glass, not sink or pop. A scene that recedes after a resize is a camera
+   rig's convergence lagging the camera; an orbit viewer belongs on a display rig posed from its
+   camera ([which rig](authoring-inline-3d.md#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)).
+8. **No raw pair when the canvas first appears.** Navigate into the screen, several times, with
+   the asset already cached (the fast case is the bad one). Two squeezed halves for up to a second
+   means the canvas was revealed before the browser joined it. Keep a cover over it until
+   `handle.firstWoven` resolves, following the
+   [Woven canvas rules](woven-canvas-rules.md). The same page also shows how to read the
+   browser's `withheld` log line.
+9. **Frame rate at your `renderScale`.** Two renders per frame is roughly twice the fragment cost of
    the flat page. Measure it woven, on the target machine, and tune the backing store — not the
-   pixel ratio.
+   pixel ratio. A slow page still stays in 3D: dropping to 2D and retrying read as the scene leaving
+   and coming back ([rule 11](making-3d-look-right.md)).
+10. **Someone seated, at several positions.** With nobody seated a tracked panel can hand the page
+   two identical views, so a capture taken then shows no depth at all and proves nothing. Measure
+   the pair (an atlas capture, or `inline3d-tools check`) with a viewer seated, then judge by eye at
+   several positions, including well above the panel's centre: a laptop seen from above is the
+   normal case, and a build that looked right straight on lost the subject for a viewer above the
+   centre.
+11. **A fresh browser launch, not only a reload.** Some faults show only on the first page of a
+   freshly launched browser (a canvas joined wrongly at that first page showed each eye the whole
+   side-by-side store), and a reload hides them. Quit the browser, launch it, open the page.
 
 ## 9. Pitfalls register
 
@@ -614,15 +691,19 @@ Consolidated, in the order they tend to bite:
 12. **A rig set this frame drives NEXT frame's views.** Use the attach pattern; never predict the
     camera forward.
 13. **Absolute rig units on a camera rig.** `ipdFactor` and `metersToVirtual` are in *your* world
-    units — `metersToVirtual` is the unit conversion for a scene not authored in metres, not a
-    depth dial. Keep `ipd × m2v × diopters × 0.5` ≤ 1 or the background diverges.
+    units — `metersToVirtual` is world units per real metre: the true conversion, or
+    `convergence / 2` for a world with no true scale. Keep `ipd × m2v × diopters × N` ≤ 1 or the
+    background diverges, and use most of the comfort zone or the scene reads flat
+    ([Aim for real depth](authoring-inline-3d.md#aim-for-real-depth)).
 14. **Reading comfort as a depth meter.** It is not one. Comfort bounds where the depth budget
     *sits* (the background against divergence); the budget itself is
     `(baseline / tan(vFov/2)) × (1/z_near − 1/z_far)`, which convergence cancels out of exactly.
     A scene that weaves but looks **flat** is a budget problem — a 63 mm baseline framing a large
     subject from far away — and comfort will happily report a healthy number while it happens.
-    Do not paper over it by scaling the baseline: a camera rig that needs a scale correction is a
-    scene that wanted a **display rig**, which is scale-invariant by construction.
+    If the content is a subject the user turns, it wanted a **display rig**, which is
+    scale-invariant by construction. If it is a world, apply the camera-rig depth rule
+    ([Aim for real depth](authoring-inline-3d.md#aim-for-real-depth)): it is the scale correction,
+    done on the rig, never by rescaling the world.
 15. **Convergence left at 0.** That is infinity — the entire scene in front of the glass. And in
     first person, convergence to the orbit target is ~0, which is the same mistake from the other
     end.
@@ -641,8 +722,9 @@ Consolidated, in the order they tend to bite:
 20. **A full-bleed overlay sharing the canvas rect.** Hide it with `display:none`, never
     `opacity:0`, and hide it *before* registering the tile — which means activating after the
     splash's fade has actually completed, not when you started it.
-21. **`backdrop-filter` anywhere over a tile.** No z-order model fixes it. Near-solid backgrounds
-    instead.
+21. **`backdrop-filter` over a tile before DisplayXR Browser 0.1.16, or over a whole tile.** No
+    z-order model fixes the old case; 0.1.16+ draws the tile mono inside a partial frost rect.
+    Near-solid backgrounds on older browsers.
 22. **Animating the canvas element itself.** Its rect and its weave disagree for the length of the
     animation. Animate a wrapper or the buffer's contents.
 23. **Picking against an eye camera.** One cursor, one screen, one camera: `appCam`.
@@ -669,3 +751,41 @@ Consolidated, in the order they tend to bite:
     copies each frame to a separate front buffer). And read `keeps=` in the chrome log as a
     CUMULATIVE, throttled counter: the rate is Δcounter/Δt normalised by frame rate, never a count
     of log lines.
+
+27. **Press-and-hold controls release ~120×/s the moment a second finger lands — on one shipping
+    tablet, in every browser.** Not the page, not the SDK, not the DisplayXR browser: the tablet's
+    touch controller, at its default 240 Hz report rate, omits the *first-down* finger from every
+    other report frame while a second finger is held, so Android delivers a well-formed
+    `touchend` + `touchstart` (new identifier) every ~8 ms. A lone motionless finger is fine; the
+    failure is strictly two-finger, which is exactly "hold the jetpack, steer with the other hand".
+    Stock Chrome on the same device does the same. The fix is on the device (report rate 120 Hz;
+    the OEM requirements spec's R9), not in any DisplayXR component — so a game shipping today
+    needs a **tolerance**, and this is the one that works (dfattal/F1000 `164f14a`):
+    - A `touchend`/`touchcancel` on a held control is **provisional**: keep the control engaged
+      and start a ~250 ms timer; a `touchstart` on the same element before it fires is the same
+      finger back — adopt the new `identifier`, cancel the timer, do not re-trigger the press
+      action. A real lift still ends the hold 250 ms later, which is imperceptible.
+    - For a **long-press** gesture, a candidate that vanishes is remembered for the same window,
+      and a finger landing within ~44 px in that window **continues the original press** —
+      original start time, original position — so a dropout costs the countdown nothing.
+    - Keep the window **shorter than your long-press threshold** (250 < 400 ms in F1000), so an
+      ordinary tap can never leave a long press pending long enough to fire.
+    Do not size the window from a version or UA string: the symptom is device-wide, and the
+    tolerance is harmless where the digitizer is healthy.
+
+28. **A fresh woven canvas shows its raw side-by-side pair until the browser joins it.** Measured
+    at 0.4–1.2 s after a same-document navigation. Nothing on the session or the layer says when
+    the join has happened. Never remount the canvas, cover it until `handle.firstWoven` resolves
+    (a hard cut, never a fade), and keep CSS effects off it and its ancestors. The full rules and
+    the reasons for them: [Woven canvas rules](woven-canvas-rules.md).
+
+29. **The glass, a focus or a scale derived from the camera's clip planes.** `near` and `far` are
+    rendering settings the page may move at any moment: a splat viewer sets `far` to 0.01 for
+    moments in its fly mode, and a glass clamped by it dragged the scene into the distance and back.
+    What held: stereo values from the scene's geometry and the camera's position, and the clip
+    planes used for rendering only (`updateRenderState`).
+30. **Temporal accumulation with one history for both eyes.** TAA, an after-image, a temporal
+    denoiser or any pass that blends the previous frame's output now reads the other eye's image,
+    because the eyes are drawn one after the other. Keep one history per eye, or leave the pass off
+    in 3D. An accumulation that stops drawing once it has converged also freezes the eyes while the
+    head moves (the render-on-demand case in [§4](#4-the-render-loop)).

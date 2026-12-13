@@ -1,0 +1,20 @@
+{
+  "name": "displayxr-auto3d",
+  "version": "0.9.7",
+  "sourceCommit": "9ed5fd3ab8a8c3fa2d3ddfce8e35ed5fad210dcc",
+  "sourceSha256": "26373d33ba0a7997052d1f8e0ae48082296ca922483289fe8b1065a005ce6713",
+  "files": {
+    "dist/auto3d-sentinel.js": {
+      "bytes": 26433,
+      "sha256": "7d6fa202075a27c7e9045152d1c6348dcdf3bd7fb139374a92a97f82970908b6"
+    },
+    "dist/auto3d-core.js": {
+      "bytes": 519722,
+      "sha256": "f4cc917e98525720d6bc178b3cc8800a866b4a06492ce5f9dae11beb72ef344f"
+    },
+    "dist/auto3d-dev.js": {
+      "bytes": 549024,
+      "sha256": "3e849237f152c750eb0180dacaf789cb552aeb503ec3c848eeaaac8ab0d783ba"
+    }
+  }
+}

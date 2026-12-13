@@ -9,10 +9,23 @@ will and won't break.
 The **exported** surface of the package entry points:
 
 - `@displayxr/inline3d`
-  - `createInline3D(opts?)`, `startInline3D(canvas, opts?)`
+  - `createInline3D(opts?)`, `startInline3D(canvas, opts?)`, and (1.29) `sharedInline3D(opts?)` —
+    the document's shared manager (the live one, else a new one). What is frozen is the identity
+    contract: the same manager while it is live, a fresh one after `close()`, one creation for
+    concurrent callers, and a page's own `createInline3D()` result is what it returns.
   - the `Inline3D` manager: `addImage`, `addVideo`, `addScene`, `addGlobalOverlay`,
     `removeGlobalOverlay`, `close`, and the `supported` / `session` / `refSpace` / `liveCount` fields
-  - the `TileHandle`: `remove`, `exclude`, `unexclude`, `setViewRig`
+  - the `TileHandle`: `remove`, `exclude`, `unexclude`, `setViewRig`, and (1.10) `firstWoven` /
+    `onFirstWoven` with the `firstWovenHoldMs` option. What is frozen is the **contract**: it
+    settles once, never rejects, and has the `{ woven, confirmed, reason, ms }` shape. `woven: true`
+    means "safe to reveal the canvas". *When* it settles is deliberately not frozen: today it is a
+    worst-case hold (`confirmed: false`), and it moves to the browser's own join report
+    (`confirmed: true`, earlier) where a browser provides one (1.38: `XRDisplayLayer.wovenState`,
+    with the read-only `handle.wovenState` / `withheldReason`). That is a timing change, not a
+    contract change ([proposal](proposals/layer-joined-signal.md)). `rewoven()` is the same
+    contract measured from the call: it settles once, never rejects, same shape; a change of the
+    canvas's CSS size or dpr while pending restarts it, and it settles `'hold-capped'` after at most
+    four holds. The hold length and the cap are timing, not contract.
   - `inline3DAvailable()`, `inline3dOverlaySupported()`, `inline3dOcclusionByDrawOrder()`,
     `inline3dViewRigSupported()`
   - the **`XRViewRigInit` descriptor**: the two `type`s and the meaning, units and ranges of every
@@ -21,7 +34,7 @@ The **exported** surface of the package entry points:
 - `@displayxr/inline3d/three`
   - `EyeCamera` (`.camera`, `.setFromView`, `.setFromMatrices`, `.setLocalFromView`,
     `.setLocalFromMatrices`), `EdgeFeather` (`.render`)
-  - `cameraRigFromCamera(THREE, camera, opts?)`, `displayRig(opts?)`
+  - `cameraRigFromCamera(THREE, camera, opts?)`, `cameraRigFromPose(pose, opts?)` (1.8), `displayRig(opts?)`
 - The declarative `data-inline3d-overlay` attribute contract.
 - The **one buffer contract**: a weaved window is a `<canvas>` whose backing buffer holds
   side-by-side stereo (left eye left half, right eye right half); its CSS box is the shape the
@@ -50,13 +63,48 @@ Deprecated here means *documented as unnecessary*, not scheduled for removal:
 
 ## Explicitly NOT covered (may change without a major bump)
 
-- **The scene subpaths — `@displayxr/inline3d/viewer`, `/splat` and `/model`.**
-  `SceneViewer`, `boundsFromPositions`, `addSplat`, `addModel`, and every option they take are
-  **experimental** and may change in any release. They are shipped inside the 1.x package
-  rather than as a separate one so there is a single version to install and a single CI to keep
-  green — but they are new, they wrap a fast-moving renderer, and freezing their surface now
-  would be guessing. The core entry points above stay frozen regardless; a page that never
+- **The scene subpaths — `@displayxr/inline3d/viewer`, `/splat`, `/splat/playcanvas`, `/splat/rig`,
+  `/model`, `/player`, `/call`, `/call/full` and `/hands`.**
+  `SceneViewer`, `boundsFromPositions`, `addSplat`, `addModel`, `addPlayer`, `addCall`, and every option
+  they take are **experimental** and may change in any release. They are shipped inside the 1.x
+  package rather than as a separate one so there is a single version to install and a single CI
+  to keep green — but they are new, they wrap a fast-moving renderer, and freezing their surface
+  now would be guessing. The core entry points above stay frozen regardless; a page that never
   imports these subpaths is unaffected by anything that happens to them.
+
+  `/player` is in this tier from its first release (not "promoted down" from somewhere less
+  stable): it is `addVideo` plus a paint loop and a transport, so any change to `addVideo`'s
+  buffer contract or to the transport's markup/CSS classes moves it too, and the v1 slice is
+  narrower than its own RFC (`docs/rfcs/0001-media-player.md`) — no `'auto'` format detection
+  and no `opts.group` playback policy. It has since widened, additively: `format: 'tb'`,
+  `fit: 'contain' | 'cover'` and `band` letterboxing. Widening like that does not by itself
+  restart the promotion clock below; changing `format`'s, `fit`'s or `controls`'s existing meaning
+  would.
+
+  `/call` (`addCall`, `mountCall`, `dxrSignaling`, the `SignalingAdapter` seam, `<dxr-call>`),
+  `/call/full` and the CDN bundle `dist/call.js` are in this tier (P1 of
+  `docs/rfcs/0002-video-call.md`; the one-line path of `docs/rfcs/0003-call-developer-experience.md`,
+  phase C1, in 1.29). Things expected to move: the **`dxr-signal/1` protocol** and its reference
+  servers (`signaling/`; the hosted server is the default, and it is frozen only at the C5 gate),
+  the **`hello` wire message** (new optional fields only; `v` bumps only for an incompatible
+  change), the **public surface itself** — RFC 0003 §2 trims it in C2 (the ~45 test helpers leave
+  the entry, options regroup, `accent` → `theme`, `format` event → `display`) after one warning
+  release — and the **`<dxr-call>` attribute set**, which is the string-typed subset of the
+  options and moves with them. The chrome's markup and CSS classes (`dxr-call-*`) are not an API.
+  The DOM event naming (`dxr-call:<event>`, payload in `detail`, bubbling) and the
+  `lift-not-bundled` warning code are meant to survive C2 unchanged. `dist/call.js` is a
+  packaging of these entries and inherits their tier; only its URL shape
+  (`@displayxr/inline3d@<version>/dist/call.js`) is a promise. `peerjsCloud` left the package in
+  1.29 (Decision 12) and is a sample, not an API. The path to stable — and what freezes then —
+  is RFC 0003 §7.
+
+  `/camera` (`openCamera`, `StereoCamera`, `addCameraView`, `capturePhoto`, `record`, the
+  `readJpegStereoMeta` / `readWebmStereoMeta` readers) entered preview in 1.30 (RFC 0003 §4, C2)
+  and is pinned by the same snapshot gate. What is meant to outlive the preview: the captured
+  **file shape** — plain side-by-side with the layout in the name (`_2x1`) and the stereo record
+  inside the file (XMP `dxr:` fields in a JPEG, `DXR_*` Matroska tags in a WebM) — since files
+  outlive SDK versions; its option names and the `CameraView` members may still move. It promotes
+  with `/call` or on its own record (RFC 0003 §7, C5).
 
   `/model` is in this tier for the same reason as the other two, not a lesser one: it is a thin
   wrapper over the SAME `SceneViewer`, so anything that moves the viewer's framing moves meshes
@@ -89,13 +137,23 @@ Deprecated here means *documented as unnecessary*, not scheduled for removal:
   `getPose`, `getSubjectBounds`, `depthOffset`) could be frozen while the framing internals
   behind it stay free to move.
 
-  - They need peers the core does not: `three` (**>=0.180** for `/splat`, which is Spark's own
-    floor — above the package-wide `>=0.150` the `./three` glue asks for) and
-    `@sparkjsdev/spark` (>=2.0). Both are declared **optional**, so the core install is
-    unchanged and only pages importing a viewer subpath pay for them.
+  - They need peers the core does not. `/splat/playcanvas` and `/model` need `playcanvas`.
+    `/splat` (the entry that also carries Spark, the legacy splat engine) needs `three`
+    (**>=0.180**, Spark's own floor — above the package-wide `>=0.150` the `./three` glue asks
+    for) and `@sparkjsdev/spark` (>=2.0) as well. All are declared **optional**, so the core
+    install is unchanged and only pages importing a viewer subpath pay for them.
     npm has no per-export peer range, so the manifest necessarily states the lower bound and an
     install on 0.16x succeeds. `addSplat` therefore checks `THREE.REVISION` itself and throws a
     named error rather than letting the mismatch surface from inside a Spark worker.
+- **The optional depth primitives (1.61.0)** in `./depth` and `./three`: `glassDistance`,
+  `sampleSurfaceByArea` / `sampleSurface`, `orbitDisplayRig`, `onEyesMoved`, `suggestRig` /
+  `suggestSceneRig` / `settleWatch`, `depthUnder` / `depthUnderPoint`, `placeLabel` /
+  `placeSceneLabel`, `rigTransition` / `pageCameraRig` / `rigCameraForm`, `groundLockedRig` /
+  `groundLockProjection`, and their `*_DEFAULTS` constants. They ship inside the frozen entry points
+  but are a preview: option names, return fields and defaults may move in a minor release. The rules
+  they implement (the glass at a third of the distance range, the strict object test, the label lift)
+  came from panel sessions and are not expected to change; their API shape is new. Each is opt-in and
+  applies nothing, so a page that does not call them is unaffected.
 - Anything prefixed `_` (internal), and any field/behavior not listed above.
 - The **browser ↔ display-processor plumbing** the weave rides on (overlay compositing, wish mask,
   the batch weave transport). Web authors never touch it; it is free to evolve. See

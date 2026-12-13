@@ -163,6 +163,7 @@ function installEnv(opts = {}) {
   const { FakeDisplayLayer, created, modes } = makeLayerClass(opts);
   const observers = [];
   const listeners = new Map();
+  let pendingFrame = null;
   const session = {
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());
@@ -172,7 +173,10 @@ function installEnv(opts = {}) {
       listeners.get(type)?.delete(fn);
     },
     requestReferenceSpace: async () => ({}),
-    requestAnimationFrame: () => 1,
+    requestAnimationFrame(cb) {
+      pendingFrame = cb;
+      return 1;
+    },
     end() {},
   };
   Object.defineProperty(globalThis, 'navigator', {
@@ -221,6 +225,16 @@ function installEnv(opts = {}) {
       for (const m of modes) m.isActive = m.modeIndex === i;
       this.fire('renderingmodechange', { modeIndex: i });
     },
+    /**
+     * One stereo session frame: every live layer has delivered its first frame, which is what
+     * the display calls wait for (test/display-reads.test.mjs pins that wait).
+     */
+    async stereoFrame() {
+      const cb = pendingFrame;
+      pendingFrame = null;
+      if (cb) cb(0, { getViewerPose: () => ({ views: [{ eye: 'left' }, { eye: 'right' }] }) });
+      await flush();
+    },
     intersect(el, isIntersecting) {
       for (const o of observers) o.cb([{ target: el, isIntersecting }]);
     },
@@ -263,7 +277,8 @@ const { createInline3D, inline3dDisplayModesSupported, inline3dUndockSupported, 
 const CAM_RIG = { type: 'camera', position: { x: 0, y: 0, z: 0 }, verticalFov: 0.8, ipdFactor: 2, parallaxFactor: 2 };
 
 /**
- * A live, non-lazy wall with one scene window whose first mode read has already landed.
+ * A live, non-lazy wall with one scene window whose layer has delivered its first frame and
+ * whose first mode read has already landed.
  *
  * `wallOpts` reaches `createInline3D`. Two tests below pass `{modeSwitch:{enabled:false}}`: they
  * assert that a REQUEST touches no rig, which is the structural invariant of this file, and the
@@ -274,7 +289,7 @@ async function makeWall(env, opts = {}, wallOpts = {}) {
   const wall = await createInline3D({ lazy: false, autoChrome: false, ...wallOpts });
   const canvas = makeCanvas();
   const handle = wall.addScene(canvas, () => {}, opts);
-  await flush();
+  await env.stereoFrame();
   return { wall, handle, canvas, layer: env.created[0] };
 }
 
@@ -370,8 +385,33 @@ test('a display-mode call with no live layer rejects and says WHY (lazy tile off
   const canvas = makeCanvas();
   const handle = wall.addScene(canvas, () => {});
   assert.equal(env.created.length, 0, 'a lazy tile has no layer until it intersects');
+  // Asked before the observer's first report: it waits for the report rather than failing...
+  const modes = handle.getRenderingModes().catch((e) => e);
+  await flush();
+  // ...and the report says off screen: no layer, so it rejects and says why.
+  env.intersect(canvas, false);
+  assert.match(String((await modes).message), /live weave layer/);
+  // Once the observer has reported, a call with no layer rejects at once, as before.
   await assert.rejects(() => handle.getRenderingModes(), /live weave layer/);
   await assert.rejects(() => wall.getDisplayInfo(), /live weave layer/);
+  wall.close();
+});
+
+test('lazy mode: getDisplayInfo() right after addScene, in the same task, waits for the layer the first report builds (tools template, web#357)', async () => {
+  const env = installEnv();
+  const wall = await createInline3D({ lazy: true, autoChrome: false });
+  const canvas = makeCanvas();
+  const handle = wall.addScene(canvas, () => {});
+  const info = handle.getDisplayInfo(); // the porting guide's §4 call site
+  let settled = false;
+  info.then(() => (settled = true), () => (settled = true));
+  await flush();
+  assert.equal(settled, false, 'not rejected while the layer is about to exist');
+  env.intersect(canvas, true); // on screen: the layer is built
+  assert.equal(env.created.length, 1);
+  await env.stereoFrame(); // its first frame releases the read
+  const r = await info;
+  assert.ok(r && r.recommendedViewScaleX > 0, 'the real answer, not a rejection');
   wall.close();
 });
 
@@ -463,7 +503,7 @@ test('EVERY window collapses, not just the one that was asked — the mode is th
   const wall = await createInline3D({ lazy: false, autoChrome: false });
   const a = wall.addScene(makeCanvas(), () => {});
   const b = wall.addScene(makeCanvas(), () => {});
-  await flush();
+  await env.stereoFrame();
   a.setViewRig({ ...CAM_RIG });
   b.setViewRig({ ...CAM_RIG });
   await quietInfo(async () => {
@@ -481,7 +521,7 @@ test('a lazy tile that rebuilds its layer while flat comes back FLAT, not in 3D'
   const canvas = makeCanvas();
   const handle = wall.addScene(canvas, () => {});
   env.intersect(canvas, true);
-  await flush();
+  await env.stereoFrame();
   handle.setViewRig(CAM_RIG);
   await quietInfo(async () => {
     env.goActive(0);
@@ -505,7 +545,7 @@ test('a page that OPENS with a 1-view mode already active is collapsed by the fi
   let layer;
   await quietInfo(async () => {
     wall.addScene(makeCanvas(), () => {}, { virtualDisplayHeight: 0.4 });
-    await flush();
+    await env.stereoFrame();
     layer = env.created[0];
   });
   assert.equal(wall.stereoCollapsed, true, 'no event ever fired — the first mode read is the source');
@@ -745,4 +785,34 @@ test('undockUrl builds the v=1 protocol URL, percent-encoded and with no vh', ()
   assert.match(url, /v=1/);
   assert.ok(!/[?&]vh=/.test(url), 'vh is deliberately never sent — it disables the viewer auto-fit');
   installEnv();
+});
+
+// ── runtime ADR-046 Amendment 4: the tile handle forwards the cursor depth to its live layer ──
+
+test('handle.setCursorDepth / getCursorDepthSupport forward to the LIVE layer; no layer or no API → false / "none"', async () => {
+  const env = installEnv();
+  const { handle, layer } = await quietInfo(() => makeWall(env));
+  // A browser without the Amendment 4 methods: nothing to forward to.
+  assert.equal(handle.setCursorDepth({ u: 0.5, v: 0.5, disparityPx: -4 }), false);
+  assert.equal(await handle.getCursorDepthSupport(), 'none');
+  // With them (on this layer instance):
+  const calls = [];
+  layer.setCursorDepth = (...a) => calls.push(a);
+  layer.getCursorDepthSupport = async () => 'runtime';
+  assert.equal(handle.setCursorDepth({ u: 0.25, v: 0.5, disparityPx: -4 }), true);
+  assert.equal(handle.setCursorDepth(null), true);
+  assert.equal(handle.setCursorDepth(), true);
+  assert.deepEqual(calls, [[{ u: 0.25, v: 0.5, disparityPx: -4 }], [], []], 'null / nothing → the no-argument withdrawal');
+  assert.equal(await handle.getCursorDepthSupport(), 'runtime');
+  layer.getCursorDepthSupport = async () => 'something-new';
+  assert.equal(await handle.getCursorDepthSupport(), 'none', 'anything but "runtime" is "none"');
+  layer.getCursorDepthSupport = () => Promise.reject(new Error('gone'));
+  assert.equal(await handle.getCursorDepthSupport(), 'none', 'never rejects');
+  layer.setCursorDepth = () => {
+    throw new Error('closed');
+  };
+  assert.equal(handle.setCursorDepth({ u: 0, v: 0 }), false, 'never throws');
+  handle.remove();
+  assert.equal(handle.setCursorDepth({ u: 0, v: 0 }), false, 'no live layer');
+  assert.equal(await handle.getCursorDepthSupport(), 'none');
 });

@@ -1,0 +1,452 @@
+// Per-sender video codec (call/codec.js) and the outbound quality report (wire.js). Pinned here:
+//  - negotiation keeps H.264 negotiable: right after AV1, packetization-mode=1 first, in both the
+//    setCodecPreferences order and the SDP-munging fallback; VP9 stays first (the default sent);
+//  - the 'auto' rule's truth table — (a) H.264 negotiated, (b) H.264 hardware at this size,
+//    (c) VP9 not hardware — and the forced choices;
+//  - tuneSenders: sets `encodings[0].codec` + the H.264 budget only when the rule fires, explicit
+//    VP9 otherwise (where negotiated), and never throws where the engine ignores or refuses the codec;
+//  - the encode watchdog: an H.264 sender that encodes no frame while it could falls back to VP9,
+//    and H.264 is never tried again by that transport;
+//  - quality.out: the camera's outbound-rtp is picked by mid, never the idle content sender's.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { preferVideoCodecs, sortCodecCapabilities, videoCodecOrder, VIDEO_CODEC_ORDER } from '../js/call/sdp.js';
+import { decideSendCodec, findCodec, bitrateForCodec, encodingConfig, normalizeVideoCodec, queryEncoding, H264_BITRATE_FACTOR, watchEncode, canEncode, framesEncodedOf, isAndroid, ENCODE_WATCH_MS } from '../js/call/codec.js';
+import { MeshTransport } from '../js/call/transport.js';
+import { maxBitrateKbps, outboundVideoQuality } from '../js/call/wire.js';
+import { normalizeCallOptions } from '../js/call/options.js';
+
+// ── negotiation order ────────────────────────────────────────────────────────────────────────
+
+const H264_PM0 = 'level-asymmetry-allowed=1;packetization-mode=0;profile-level-id=42e01f';
+const H264_PM1 = 'level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f';
+
+test('setCodecPreferences order: VP9 > VP8 > AV1 > H.264 (packetization-mode=1 first), then the rest', () => {
+  assert.deepEqual([...VIDEO_CODEC_ORDER], ['VP9', 'VP8', 'AV1', 'H264']);
+  const caps = [
+    { mimeType: 'video/H264', sdpFmtpLine: H264_PM0 },
+    { mimeType: 'video/rtx' },
+    { mimeType: 'video/H264', sdpFmtpLine: H264_PM1 },
+    { mimeType: 'video/VP8' },
+    { mimeType: 'video/red' },
+    { mimeType: 'video/AV1' },
+    { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+  ].map((c, i) => ({ ...c, i }));
+  const sorted = sortCodecCapabilities(caps).map((c) => c.i);
+  assert.deepEqual(sorted, [6, 3, 5, 2, 0, 1, 4]);
+});
+
+test('SDP munging: H.264 negotiable right after AV1, mode 1 before mode 0, each with its RTX', () => {
+  const sdp = [
+    'v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 102 103 106 107 96 97 98 99 45 116',
+    'a=rtpmap:102 H264/90000',
+    `a=fmtp:102 ${H264_PM0}`,
+    'a=rtpmap:103 rtx/90000',
+    'a=fmtp:103 apt=102',
+    'a=rtpmap:106 H264/90000',
+    `a=fmtp:106 ${H264_PM1}`,
+    'a=rtpmap:107 rtx/90000',
+    'a=fmtp:107 apt=106',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:97 rtx/90000',
+    'a=fmtp:97 apt=96',
+    'a=rtpmap:98 VP9/90000',
+    'a=rtpmap:99 rtx/90000',
+    'a=fmtp:99 apt=98',
+    'a=rtpmap:45 AV1/90000',
+    'a=rtpmap:116 red/90000',
+    '',
+  ].join('\r\n');
+  const out = preferVideoCodecs(sdp);
+  assert.equal(out.split('\r\n')[1], 'm=video 9 UDP/TLS/RTP/SAVPF 98 99 96 97 45 106 107 102 103 116');
+  assert.deepEqual(videoCodecOrder(out).slice(0, 6), ['VP9', 'RTX', 'VP8', 'RTX', 'AV1', 'H264']);
+});
+
+// ── the rule ─────────────────────────────────────────────────────────────────────────────────
+
+const NEG = [
+  { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+  { mimeType: 'video/VP8' },
+  { mimeType: 'video/H264', sdpFmtpLine: H264_PM0 },
+  { mimeType: 'video/H264', sdpFmtpLine: H264_PM1 },
+  { mimeType: 'video/rtx', sdpFmtpLine: 'apt=98' },
+];
+const NO_H264 = NEG.filter((c) => c.mimeType !== 'video/H264');
+const HW = { supported: true, powerEfficient: true };
+const SW = { supported: true, powerEfficient: false };
+const NO = { supported: false, powerEfficient: false };
+
+test("'auto' truth table: H.264 only when (a) negotiated, (b) hardware, (c) VP9 is not", () => {
+  const rows = [
+    // codecs, h264, vp9, expected
+    // Not H.264 = VP9 set explicitly (it was negotiated), never the negotiated default.
+    [NEG, HW, SW, 'H264'], // the Android sender
+    [NO_H264, HW, SW, 'VP9'], // (a) far end cannot decode H.264
+    [NEG, SW, SW, 'VP9'], // (b) software H.264 (desktop with OpenH264 off: not even supported)
+    [NEG, NO, SW, 'VP9'], // (b) not supported
+    [NEG, { supported: false, powerEfficient: true }, SW, 'VP9'], // (b) needs BOTH flags
+    [NEG, null, SW, 'VP9'], // (b) unknown (no mediaCapabilities, query threw)
+    [NEG, HW, HW, 'VP9'], // (c) hardware VP9 here: keep VP9
+    [NEG, HW, null, 'VP9'], // (c) unknown: keep VP9
+    [NEG.filter((c) => c.mimeType !== 'video/VP9'), HW, HW, null], // no VP9 negotiated: the negotiated default
+  ];
+  for (const [codecs, h264, vp9, want] of rows) {
+    assert.equal(decideSendCodec({ pref: 'auto', codecs, h264, vp9, android: true }), want, JSON.stringify({ h: !!codecs.find((c) => c.mimeType === 'video/H264'), h264, vp9 }));
+  }
+  // (0) Not Android: never H.264 by 'auto', even where encodingInfo promises hardware (Chrome on
+  // macOS: VideoToolbox says powerEfficient and then encodes nothing).
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: NEG, h264: HW, vp9: SW }), 'VP9');
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: NEG, h264: HW, vp9: SW, android: false }), 'VP9');
+  // After the watchdog saw H.264 fail here: VP9 even where the rule would pick H.264.
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: NEG, h264: HW, vp9: SW, h264Failed: true, android: true }), 'VP9');
+});
+
+test('forced videoCodec: that codec when negotiated, else the default; bad values read as auto', () => {
+  assert.equal(decideSendCodec({ pref: 'h264', codecs: NEG }), 'H264');
+  assert.equal(decideSendCodec({ pref: 'h264', codecs: NO_H264 }), 'VP9');
+  assert.equal(decideSendCodec({ pref: 'h264', codecs: NEG, h264Failed: true }), 'VP9', 'a failed H.264 encoder is not forced back');
+  assert.equal(decideSendCodec({ pref: 'vp8', codecs: NEG }), 'VP8');
+  assert.equal(decideSendCodec({ pref: 'vp9', codecs: NEG, h264: HW, vp9: SW }), 'VP9', 'forced VP9 beats the rule');
+  assert.equal(decideSendCodec({ pref: 'vp9', codecs: [] }), null);
+  assert.equal(decideSendCodec({ pref: 'vp8', codecs: [{ mimeType: 'video/H264', sdpFmtpLine: H264_PM1 }] }), null);
+  assert.equal(normalizeVideoCodec('H264'), 'h264');
+  assert.equal(normalizeVideoCodec('hevc'), 'auto');
+  assert.equal(normalizeVideoCodec(undefined), 'auto');
+  assert.equal(normalizeCallOptions({}).videoCodec, 'auto');
+  assert.equal(normalizeCallOptions({ videoCodec: 'vp8' }).videoCodec, 'vp8');
+});
+
+test('findCodec: packetization-mode=1 H.264, profile-0 VP9', () => {
+  assert.equal(findCodec(NEG, 'H264').sdpFmtpLine, H264_PM1);
+  assert.equal(findCodec([{ mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=2' }, { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' }], 'vp9').sdpFmtpLine, 'profile-id=0');
+  assert.equal(findCodec(NEG, 'AV1'), null);
+});
+
+test('bitrate: H.264 gets the VP9 budget ×1.4; every other codec the budget as is', () => {
+  assert.equal(H264_BITRATE_FACTOR, 1.4);
+  assert.equal(bitrateForCodec(6000, 'video/H264'), 8400);
+  assert.equal(bitrateForCodec(6000, 'video/VP9'), 6000);
+  assert.equal(bitrateForCodec(6000, null), 6000);
+});
+
+test('encodingInfo: the fmtp rides on the content type; a bad size or a throw is unknown (null)', async () => {
+  const cfg = encodingConfig(findCodec(NEG, 'H264'), { width: 2560, height: 720, framerate: 30, bitrate: 8400000 });
+  assert.deepEqual(cfg, { type: 'webrtc', video: { contentType: `video/H264;${H264_PM1}`, width: 2560, height: 720, bitrate: 8400000, framerate: 30 } });
+  const mc = { encodingInfo: async () => ({ supported: true, powerEfficient: true, smooth: true }) };
+  assert.deepEqual(await queryEncoding(mc, NEG[0], { width: 1280, height: 720, framerate: 30, bitrate: 1e6 }), HW);
+  assert.equal(await queryEncoding(mc, NEG[0], { width: 0, height: 0, framerate: 30, bitrate: 1e6 }), null);
+  assert.equal(await queryEncoding({ encodingInfo: async () => { throw new TypeError('x'); } }, NEG[0], { width: 1, height: 1, framerate: 1, bitrate: 1 }), null);
+  assert.equal(await queryEncoding(null, NEG[0], { width: 1, height: 1, framerate: 1, bitrate: 1 }), null);
+});
+
+// ── tuneSenders with a fake sender ───────────────────────────────────────────────────────────
+
+/** A sender that behaves like Chromium's: a transaction per getParameters, codecs, optional codec support. */
+function fakeSender({ codecs = NEG, width = 2560, height = 720, frameRate = 30, codecField = true, refuseCodec = false } = {}) {
+  return {
+    track: { kind: 'video', getSettings: () => ({ width, height, frameRate }) },
+    params: { encodings: [{}], codecs },
+    sets: [],
+    getParameters() {
+      return { ...this.params, encodings: this.params.encodings.map((e) => ({ ...e })) };
+    },
+    async setParameters(p) {
+      if (refuseCodec && p.encodings[0].codec) throw new DOMException('codec not supported', 'InvalidModificationError');
+      const enc = p.encodings.map((e) => {
+        const c = { ...e };
+        if (!codecField) delete c.codec; // an engine that does not know the member drops it
+        return c;
+      });
+      this.params = { ...p, encodings: enc };
+      this.sets.push(enc[0]);
+    },
+  };
+}
+
+function meshWith(sender, { videoCodec, mc, android = true } = {}) {
+  const t = new MeshTransport({ signaling: {}, id: 'a', videoCodec, mediaCapabilities: mc, android, RTCPeerConnection: class {} });
+  const pc = { getSenders: () => [sender], getTransceivers: () => [] };
+  t.peers.set('b', { id: 'b', pc });
+  t.sendFormat = 'sbs';
+  return t;
+}
+
+/** mediaCapabilities with fixed answers per codec, recording each query. */
+function fakeMC(answers) {
+  const calls = [];
+  return {
+    calls,
+    async encodingInfo(cfg) {
+      calls.push(cfg.video);
+      const name = cfg.video.contentType.split(';')[0].split('/')[1].toUpperCase();
+      return answers[name] || NO;
+    },
+  };
+}
+
+const SBS1 = maxBitrateKbps('sbs', 1);
+
+test('tuneSenders: an Android-like sender (HW H.264, SW VP9) encodes H.264 with the H.264 budget', async () => {
+  const s = fakeSender();
+  const mc = fakeMC({ H264: HW, VP9: SW });
+  await meshWith(s, { mc }).tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H264');
+  assert.equal(s.params.encodings[0].codec.sdpFmtpLine, H264_PM1);
+  assert.equal(s.params.encodings[0].maxBitrate, Math.round(SBS1 * 1.4) * 1000);
+  assert.equal(s.params.degradationPreference, 'maintain-resolution');
+  // Asked at the real send size, with the H.264 bitrate.
+  assert.equal(mc.calls[0].width, 2560);
+  assert.equal(mc.calls[0].height, 720);
+  assert.equal(mc.calls[0].bitrate, Math.round(SBS1 * 1.4) * 1000);
+});
+
+test('tuneSenders: hardware VP9, software H.264, or no H.264 negotiated → explicit VP9, VP9 budget', async () => {
+  for (const [s, answers] of [
+    [fakeSender(), { H264: HW, VP9: HW }],
+    [fakeSender(), { H264: SW, VP9: SW }],
+    [fakeSender({ codecs: NO_H264 }), { H264: HW, VP9: SW }],
+  ]) {
+    await meshWith(s, { mc: fakeMC(answers) }).tuneSenders();
+    assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9');
+    assert.equal(s.params.encodings[0].codec.sdpFmtpLine, 'profile-id=0');
+    assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+  }
+  // No mediaCapabilities at all: unknown, VP9 kept (explicitly).
+  const s = fakeSender();
+  await meshWith(s, { mc: null }).tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9');
+  // VP9 not negotiated (a VP8-only far end): no codec set, the negotiated default.
+  const v8 = fakeSender({ codecs: [{ mimeType: 'video/VP8' }, { mimeType: 'video/H264', sdpFmtpLine: H264_PM1 }] });
+  await meshWith(v8, { mc: fakeMC({ H264: SW, VP9: SW }) }).tuneSenders();
+  assert.equal(v8.params.encodings[0].codec, undefined);
+});
+
+test('tuneSenders: a new send size re-evaluates (H.264 → back to the default)', async () => {
+  const s = fakeSender();
+  const mc = { async encodingInfo(cfg) { return cfg.video.contentType.startsWith('video/H264') ? (cfg.video.width >= 2560 ? HW : SW) : SW; } };
+  const t = meshWith(s, { mc });
+  await t.tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H264');
+  s.track = { kind: 'video', getSettings: () => ({ width: 1280, height: 720, frameRate: 30 }) }; // replaceTrack
+  await t.tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9', 'back to VP9');
+  assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+});
+
+test('tuneSenders: a desktop sender (not Android) stays on VP9 and never asks mediaCapabilities', async () => {
+  const s = fakeSender();
+  const mc = fakeMC({ H264: HW, VP9: SW }); // what Chrome on macOS answers
+  await meshWith(s, { mc, android: false }).tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9');
+  assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+  assert.equal(mc.calls.length, 0);
+});
+
+test('isAndroid: userAgentData.platform first, else the user agent', () => {
+  assert.equal(isAndroid({ userAgentData: { platform: 'Android' }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), true, 'request desktop site');
+  assert.equal(isAndroid({ userAgentData: { platform: 'macOS' }, userAgent: '' }), false);
+  assert.equal(isAndroid({ userAgent: 'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 Chrome/158.0.0.0 Mobile Safari/537.36' }), true);
+  assert.equal(isAndroid({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) HeadlessChrome/158.0.0.0' }), false);
+  assert.equal(isAndroid(null), false);
+});
+
+test("tuneSenders: forced 'vp8' sets VP8 without asking mediaCapabilities", async () => {
+  const s = fakeSender();
+  const mc = fakeMC({ H264: HW, VP9: SW });
+  await meshWith(s, { videoCodec: 'vp8', mc }).tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP8');
+  assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+  assert.equal(mc.calls.length, 0);
+});
+
+test('tuneSenders: an engine without encodings[].codec, or one that refuses it, keeps the default and the VP9 budget; never throws', async () => {
+  const silent = fakeSender({ codecField: false });
+  const t1 = meshWith(silent, { mc: fakeMC({ H264: HW, VP9: SW }) });
+  await t1.tuneSenders();
+  assert.equal(silent.params.encodings[0].codec, undefined);
+  assert.equal(silent.params.encodings[0].maxBitrate, SBS1 * 1000, 'budget put back');
+  assert.equal(t1._codecUnsupported, true);
+  const refusing = fakeSender({ refuseCodec: true });
+  const t2 = meshWith(refusing, { videoCodec: 'h264' });
+  await t2.tuneSenders();
+  assert.equal(refusing.params.encodings[0].codec, undefined);
+  assert.equal(refusing.params.encodings[0].maxBitrate, SBS1 * 1000);
+  // A sender whose parameters carry no codecs list (older engines): untouched codec, budget set.
+  const bare = fakeSender({ codecs: null });
+  await meshWith(bare, { videoCodec: 'h264' }).tuneSenders();
+  assert.equal(bare.params.encodings[0].codec, undefined);
+  assert.equal(bare.params.encodings[0].maxBitrate, SBS1 * 1000);
+});
+
+// ── the encode watchdog ──────────────────────────────────────────────────────────────────────
+
+test('watchEncode: frames moving = fine; none for the window while it could encode = fall back', () => {
+  const W = ENCODE_WATCH_MS;
+  // First sample sets the baseline (unknown at the switch); it is never a verdict by itself.
+  let r = watchEncode({ frames: null, progressAt: 0 }, { now: W + 500, framesEncoded: 38, encodable: true });
+  assert.deepEqual(r, { w: { frames: 38, progressAt: 0 }, fallback: null });
+  // Stuck at 38 (headless macOS: VideoToolbox H.264 never emits a frame) → fall back.
+  r = watchEncode(r.w, { now: W + 1500, framesEncoded: 38, encodable: true });
+  assert.match(r.fallback, /no frame encoded in \d+ ms \(framesEncoded 38\)/);
+  // Encoding: progress moves the clock; a stall shorter than the window is tolerated.
+  r = watchEncode({ frames: 10, progressAt: 0 }, { now: 1000, framesEncoded: 40, encodable: true });
+  assert.deepEqual(r, { w: { frames: 40, progressAt: 1000 }, fallback: null });
+  r = watchEncode(r.w, { now: 1000 + W - 1, framesEncoded: 40, encodable: true });
+  assert.equal(r.fallback, null);
+  r = watchEncode(r.w, { now: 1000 + W, framesEncoded: 40, encodable: true });
+  assert.ok(r.fallback);
+  // No stats at all for the whole window counts as no progress.
+  r = watchEncode({ frames: 5, progressAt: 0 }, { now: W, framesEncoded: null, encodable: true });
+  assert.match(r.fallback, /framesEncoded n\/a/);
+  // A sender that cannot encode (muted / disabled track, pair down) never accrues: the clock restarts.
+  r = watchEncode({ frames: 5, progressAt: 0 }, { now: 10 * W, framesEncoded: 5, encodable: false });
+  assert.deepEqual(r, { w: { frames: 5, progressAt: 10 * W }, fallback: null });
+  r = watchEncode(r.w, { now: 10 * W + W - 1, framesEncoded: 5, encodable: true });
+  assert.equal(r.fallback, null);
+  // A lower count is a new stream: re-baseline, not a stall.
+  r = watchEncode({ frames: 900, progressAt: 0 }, { now: W * 2, framesEncoded: 3, encodable: true });
+  assert.deepEqual(r, { w: { frames: 3, progressAt: W * 2 }, fallback: null });
+});
+
+test('canEncode: live, enabled, unmuted track on a connected pair', () => {
+  const live = { readyState: 'live', enabled: true, muted: false };
+  assert.equal(canEncode(live, true), true);
+  assert.equal(canEncode(live, false), false, 'pair not connected: the engine pauses the encoder');
+  assert.equal(canEncode({ ...live, enabled: false }, true), false);
+  assert.equal(canEncode({ ...live, muted: true }, true), false);
+  assert.equal(canEncode({ ...live, readyState: 'ended' }, true), false);
+  assert.equal(canEncode(null, true), false);
+  assert.equal(canEncode({ kind: 'video' }, true), true, 'fields an engine does not report do not block');
+});
+
+test('framesEncodedOf: the outbound video stream of a sender report', () => {
+  const rep = (rows) => ({ forEach: (fn) => rows.forEach(fn) });
+  assert.equal(framesEncodedOf(rep([{ type: 'outbound-rtp', kind: 'video', framesEncoded: 12 }, { type: 'outbound-rtp', kind: 'audio' }, { type: 'codec' }])), 12);
+  assert.equal(framesEncodedOf(rep([{ type: 'outbound-rtp', kind: 'video' }])), null);
+  assert.equal(framesEncodedOf(null), null);
+});
+
+/** A sender whose outbound-rtp reports `frames()` encoded frames. */
+function statsSender(frames, opts) {
+  const s = fakeSender(opts);
+  s.track = { kind: 'video', readyState: 'live', enabled: true, muted: false, getSettings: () => ({ width: 2560, height: 720, frameRate: 30 }) };
+  s.getStats = async () => ({ forEach: (fn) => [{ type: 'outbound-rtp', kind: 'video', framesEncoded: frames() }].forEach(fn) });
+  return s;
+}
+
+test('watchdog: an H.264 sender that encodes nothing falls back to VP9 (logged, sticky); one that encodes stays', async () => {
+  const logs = [];
+  const stuck = statsSender(() => 0);
+  const t = meshWith(stuck, { mc: fakeMC({ H264: HW, VP9: SW }) });
+  t.log = (tag, o) => logs.push([tag, o]);
+  t.peers.get('b').state = 'connected';
+  await t.tuneSenders();
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/H264');
+  assert.ok(t._encWatch.has(stuck) && t._encTimer, 'watched, timer armed');
+  const t0 = Date.now();
+  await t._checkEncoders(t0 + 1000); // baseline 0, inside the window
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/H264');
+  await t._checkEncoders(t0 + 3000); // still 0 after the window
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/VP9', 'back on VP9');
+  assert.equal(stuck.params.encodings[0].maxBitrate, SBS1 * 1000, 'with the VP9 budget');
+  const fb = logs.find(([tag]) => tag === 'send-codec-fallback');
+  assert.ok(fb, 'send-codec-fallback logged');
+  assert.equal(fb[1].slot, 'camera');
+  assert.match(fb[1].reason, /no frame encoded/);
+  assert.equal(t._h264Failed, true);
+  assert.equal(t._encWatch.size, 0);
+  assert.equal(t._encTimer, null, 'timer stops when nothing is watched');
+  // Sticky: a later re-tune (new size, peer joins) does not try H.264 again.
+  await t.tuneSenders();
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/VP9');
+
+  let n = 0;
+  const good = statsSender(() => (n += 30));
+  const t2 = meshWith(good, { mc: fakeMC({ H264: HW, VP9: SW }) });
+  t2.peers.get('b').state = 'connected';
+  await t2.tuneSenders();
+  const t1 = Date.now();
+  for (let i = 1; i <= 6; i++) await t2._checkEncoders(t1 + i * 1000);
+  assert.equal(good.params.encodings[0].codec.mimeType, 'video/H264', 'encoding: stays on H.264');
+  assert.equal(t2._h264Failed, false);
+  clearInterval(t2._encTimer);
+});
+
+test('watchdog: a muted track or a pair that is not connected is never a stall', async () => {
+  const s = statsSender(() => 0);
+  const t = meshWith(s, { mc: fakeMC({ H264: HW, VP9: SW }) });
+  t.peers.get('b').state = 'reconnecting';
+  await t.tuneSenders();
+  const t0 = Date.now();
+  for (let i = 1; i <= 6; i++) await t._checkEncoders(t0 + i * 1000);
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H264', 'pair down: no verdict');
+  t.peers.get('b').state = 'connected';
+  s.track.muted = true;
+  for (let i = 7; i <= 12; i++) await t._checkEncoders(t0 + i * 1000);
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H264', 'muted source: no verdict');
+  assert.equal(t._h264Failed, false);
+  clearInterval(t._encTimer);
+});
+
+// ── quality.out from a recorded outbound-rtp ─────────────────────────────────────────────────
+
+// Trimmed from a real getStats() of a pair that negotiated the content transceiver: the camera
+// (mid 1) is sending; the content sender (mid 3) exists but has no track. Map order puts the idle
+// content report LAST, which is what the old "last one wins" loop reported (0×0, 0 fps, no encoder).
+function recordedReport(t = 10000, bytes = 5_000_000) {
+  const rows = [
+    { id: 'COT01_98_profile-id=0', type: 'codec', mimeType: 'video/VP9', payloadType: 98, sdpFmtpLine: 'profile-id=0', timestamp: t },
+    { id: 'COT01_106_level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f', type: 'codec', mimeType: 'video/H264', payloadType: 106, timestamp: t },
+    { id: 'SV2', type: 'media-source', kind: 'video', trackIdentifier: 'cam-track-1', width: 2560, height: 720, framesPerSecond: 30, timestamp: t },
+    {
+      id: 'OT01V1234',
+      type: 'outbound-rtp',
+      kind: 'video',
+      mid: '1',
+      ssrc: 1234,
+      mediaSourceId: 'SV2',
+      codecId: 'COT01_106_level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+      bytesSent: bytes,
+      framesEncoded: 900,
+      frameWidth: 2560,
+      frameHeight: 720,
+      framesPerSecond: 30,
+      qualityLimitationReason: 'none',
+      encoderImplementation: 'MediaCodecVideoEncoder',
+      powerEfficientEncoder: true,
+      timestamp: t,
+    },
+    { id: 'OT01V5678', type: 'outbound-rtp', kind: 'video', mid: '3', ssrc: 5678, bytesSent: 1200, framesEncoded: 0, qualityLimitationReason: 'none', timestamp: t },
+  ];
+  const m = new Map(rows.map((r) => [r.id, r]));
+  return { forEach: (fn) => m.forEach((v) => fn(v)), get: (id) => m.get(id) };
+}
+
+test('quality.out: the camera outbound-rtp by mid, with codec, size, fps, encoder, powerEfficient, kbps', () => {
+  const first = outboundVideoQuality(recordedReport(10000, 5_000_000), { mid: '1' });
+  assert.deepEqual(first.out, {
+    width: 2560,
+    height: 720,
+    fps: 30,
+    codec: 'video/H264',
+    kbps: null,
+    limitation: 'none',
+    encoder: 'MediaCodecVideoEncoder',
+    powerEfficient: true,
+  });
+  const second = outboundVideoQuality(recordedReport(12000, 6_000_000), { mid: '1', prev: first.prev });
+  assert.equal(second.out.kbps, 4000); // 1 MB in 2 s
+});
+
+test('quality.out: without a mid, the idle content sender is never picked (most frames encoded wins)', () => {
+  const r = outboundVideoQuality(recordedReport(), {});
+  assert.equal(r.out.width, 2560);
+  assert.equal(r.out.encoder, 'MediaCodecVideoEncoder');
+  // Excluding the camera's own track (as if it were the content one) leaves only the idle sender.
+  const ex = outboundVideoQuality(recordedReport(), { excludeTrackIds: new Set(['cam-track-1']) });
+  assert.equal(ex.out.width, 0);
+  assert.equal(ex.out.powerEfficient, null);
+  assert.deepEqual(outboundVideoQuality({ forEach() {}, get() {} }, {}), { out: null, prev: null });
+});
