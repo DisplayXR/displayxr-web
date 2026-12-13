@@ -284,8 +284,9 @@ docs/
                            events, headless, theming, React, self-hosting, troubleshooting
   proposals/               browser-side asks the SDK is waiting on
 tools/
-  local-open/         Windows helper: double-clicked HTML is served on 127.0.0.1 so
-                      DisplayXR can acquire an inline-3d session (file:// cannot)
+  local-open/         Windows helper: double-clicked HTML in a project is served on
+                      <token>.localhost so DisplayXR can acquire an inline-3d session
+                      (file:// cannot)
 ```
 
 ## The inline-3D model (under the SDK)
@@ -309,8 +310,9 @@ Loading over `file://` is fine for pure-2D, but WebXR requires a **secure contex
 weave never starts.
 
 On Windows, with DisplayXR set as the default browser,
-[`tools/local-open/`](tools/local-open/) intercepts those opens and serves the file on
-`http://127.0.0.1:17880/` instead, so a sample you double-click can weave. Install:
+[`tools/local-open/`](tools/local-open/) intercepts those opens and serves the file's
+project on `http://<token>.localhost:17880/` instead, so a sample you double-click can
+weave. Install:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/local-open/install.ps1
