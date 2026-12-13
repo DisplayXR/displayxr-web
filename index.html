@@ -36,16 +36,42 @@
   .submit{font-size:14px;opacity:.75;margin:4px 0 0}
   h2.part{font-size:26px;margin:44px 0 4px;padding-top:18px;border-top:2px solid #8884}
   p.shows{font-size:13px;opacity:.8;margin:0 0 4px}
+  .doors{margin:0 0 18px}
+  .doors .card{margin:8px 0}
+  .doors .card p{margin:4px 0 0;font-size:15px}
+  .doors .go{font-size:14px;padding-top:6px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>DisplayXR Browser &mdash; the web, in depth</h1>
   <p class="sub">3D products, movies, photos, maps and video calls, right inside ordinary web pages.
-    Open these in the <a href="https://displayxr.org/browser">DisplayXR Browser</a> on a spatial display
-    to see them in 3D; in any other browser they render as normal 2D, so they're safe to view anywhere.
-    <br><strong><a href="https://github.com/DisplayXR/displayxr-browser/releases/latest">Get the DisplayXR Browser</a></strong>
-    &middot; <a href="https://displayxr.org/browser">displayxr.org/browser</a></p>
+    In the <a href="https://displayxr.org/browser">DisplayXR Browser</a> on a spatial display they are 3D;
+    in any other browser they are ordinary 2D pages, so they're safe to open anywhere.</p>
+  <div class="grid grid3 doors">
+    <div class="card">
+      <h2>See it</h2>
+      <p>Open the apps and samples on this page in the DisplayXR Browser on a spatial display.</p>
+      <p class="go"><strong><a href="https://github.com/DisplayXR/displayxr-browser/releases/latest">Get the DisplayXR Browser</a></strong>
+        &middot; <a href="https://displayxr.org/browser">what it is</a> &middot; <a href="#see">apps below</a></p>
+    </div>
+    <div class="card">
+      <h2>Ask an AI to build one</h2>
+      <p>Describe a page to Claude or ChatGPT. The DisplayXR connector writes it with this SDK and checks it
+        in a simulated 3D browser. No code, and no DisplayXR account.</p>
+      <p class="go"><a href="https://claude.ai/directory/connectors/displayxr-inline-3d">Claude</a>
+        &middot; <a href="https://chatgpt.com/plugins/plugin_asdk_app_6afea716345881919f6fe6568cfc4d8e">ChatGPT</a>
+        &middot; <a href="https://displayxr.org/developers#ai-assistants">other assistants</a>
+        &middot; <a href="https://displayxr.org/create">made by asking</a></p>
+    </div>
+    <div class="card">
+      <h2>Code it</h2>
+      <p><code>npm install @displayxr/inline3d</code>, then follow the small samples below: one SDK feature each,
+        with the source in this repo.</p>
+      <p class="go"><a href="#learn">code samples</a> &middot; <a href="#build">quick start</a>
+        &middot; <a href="js/README.md">SDK reference</a></p>
+    </div>
+  </div>
   <nav class="toc"><strong><a href="#see">See it</a>:</strong>
     <a href="#apps">Featured apps</a><a href="#made-with">Made with the SDK</a><a href="#auto">Automatic 3D</a>
   </nav>
@@ -58,7 +84,8 @@
   <h2 class="part" id="see">See it</h2>
   <p class="lead">Finished apps and sites, for everyone. On a spatial display, open them in the DisplayXR
     Browser to see depth; anywhere else they are ordinary 2D pages. Want to make your own with no code?
-    <a href="https://displayxr.org/create">Ask an AI assistant</a>.</p>
+    <a href="https://displayxr.org/create">See what people made by asking an AI assistant</a>, then
+    <a href="https://displayxr.org/developers#ai-assistants">ask yours</a>.</p>
 
   <section id="apps">
     <h2>Featured apps</h2>
@@ -239,6 +266,22 @@
     <p>A grid of the DisplayXR demo logos, each woven inline as a 3D tile — a compact
        showcase of the multi-element weave.</p>
   </div>
+<div class="card">
+    <h2><a href="samples/lift/">Convert to 3D</a></h2>
+    <p class="shows">Shows: turning a video, photo or canvas into 3D in place (<code>lift</code>).</p>
+    <p>Any <code>&lt;video&gt;</code>, <code>&lt;img&gt;</code> or <code>&lt;canvas&gt;</code>, converted where it
+       sits: live 3D while a video plays, a scene you can orbit when it pauses, and Alt-click on any media
+       to convert it. The conversion is the runtime&rsquo;s, so it needs the DisplayXR Browser on a
+       spatial display with 3D conversion available; anywhere else the media stays 2D.</p>
+  </div>
+<div class="card">
+    <h2><a href="samples/camera/">3D camera</a></h2>
+    <p class="shows">Shows: a 3D self view, 3D photos and 3D clips from a stereo camera (<code>/camera</code>).</p>
+    <p>Open the best camera, show a correctly mirrored self view, take a 3D photo or record a 3D clip.
+       The files are plain side-by-side pairs with the layout in the name (<code>_2x1</code>), so they open
+       in the <a href="samples/player/">media player</a>. Without a stereo camera or a spatial display the
+       self view is the left eye, flat.</p>
+  </div>
     </div>
   </section>
 
@@ -354,6 +397,13 @@
        every section carries a stable <code>data-case</code> marker so a test session can be
        scripted against it.</p>
   </div>
+<div class="card">
+    <h2><a href="samples/sticky-header/">sticky header</a></h2>
+    <p class="shows">Shows: a translucent page header the 3D tiles scroll under, with no extra code.</p>
+    <p>An ordinary sticky header over a wall of 3D tiles. The tiles pass under it as flat 2D, never woven
+       over it, and the header needs no inline-3D wiring at all. A button drops the bar to half
+       transparency so you can watch the wall through it.</p>
+  </div>
     </div>
   </section>
 
@@ -378,6 +428,15 @@ if (wall.supported) wall.addImage(canvas, 'photo-sbs.png');</code></pre>
     <p>Or clone <a href="https://github.com/DisplayXR/displayxr-web"><code>displayxr-web</code></a> (these
        samples import the SDK by relative path). Full API in the <a href="js/README.md">SDK reference</a>,
        authoring details in <a href="docs/authoring-inline-3d.md">Authoring inline-3D pages</a>.</p>
+  </div>
+  <div class="card">
+    <h2>With an AI assistant</h2>
+    <p>The DisplayXR inline 3D tools give Claude, ChatGPT, Codex or any MCP client the authoring guide, a
+       starter template and a page checker that runs your page in a simulated DisplayXR Browser and in a
+       plain 2D browser.
+       <a href="https://claude.ai/directory/connectors/displayxr-inline-3d">Claude connector</a> &middot;
+       <a href="https://chatgpt.com/plugins/plugin_asdk_app_6afea716345881919f6fe6568cfc4d8e">ChatGPT plugin</a> &middot;
+       <a href="https://displayxr.org/developers#ai-assistants">Codex, Claude Code and local setup</a>.</p>
   </div>
     </div>
   </section>
