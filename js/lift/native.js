@@ -40,6 +40,9 @@ const CAPS_TIMEOUT_MS = 2000;
  *  capped at 60 s by the runtime's watchdog, a conversion takes seconds once warm). */
 export const NATIVE_GAUSSIANS_TIMEOUT_MS = 90000;
 
+/** How often a request answered "still starting" (503) is asked again. */
+export const NATIVE_GAUSSIANS_RETRY_MS = 1000;
+
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 // ── capabilities ─────────────────────────────────────────────────────────────────────────────
@@ -136,6 +139,9 @@ export function defaultLiftProviderFor(caps, providers = {}) {
 
 /** Gaussians task states a request can be served from: a cold converter warms on the request. */
 const GAUSSIANS_USABLE = new Set(['ready', 'warming', 'installed', 'evicted', 'unknown']);
+
+/** Of those, the ones in which a request waits for the converter to start. */
+const GAUSSIANS_COLD = new Set(['warming', 'installed', 'evicted', 'unknown']);
 
 /**
  * Can the runtime make Gaussians (Explore) right now? `modes` lists `gaussians` whenever a converter
@@ -303,7 +309,7 @@ export function plyColourStats(u8, maxSamples = 4096) {
 }
 
 /** A native-module failure. `code`: http | unsupported | format | encode | unreadable | network | aborted | timeout |
- *  unavailable | black. */
+ *  warming (503: the converter is starting, ask again) | unavailable | black. */
 export class NativeLiftError extends Error {
   constructor(message, code, extra = {}) {
     super(message);
@@ -375,6 +381,7 @@ async function post(fetchImpl, url, blob, signal) {
     throw new NativeLiftError(`native lift: ${url} unreachable: ${(e && e.message) || e}`, 'network');
   }
   if (r.status === 404 || r.status === 501) throw new NativeLiftError(`native lift: ${url} not supported (HTTP ${r.status})`, 'unsupported', { status: r.status });
+  if (r.status === 503) throw new NativeLiftError(`native lift: ${url}: the converter is starting (HTTP 503)`, 'warming', { status: 503 });
   if (!r.ok) {
     // The browser's own words for a refusal (X-DXR-Lift-Reason: load, black-frame, ...), when readable.
     const reason = (r.headers && r.headers.get('x-dxr-lift-reason')) || null;
@@ -502,6 +509,7 @@ export function sniffSplatFormat(u8) {
 export function createNativeGaussiansLift(opts = {}) {
   const fetchImpl = opts.fetch || ((...a) => globalThis.fetch(...a));
   const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : NATIVE_GAUSSIANS_TIMEOUT_MS;
+  const retryMs = opts.retryMs > 0 ? opts.retryMs : NATIVE_GAUSSIANS_RETRY_MS;
   return {
     id: 'native-gaussians',
     needsDepth: false,
@@ -529,19 +537,60 @@ export function createNativeGaussiansLift(opts = {}) {
         timedOut = true;
         ctl.abort();
       }, timeoutMs);
-      const tick = onProgress ? setInterval(() => onProgress({ stage: 'lifting', progress: 0.1, elapsedS: (now() - t0) / 1000 }), 1000) : null;
+      // The runtime unloads an idle converter, so the first Explore after a break finds it cold. Two
+      // shapes: the browser holds the request until the converter is up, or answers 503 at once while
+      // the whole module is starting. Both are a WAIT (stage 'starting'), bounded by the same timeout.
+      let stage = 'lifting';
+      const say = () => onProgress && onProgress({ stage, progress: 0.1, elapsedS: (now() - t0) / 1000 });
+      const tick = setInterval(say, 1000);
+      const readState = async () => {
+        const c = await queryNative(fetchImpl, ctl.signal, CAPS_TIMEOUT_MS).catch(() => null);
+        if (c && c.gaussiansState && !done) {
+          const s = GAUSSIANS_COLD.has(c.gaussiansState.state) ? 'starting' : 'lifting';
+          if (s !== stage) (stage = s), say();
+        }
+        return c;
+      };
+      let done = false;
+      const watch = setInterval(readState, 2000);
       let r, u8;
       try {
-        r = await post(fetchImpl, NATIVE_GAUSSIANS_URL, blob, ctl.signal);
+        for (;;) {
+          try {
+            r = await post(fetchImpl, NATIVE_GAUSSIANS_URL, blob, ctl.signal);
+            break;
+          } catch (e) {
+            if (!e || e.code !== 'warming') throw e;
+          }
+          if (stage !== 'starting') (stage = 'starting'), say();
+          // Still coming? A converter that failed, or went away, ends the wait now.
+          const c = await queryNative(fetchImpl, ctl.signal, CAPS_TIMEOUT_MS).catch(() => null);
+          if (c && (c.state === 'unavailable' || (c.gaussiansState && !gaussiansAvailable(c)))) {
+            const gs = c.gaussiansState || {};
+            throw new NativeLiftError(`native gaussians: the converter did not start (${gs.reason || gs.state || 'unavailable'})`, 'unavailable', {
+              reason: gs.reason || gs.state || null,
+            });
+          }
+          await new Promise((res, rej) => {
+            const t = setTimeout(() => (ctl.signal.removeEventListener('abort', stop), res()), retryMs);
+            const stop = () => (clearTimeout(t), rej(new NativeLiftError('native lift: aborted', 'aborted')));
+            if (ctl.signal.aborted) stop();
+            else ctl.signal.addEventListener('abort', stop, { once: true });
+          });
+        }
         u8 = new Uint8Array(await r.arrayBuffer());
       } catch (e) {
         if (timedOut && !(signal && signal.aborted))
-          throw new NativeLiftError(`native gaussians: no answer within ${Math.round(timeoutMs / 1000)} s`, 'timeout');
+          throw new NativeLiftError(`native gaussians: ${stage === 'starting' ? 'the converter was still starting after' : 'no answer within'} ${Math.round(timeoutMs / 1000)} s`, 'timeout', {
+            starting: stage === 'starting',
+          });
         if (signal && signal.aborted) throw new NativeLiftError('native lift: aborted', 'aborted');
         throw e;
       } finally {
         clearTimeout(timer);
-        if (tick) clearInterval(tick);
+        done = true;
+        clearInterval(tick);
+        clearInterval(watch);
         if (signal) signal.removeEventListener('abort', onAbort);
       }
       const fmtName = sniffSplatFormat(u8);

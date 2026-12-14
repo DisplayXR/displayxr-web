@@ -27,7 +27,7 @@
 import { createInline3D } from '../inline3d.js';
 import { createLiftMachine, STATES, resolveLiftMode } from './state.js';
 import { mountCanvas, resolveMediaAt, findMediaInParentsAndSiblings, mediaSize } from './placement.js';
-import { createChip, shieldInput } from './ui.js';
+import { WAITING_LABEL, createChip, shieldInput } from './ui.js';
 import {
   gaussiansAvailable, liftCapabilities, ensureNativeProviders, createNativeLiveAttrs, defaultLiftProviderFor, normalizePriority, NativeLiftError } from './native.js';
 import { getRegistry } from './providers/registry.js';
@@ -67,6 +67,7 @@ export function exploreFailure(error) {
   if (code === 'black' || reason === 'black-frame' || reason === 'black-scene') return { flash: '3D failed: the frame came out black', converter: false };
   if (code === 'unreadable') return { flash: "Explore failed: this page doesn't allow its picture to be read", converter: false };
   if (code === 'encode') return { flash: "Explore failed: the picture couldn't be read", converter: false };
+  if (code === 'timeout' && error.starting) return { flash: 'Explore timed out: 3D converter still starting', converter: true };
   if (code === 'timeout') return { flash: 'Explore timed out: 3D converter not responding', converter: true };
   if (code === 'unsupported' || code === 'unavailable') return { flash: 'Explore failed: no 3D converter available', converter: true };
   if (code === 'http' || code === 'network') return { flash: 'Explore failed: 3D converter error', converter: true };
@@ -611,7 +612,8 @@ export async function lift(element, opts = {}) {
       const who = liftProv && liftProv.id === 'remote-sharp' ? 'SHARP' : (liftProv && liftProv.id) || 'provider';
       const secs = elapsedS !== undefined ? ` ${Math.round(elapsedS)}s` : '';
       const cached = p && p.cacheHit === true ? ' (cached)' : '';
-      if (liftProv && liftProv.id === 'native-gaussians') chip.setNote(`Making 3D…${secs}`);
+      // 'starting': the runtime's converter was asleep (idle) and is coming up; explore goes on by itself.
+      if (liftProv && liftProv.id === 'native-gaussians') chip.setNote(`${stage === 'starting' ? WAITING_LABEL : 'Making 3D…'}${secs}`);
       else chip.setNote(stage === 'downloading' ? `Downloading ${who} scene${cached}…${secs}` : `Lifting with ${who}…${secs}`);
     }
   }

@@ -747,3 +747,61 @@ test('gaussiansAvailable: the task state decides, not the list of installed mode
   assert.equal(gaussiansAvailable({ native: true, modes: ['sbs'] }), false);
   assert.equal(gaussiansAvailable(null), false);
 });
+
+// ── a converter that was asleep: 503 is a wait, never a failure ─────────────────────────────────
+
+/** lift/gaussians answers 503 until `up` is called; caps report `state`. */
+function sleepy(state = 'warming', coarse = 'activating') {
+  const s = { posts: 0, up: false, state, coarse };
+  const ply = new TextEncoder().encode('ply\nformat binary_little_endian 1.0\n');
+  s.fetch = async (url) => {
+    if (url === 'displayxr-lift://caps')
+      return new Response(JSON.stringify({ native: true, state: s.coarse, modes: ['sbs', 'gaussians'], gaussiansState: { state: s.state, reason: s.state === 'failed' ? 'load' : undefined } }));
+    s.posts++;
+    if (!s.up) return new Response('starting', { status: 503 });
+    return new Response(ply, { headers: { 'x-dxr-lift-meta': JSON.stringify({ focalPx: 800, w: 1024, h: 576 }) } });
+  };
+  return s;
+}
+
+test('native gaussians: warming then ready -> waits, says so, and goes on by itself', async () => {
+  const s = sleepy();
+  const stages = [];
+  const g = createNativeGaussiansLift({ fetch: s.fetch, retryMs: 5 });
+  const p = g.generateLift({ rgb: frame, onProgress: (x) => stages.push(x.stage) });
+  setTimeout(() => ((s.up = true), (s.state = 'ready'), (s.coarse = 'ready')), 40);
+  assert.ok((await p).ply);
+  assert.ok(s.posts > 2, 'asked again while it was starting');
+  assert.ok(stages.includes('starting'));
+});
+
+test('native gaussians: warming then failed -> ends at once with the reason, and Explore is withdrawn', async () => {
+  const s = sleepy();
+  const g = createNativeGaussiansLift({ fetch: s.fetch, retryMs: 5, timeoutMs: 5000 });
+  setTimeout(() => (s.state = 'failed'), 30);
+  const t0 = Date.now();
+  await assert.rejects(g.generateLift({ rgb: frame }), (e) => e.code === 'unavailable' && e.reason === 'load');
+  assert.ok(Date.now() - t0 < 2000, 'not at the timeout');
+  assert.equal(gaussiansAvailable(await liftCapabilities({ fetch: s.fetch })), false);
+});
+
+test('native gaussians: never ready -> a timeout that says it was still starting; the next try asks again', async () => {
+  const s = sleepy();
+  const g = createNativeGaussiansLift({ fetch: s.fetch, retryMs: 5, timeoutMs: 60 });
+  await assert.rejects(g.generateLift({ rgb: frame }), (e) => e.code === 'timeout' && e.starting === true);
+  assert.equal(gaussiansAvailable(await liftCapabilities({ fetch: s.fetch })), true, 'warming keeps Explore on offer');
+  Object.assign(s, { up: true, state: 'ready', coarse: 'ready' });
+  assert.ok((await g.generateLift({ rgb: frame })).ply);
+});
+
+test('native gaussians: leaving while the converter starts aborts the wait', async () => {
+  const s = sleepy();
+  const ctl = new AbortController();
+  const g = createNativeGaussiansLift({ fetch: s.fetch, retryMs: 5 });
+  const p = g.generateLift({ rgb: frame, signal: ctl.signal });
+  setTimeout(() => ctl.abort(), 20);
+  await assert.rejects(p, (e) => e.code === 'aborted');
+  const n = s.posts;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(s.posts, n, 'no request after leaving');
+});
