@@ -515,13 +515,6 @@ export interface SplatOptions {
    */
   viewpoints?: 'ui' | 'api' | false;
   /**
-   * How a `transition: 'fade'` (asked for by the page or the file's hint, or the fallback when no
-   * interpolation is possible) looks after flattening the stereo depth: `'crossfade'` (default) lerps the flat old frame into the flat new
-   * one; `'dip'` fades the splat out to the tile's backdrop and back in (never black, never the 2D
-   * lens mode). PlayCanvas backend.
-   */
-  viewpointJump?: 'crossfade' | 'dip';
-  /**
    * Camera rig only: what gives when the canvas is not the capture's shape. `'height'` (default,
    * the 1.7 behaviour) keeps the capture's vertical extent and widens or narrows the horizontal to
    * the canvas. `'cover'` always fills the tile with photograph: a canvas WIDER than the capture
@@ -1061,8 +1054,6 @@ export interface SplatViewpoint {
    * at all ? `'camera'` : `'display'`) — the waterfall's order, unchanged.
    */
   readonly rig: 'camera' | 'display';
-  /** The file's advisory transition for arriving here, or null. */
-  readonly transition: 'move' | 'cut' | 'fade' | null;
   /** A zip entry name (or a path relative to `lod-meta.json`), carried as read; null when none. */
   readonly thumbnail: string | null;
   /** The view the file opens on (the `ref: "camera"` entry, or a leading "Opening view"). */
@@ -1072,19 +1063,18 @@ export interface SplatViewpoint {
 /** `handle.setView` options. */
 export interface SplatViewOptions {
   /**
-   * `'auto'` (default): the view's own advisory `transition`, else `'move'`. `'move'`: the rig
+   * `'move'` (default): the rig
    * interpolation between ANY two views — either rig, display ↔ camera included, any size of jump
    * (displayxr-common's dxr_rig_transition: convert, then pose slerp + lerp, convergence in
    * diopters, FOV in angle, ipd / parallax linear; no comfort clamp) — smoothstep-eased, from
    * wherever the viewer is (a flight overtaken mid-air included), with the stereo depth dipped
-   * mid-way by an amount that grows with the move. `'fade'`: flatten, then `viewpointJump`'s
-   * crossfade or dip, then restore — only when asked for, or (logged) when a rig cannot be
-   * interpolated. `'cut'`: at once.
+   * mid-way by an amount that grows with the move. `'cut'`: at once — when asked for, or (with a
+   * console warning) when a rig's numbers cannot be interpolated.
    */
-  transition?: 'auto' | 'move' | 'fade' | 'cut';
+  transition?: 'move' | 'cut';
   /**
-   * `'move'`: the flight (default: 800 for a short hop, +300 per unit of move size past it, up to
-   * 2000 — the native viewer's timing). `'fade'`: the crossfade between the flattened frames (default 400).
+   * The flight's length (default: 800 for a short hop, +300 per unit of move size past it, up to
+   * 2000 — the native viewer's timing). Unused by `'cut'`.
    */
   ms?: number;
 }
@@ -1092,14 +1082,14 @@ export interface SplatViewOptions {
 /** What `handle.setView` resolves to. */
 export type SplatViewResult =
   | { superseded: true }
-  | { superseded: false; view: string; transition: 'move' | 'fade' | 'cut' };
+  | { superseded: false; view: string; transition: 'move' | 'cut' };
 
 /** `handle.onViewChange`'s argument. */
 export interface SplatViewChange {
   /** The view current before the call (null after `setRig`). */
   from: string | null;
   to: string;
-  transition: 'move' | 'fade' | 'cut';
+  transition: 'move' | 'cut';
 }
 
 export interface SplatHandle {

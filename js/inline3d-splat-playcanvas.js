@@ -48,7 +48,6 @@ import {
   publicViews,
   viewBlockFor,
   viewConeDeg,
-  pickTransition,
   viewLabel,
   displayViewHeading,
   viewRestDistance,
@@ -64,12 +63,8 @@ import {
   smoothstep,
   moveIpdScale,
   lerp,
-  VIEW_FLATTEN_MS,
-  VIEW_FADE_MS,
-  VIEW_SNAPSHOT_RELEASE_MS,
   VIEW_CONE_DEG,
   VIEW_SET_TRANSITIONS,
-  VIEW_JUMP_STYLES,
   VIEWPOINT_MODES,
 } from './inline3d-splat-viewpoints.js';
 import {
@@ -3826,10 +3821,6 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   if (!VIEWPOINT_MODES.includes(viewpointsMode)) {
     throw new TypeError(`@displayxr/inline3d/splat: viewpoints "${opts.viewpoints}" — expected 'ui', 'api' or false.`);
   }
-  const jumpStyle = opts.viewpointJump === undefined ? 'crossfade' : opts.viewpointJump;
-  if (!VIEW_JUMP_STYLES.includes(jumpStyle)) {
-    throw new TypeError(`@displayxr/inline3d/splat: viewpointJump "${opts.viewpointJump}" — expected ${VIEW_JUMP_STYLES.map((v) => `'${v}'`).join(' or ')}.`);
-  }
 
   const perfResolved = playcanvasPerfSettings(perf);
   const viewer = new PlayCanvasSplatViewer(canvas, {
@@ -3908,39 +3899,13 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   /** Where the latest setView is heading (index), so next / previous step from the destination. */
   let viewTarget = -1;
   let viewSeq = 0;
-  /** The pending setView's resolver and its cleanup (snapshot / coverage fade), or null. */
+  /** The pending setView's resolver, or null. */
   let viewPending = null;
   /** setView's stereo multiplier on the declared rig's ipd (1 outside a transition). */
   let viewDepthK = 1;
   /** How long a view-driven declaration keeps the viewer ease from easing the jump it causes
    * (the runtime's views follow a declaration a frame or more later). */
   const VIEW_EASE_HOLD_MS = 250;
-  /** A 'fade' jump is running (its token; 0 = none): a move asked for meanwhile plays as a fade (native). */
-  let viewJumping = 0;
-  let viewJumpSeq = 0;
-  /** How far a 'dip' jump has faded the splat out (0 visible … 1 gone): an overtaking fade goes on from it. */
-  let viewDipLevel = 0;
-  /** The jump that owns the snapshot overlay (a detached fade-out stops when another takes it). */
-  let viewSnapOwner = 0;
-
-  /**
-   * An overtaken crossfade's overlay: eased out over VIEW_SNAPSHOT_RELEASE_MS on its own, not taken
-   * down in one frame (a pop), unless another jump takes the snapshot first or the tile goes away.
-   */
-  function releaseSnapshotSoftly(owner, alpha) {
-    let t0 = null;
-    viewer._hooks.push((t) => {
-      if (removed || viewSnapOwner !== owner) return false;
-      if (t0 === null) t0 = t;
-      const a = alpha * (1 - Math.min(1, (t - t0) / VIEW_SNAPSHOT_RELEASE_MS));
-      if (a <= 0 || !viewer.setSnapshotAlpha(a)) {
-        viewer.setSnapshotAlpha(0);
-        viewer.releaseSnapshot();
-        return false;
-      }
-      return true;
-    });
-  }
   /** Views already warned about (the camera-rig comfort cone), per asset. */
   let viewWarned = new Set();
   /** The tile chrome (chevrons + label), or null. */
@@ -5588,8 +5553,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   /**
-   * End the setView in flight: its promise resolves { superseded: true }, its overlay / fade come
-   * down. `resetDepth`: back to full stereo at once (setRig / setSource / setVideo take the rig
+   * End the setView in flight: its promise resolves { superseded: true }. `resetDepth`: back to full stereo at once (setRig / setSource / setVideo take the rig
    * over, and the flight state goes); a newer setView keeps the state where it is and carries on
    * from there.
    */
@@ -5597,10 +5561,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     viewSeq++;
     const p = viewPending;
     viewPending = null;
-    if (p) {
-      p.cleanup?.(!resetDepth); // soft: overtaken by another setView, which goes on from here
-      p.resolve({ superseded: true });
-    }
+    p?.resolve({ superseded: true });
     if (resetDepth) {
       viewLive = null;
       if (viewDepthK !== 1) {
@@ -5611,7 +5572,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   /** Run `step(u)` once per drawn frame for `ms` (u: 0 → 1). Resolves false if superseded. */
-  function animateView(ms, step, seq, delayTicks = 0) {
+  function animateView(ms, step, seq) {
     return new Promise((resolve) => {
       if (removed || seq !== viewSeq) return resolve(false);
       if (!(ms > 0)) {
@@ -5619,13 +5580,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         return resolve(true);
       }
       let t0 = null;
-      let ticks = 0;
       viewer._hooks.push((t) => {
         if (removed || seq !== viewSeq) {
           resolve(false);
           return false;
         }
-        if (++ticks <= delayTicks) return true;
         if (t0 === null) t0 = t;
         const u = Math.min(1, Math.max(0, (t - t0) / ms));
         viewer._lastInput = now(); // the idle turntable waits out the transition
@@ -5657,82 +5616,6 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   /**
-   * The big jump: flatten (stereo depth → 0), then either a FRAME_SNAPSHOT crossfade from the
-   * flat old frame to the flat new one (setSource's), or — viewpointJump: 'dip' — the splat fades
-   * out to the tile's backdrop (never black, never the 2D lens mode) and back in. Depth restores
-   * after. No frame capture (a hidden tab): flatten → cut → restore.
-   */
-  async function jumpToView(to, ms, seq, pending) {
-    const token = ++viewJumpSeq;
-    viewJumping = token;
-    try {
-      return await jumpToViewInner(to, ms, seq, pending);
-    } finally {
-      if (viewJumping === token) viewJumping = 0;
-    }
-  }
-
-  async function jumpToViewInner(to, ms, seq, pending) {
-    const k0 = viewDepthK;
-    const entity = current?.entity;
-    const dip = jumpStyle === 'dip' && !!fx && !!entity;
-    const dip0 = dip ? viewDipLevel : 0; // an overtaken dip goes on from where it was
-    const dipTo = (level) => {
-      viewDipLevel = level;
-      setFade(entity, level > 0 ? coverageExponent(1 - level) : null);
-    };
-    if (dip) {
-      pending.cleanup = (soft) => {
-        if (!soft) dipTo(0); // soft: the next setView picks the level up (a fade) or clears it
-      };
-    }
-    let ok = await animateView(VIEW_FLATTEN_MS, (u) => {
-      const s = smoothstep(u);
-      setViewDepth(k0 * (1 - s));
-      if (dip) dipTo(lerp(dip0, 1, s));
-    }, seq);
-    if (!ok) return false;
-    let snapped = false;
-    if (!dip) {
-      snapped = await viewer.captureFrame();
-      if (removed || seq !== viewSeq) return false;
-      if (snapped) {
-        const owner = ++viewSnapOwner;
-        let alpha = 1;
-        viewer.setSnapshotAlpha(1);
-        pending.cleanup = (soft) => {
-          if (soft) return releaseSnapshotSoftly(owner, alpha);
-          viewer.setSnapshotAlpha(0);
-          viewer.releaseSnapshot();
-        };
-        pending.setAlpha = (a) => (alpha = a);
-      }
-    }
-    applyView(to); // declared with viewDepthK = 0: the new view arrives flat
-    if (snapped) {
-      // The fade clock starts on the second tick after the cut, as setSource's does: the first
-      // frame of a new pose can be a slow one, and must not eat the crossfade.
-      ok = await animateView(ms, (u) => {
-        pending.setAlpha?.(1 - u);
-        if (!viewer.setSnapshotAlpha(1 - u)) viewer.setSnapshotAlpha(0);
-      }, seq, 2);
-      if (!ok) return false; // overtaken: the cancel already took the overlay down
-      viewer.setSnapshotAlpha(0);
-      viewer.releaseSnapshot();
-      pending.cleanup = null;
-    }
-    ok = await animateView(VIEW_FLATTEN_MS, (u) => {
-      const s = smoothstep(u);
-      setViewDepth(s);
-      if (dip) dipTo(1 - s);
-    }, seq);
-    if (!ok) return false; // overtaken: the next setView carries the dip on, or clears it
-    if (dip) dipTo(0);
-    pending.cleanup = null;
-    return true;
-  }
-
-  /**
    * handle.setView(idOrIndex, { transition, ms }) — go to a named view. Latest wins: a newer call
    * (or setRig / setSource / setVideo / remove) overtakes this one, which then resolves
    * { superseded: true }. Resolves { superseded: false, view, transition } on arrival, after
@@ -5744,7 +5627,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     }
     if (vid) throw new Error(VIDEO_BUSY('setView'));
     if (o === null || typeof o !== 'object') throw new TypeError('@displayxr/inline3d/splat: setView options must be an object.');
-    const requested = o.transition === undefined ? 'auto' : o.transition;
+    const requested = o.transition === undefined ? 'move' : o.transition;
     if (!VIEW_SET_TRANSITIONS.includes(requested)) {
       throw new Error(`@displayxr/inline3d/splat: setView — transition "${o.transition}", expected ${VIEW_SET_TRANSITIONS.map((v) => `'${v}'`).join(' | ')}.`);
     }
@@ -5759,7 +5642,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const seq = viewSeq;
     let resolve;
     const promise = new Promise((r) => (resolve = r));
-    const pending = { resolve, cleanup: null };
+    const pending = { resolve };
     viewPending = pending;
     const settle = (v) => {
       if (viewPending === pending) viewPending = null;
@@ -5782,27 +5665,19 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       viewUi?.update();
       const from = viewId;
       const to = resolveView(v);
-      let transition = pickTransition({ requested, advisory: v.transition });
       // Where the viewer is now — a flight overtaken mid-air included (latest wins FROM HERE).
       const live = out.rig ? stateRig() : null;
+      let transition = live ? requested : 'cut';
       let ok = true;
-      if (transition === 'move' && !live) transition = 'cut';
-      // A fade is dipping or lifting: a flight from here would pop the dip (the flat frame, the
-      // overlay). Latest wins, as a fade — the native viewer's rule.
-      if (transition === 'move' && viewJumping) transition = 'fade';
-      // An overtaken dip left the splat partly faded out: only a dip goes on from that.
-      if (viewDipLevel > 0 && !(transition === 'fade' && jumpStyle === 'dip') && current?.entity) {
-        viewDipLevel = 0;
-        setFade(current.entity, null);
-      }
-      if (transition === 'move' && !rigIsFlyable(live.rig)) {
-        console.info(`[inline3d/splat] setView("${v.id}"): the current rig cannot be interpolated, so this plays as 'fade'.`);
-        transition = 'fade';
-      }
+      const cannotFly = (what) => {
+        console.warn(`[inline3d/splat] setView("${v.id}"): ${what} cannot be interpolated (non-finite or degenerate numbers), so the view is placed at once.`);
+        transition = 'cut';
+      };
+      if (transition === 'move' && !rigIsFlyable(live.rig)) cannotFly('the current rig');
       if (transition === 'cut') {
         applyView(to);
         if (viewDepthK !== 1) setViewDepth(1);
-      } else if (transition === 'move') {
+      } else {
         const k0 = viewDepthK;
         // The target as the viewer will show it: apply it (no frame is drawn inside this task),
         // read it back as a rig, then put the viewer back where it was and fly. So the flight
@@ -5810,12 +5685,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         viewDepthK = 1;
         applyView(to);
         const target = stateRig();
-        applyFlightRig(live.rig, live.lens, k0);
         if (!rigIsFlyable(target.rig)) {
-          console.info(`[inline3d/splat] setView("${v.id}"): view "${v.id}"'s rig cannot be interpolated, so this plays as 'fade'.`);
-          transition = 'fade';
-          ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
+          cannotFly("the view's rig"); // and it is applied already: that IS the cut
         } else {
+          applyFlightRig(live.rig, live.lens, k0);
           const size = rigMoveSize(live.rig, target.rig, viewInfo());
           const ms = o.ms ?? moveDurationMs(size);
           // native's INFO line, word for word in substance (console.debug: hidden unless asked for)
@@ -5826,8 +5699,6 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
             applyView(to); // lands exactly: the flight's last frame IS this state
           }
         }
-      } else {
-        ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
       }
       if (!ok || removed || seq !== viewSeq) return; // overtaken: already resolved { superseded }
       viewDepthK = 1;

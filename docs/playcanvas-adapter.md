@@ -353,19 +353,19 @@ predates it ignores the key, and a file without it behaves exactly as before.
     { "id": "home", "name": "Courtyard", "ref": "camera" },
     { "id": "fountain", "name": "Fountain", "convention": "opencv", "rig": "camera",
       "rest": { "position": [0.30, 0, 0.20], "rotation": [0, -0.087, 0, 0.996] },
-      "focus": { "point": [0.0, 0.15, 1.6] }, "transition": "move", "thumbnail": "views/fountain.webp" },
+      "focus": { "point": [0.0, 0.15, 1.6] }, "thumbnail": "views/fountain.webp" },
     { "id": "door", "name": "Doorway", "convention": "opencv", "rig": "display",
       "rest": { "position": [-0.40, 0, 0.50], "rotation": [0, 0.131, 0, 0.991] },
-      "focus": { "point": [-0.1, 0.0, 3.1] }, "transition": "fade" } ] } }
+      "focus": { "point": [-0.1, 0.0, 3.1] } } ] } }
 ```
 
 **Reading the list.**
 - An entry is `{ id, name, ref: "camera" }` — the default view, by reference, so a writer that
   rewrites `camera` cannot leave the list stale — or a full block, read by the **same validator** as
   `camera` (`convention: "opencv"` in every entry, never defaulted). `id` and `name` are required.
-- Optional per entry: `rig`, `rest`, `focus.point`, `intrinsics`, `dxr`, an advisory `transition`
-  (`move | cut | fade`) and `thumbnail` (a zip entry name, or a path relative to `lod-meta.json`;
-  carried as read, not loaded yet).
+- Optional per entry: `rig`, `rest`, `focus.point`, `intrinsics`, `dxr` and `thumbnail` (a zip entry
+  name, or a path relative to `lod-meta.json`; carried as read, not loaded yet). Any other key is
+  ignored, an entry's `transition` included: how a view is arrived at is not the file's to say.
 - A bad entry is dropped on its own with a warning; the rest load. Duplicate ids or a second `ref`
   entry: the first wins. A `ref` entry whose `camera` block is absent or refused is dropped (one
   warning), never filled in.
@@ -411,20 +411,18 @@ predates it ignores the key, and a file without it behaves exactly as before.
 ```js
 const h = addSplat(wall, canvas, sogBytes, { engine: 'playcanvas' });
 await h.ready;
-h.views;      // frozen [{ id, name, rig, transition, thumbnail, isDefault }, …]
+h.views;      // frozen [{ id, name, rig, thumbnail, isDefault }, …]
 h.view;       // 'home'
 h.onViewChange = ({ from, to, transition }) => console.log(from, '→', to, transition);
-await h.setView('fountain');                       // 'auto': flies there (either rig, any distance)
+await h.setView('fountain');                       // slides there (either rig, any distance)
 await h.setView(2, { transition: 'cut' });
-const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superseded: false, view, transition }
+const r = await h.setView('home', { ms: 600 }); // { superseded: false, view, transition }
 ```
 
 - `setView(idOrIndex, { transition?, ms? })` resolves on arrival, after `onViewChange`. Latest wins:
   a newer call, or `setRig` / `setSource` / `setVideo` / `remove`, overtakes it and it resolves
   `{ superseded: true }`. A newer `setView` flies on **from wherever the viewer is** — mid-flight
-  included, never snapping to the overtaken target. While a `'fade'` is running, a newer step plays
-  as a `'fade'` too, carrying on from the dip or the crossfade in progress (a flight from a flat or
-  half-faded frame would pop) — the native viewer's rule. A view change is the page's own move, so
+  included, never snapping to the overtaken target. A view change is the page's own move, so
   the viewer ease (`viewerEase`) does not glide the eyes across the rig switch it causes. An
   unknown id rejects.
 - The pose resets to the view's rest, as `setRig` does. `setRig` sets `handle.view` to `null`;
@@ -434,14 +432,12 @@ const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superse
 - `addSplat` option `viewpoints`: `'ui'` (default — chrome when there are two or more views),
   `'api'` (no chrome), `false` (the list is not read).
 
-**Transitions.** The default is to **interpolate the rig** between any two views.
+**The move.** There is one transition: **interpolate the rig**, between any two views.
 
 | `transition` | What happens |
 |---|---|
-| `'auto'` (default) | The view's advisory `transition` when the file gives one, else `'move'`. |
-| `'move'` | A smooth flight of the rig's pose and parameters, from wherever the viewer is to the view — between ANY two views: camera ↔ camera, display ↔ display, display ↔ camera, a big jump as much as a short hop. It is a port of displayxr-common's `dxr_rig_transition`: the rig it comes from is first converted, exactly, into the target's rig type (`dxr_view_rig_display_to_camera` / `_camera_to_display`; the converted rig renders identically, so the start is seamless), then position is lerped, orientation slerped the short way, convergence lerped in diopters, the vertical FOV in angle, the virtual display height and perspective log-linear, ipd and parallax linear. Smoothstep-eased. **Its length and its stereo dip grow with the move, on the native viewer's numbers** (`gs_viewpoints.h`): the move's size, in hop units, is the largest of the turn ÷ 20°, the travel ÷ half the scene scale (the geometric mean of the two virtual display heights, or of the two convergence distances), and the size change in doublings (display height, or FOV / convergence) — measured with the start converted into the target's rig type. Length: 800 ms up to size 1, +300 ms per unit past it, at most 2000 ms. Stereo spread mid-flight: 40 % at size 1, 15 % from size 4, linear between, shallower below size 1 (none for a step to an identical view); it eases down from the spread in force and back to full, smoothstep on each half. `ms` overrides the length. A `console.debug` line gives each move's size, length and dip, as native's log does. A display-typed in-between frame is shown as a display rig, a camera-typed one as a camera rig; an orbit or zoom the viewer had made is part of where the flight starts. |
-| `'fade'` | Only when asked for (the page's option or the file's hint), or as the fallback — logged on the console — when a rig cannot be interpolated (non-finite or degenerate numbers). Flatten (ipd → 0 over ~250 ms), then the look `viewpointJump` picks, then depth back over ~250 ms. `'crossfade'` (default): the flat old frame is captured (`captureFrame`, both eyes) and lerped into the flat new one through setSource's FRAME_SNAPSHOT overlay (`ms`, default 400). `'dip'`: the splat fades out to the tile's backdrop (its clear colour, or the page behind a transparent tile) and back in. Never black, never the 2D lens mode. With no frame to capture (a hidden tab): flatten → cut → restore. |
-| `'cut'` | At once — only when asked for. |
+| `'move'` (default) | A smooth flight of the rig's pose and parameters, from wherever the viewer is to the view — between ANY two views: camera ↔ camera, display ↔ display, display ↔ camera, a big jump as much as a short hop. It is a port of displayxr-common's `dxr_rig_transition`: the rig it comes from is first converted, exactly, into the target's rig type (`dxr_view_rig_display_to_camera` / `_camera_to_display`; the converted rig renders identically, so the start is seamless), then position is lerped, orientation slerped the short way, convergence lerped in diopters, the vertical FOV in angle, the virtual display height and perspective log-linear, ipd and parallax linear. Smoothstep-eased. **Its length and its stereo dip grow with the move, on the native viewer's numbers** (`gs_viewpoints.h`): the move's size, in hop units, is the largest of the turn ÷ 20°, the travel ÷ half the scene scale (the geometric mean of the two virtual display heights, or of the two convergence distances), and the size change in doublings (display height, or FOV / convergence) — measured with the start converted into the target's rig type. Length: 800 ms up to size 1, +300 ms per unit past it, at most 2000 ms. Stereo spread mid-flight: 40 % at size 1, 15 % from size 4, linear between, shallower below size 1 (none for a step to an identical view); it eases down from the spread in force and back to full, smoothstep on each half. `ms` overrides the length. A `console.debug` line gives each move's size, length and dip, as native's log does. A display-typed in-between frame is shown as a display rig, a camera-typed one as a camera rig; an orbit or zoom the viewer had made is part of where the flight starts. |
+| `'cut'` | At once: when the page asks for it, or, with a console warning, when a rig cannot be interpolated (non-finite or degenerate numbers). |
 
 The converters need the panel's facts: the display rig's virtual display is the canvas, so H is the
 canvas's physical height and N the nominal viewer distance, both from `getDisplayInfo()` (defaults
@@ -456,9 +452,8 @@ buttons only — a horizontal drag on the canvas is the orbit. Keys, only while 
 chrome) has focus: PageDown / `]` next, PageUp / `[` previous, Home the default view. No global
 listener, no chords, no auto-cycling. The canvas gets `tabindex="0"` if it has none.
 
-**Not yet**: the thumbnail strip (the parser carries `thumbnail`); a dip tinted from the scene's own
-colours. The timings and the dip (0.8–2.0 s, down to 40 % / 15 %, crossfade vs dip) have not been checked
-on a 3D panel.
+**Not yet**: the thumbnail strip (the parser carries `thumbnail`). The timings and the stereo dip
+(0.8–2.0 s, down to 40 % / 15 %) have not been checked on a 3D panel.
 
 ## `setStereo` — live stereo strength, no cut
 

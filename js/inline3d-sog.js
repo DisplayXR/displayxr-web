@@ -367,8 +367,6 @@ function validateCameraBlock(c, words) {
 
 // ── `views`: named viewpoints beside the default `camera` ────────────────────────────────
 
-/** The advisory transitions a view entry may name. */
-export const VIEW_TRANSITIONS = Object.freeze(['move', 'cut', 'fade']);
 
 /**
  * Where the `views` list lives, mirroring {@link cameraBlockOf}: `extras.displayxr.views` first,
@@ -391,13 +389,13 @@ const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
  *     "views": [
  *       { "id": "home", "name": "Courtyard", "ref": "camera" },          // the default view, by reference
  *       { "id": "fountain", "name": "Fountain", "convention": "opencv", "rig": "camera",
- *         "rest": {…}, "focus": { "point": […] }, "transition": "move", "thumbnail": "views/f.webp" }
+ *         "rest": {…}, "focus": { "point": […] }, "thumbnail": "views/f.webp" }
  *     ]
  *
  * An entry is either `ref: "camera"` (it takes the validated `camera` block — never a copy, so a
  * writer that rewrites `camera` cannot leave the list stale) or a FULL block, read by the same
  * validator as `camera` (`convention: "opencv"` required in every entry, never defaulted).
- * `id` and `name` are required strings. Optional: `transition` (advisory `move | cut | fade`),
+ * `id` and `name` are required strings. Optional:
  * `thumbnail` (a zip entry name, or a path relative to `lod-meta.json`; carried, not loaded here).
  *
  * Guidelines, not guardrails: a bad entry is DROPPED on its own with a warning and the rest load.
@@ -405,7 +403,7 @@ const nonEmpty = (v) => typeof v === 'string' && v.trim() !== '';
  * `ref` entry whose `camera` block is absent or refused resolves to nothing and is dropped (one
  * warning) — the default view is not invented from it.
  *
- * Each result: `{ id, name, ref, block, transition, thumbnail }` — `ref` true for the reference
+ * Each result: `{ id, name, ref, block, thumbnail }` — `ref` true for the reference
  * entry (its `block` is the camera descriptor), `block` the validated descriptor otherwise (its
  * `intrinsics` / `focus` may be null: the viewer inherits the default view's lens and convergence
  * distance for those). The caller decides what is the default view and what each one's rig is.
@@ -432,11 +430,6 @@ export function sogViewsFromMeta(meta) {
     if (!nonEmpty(e.id)) return drop(i, 'has no `id` (a non-empty string is required)', e);
     if (!nonEmpty(e.name)) return drop(i, `("${e.id}") has no \`name\` (a non-empty string is required)`, e);
     if (seen.has(e.id)) return drop(i, `repeats the id "${e.id}" (the first one wins)`, e);
-    let transition = null;
-    if (e.transition !== undefined) {
-      if (VIEW_TRANSITIONS.includes(e.transition)) transition = e.transition;
-      else console.warn(`[inline3d/splat] .sog views[${i}] ("${e.id}") has transition "${e.transition}" — ignored (expected ${VIEW_TRANSITIONS.join(' | ')}).`);
-    }
     let thumbnail = null;
     if (e.thumbnail !== undefined) {
       if (nonEmpty(e.thumbnail)) thumbnail = e.thumbnail;
@@ -461,7 +454,7 @@ export function sogViewsFromMeta(meta) {
       if (!block) return;
     }
     seen.add(e.id);
-    out.push({ id: e.id, name: e.name, ref, block, transition, thumbnail });
+    out.push({ id: e.id, name: e.name, ref, block, thumbnail });
   });
   return out;
 }
