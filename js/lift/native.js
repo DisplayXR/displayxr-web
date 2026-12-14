@@ -384,6 +384,7 @@ async function post(fetchImpl, url, blob, signal) {
   }
   if (r.status === 404 || r.status === 501) throw new NativeLiftError(`native lift: ${url} not supported (HTTP ${r.status})`, 'unsupported', { status: r.status });
   if (r.status === 503) throw new NativeLiftError(`native lift: ${url}: the converter is starting (HTTP 503)`, 'warming', { status: 503 });
+  if (r.status === 504) throw new NativeLiftError(`native lift: ${url}: the browser gave up waiting for the converter (HTTP 504)`, 'timeout', { status: 504 });
   if (!r.ok) {
     // The browser's own words for a refusal (X-DXR-Lift-Reason: load, black-frame, ...), when readable.
     const reason = (r.headers && r.headers.get('x-dxr-lift-reason')) || null;

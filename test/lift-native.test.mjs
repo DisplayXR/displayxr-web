@@ -807,3 +807,16 @@ test('native gaussians: leaving while the converter starts aborts the wait', asy
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(s.posts, n, 'no request after leaving');
 });
+
+test('native gaussians: a request the browser holds while the converter starts is shown as starting; its 504 is a timeout', async () => {
+  const stages = [];
+  const g = createNativeGaussiansLift({
+    fetch: async (url) => {
+      if (url === 'displayxr-lift://caps') return new Response(JSON.stringify({ native: true, state: 'activating', modes: ['gaussians'], gaussiansState: { state: 'installed' } }));
+      await new Promise((r) => setTimeout(r, 2300));
+      return new Response('', { status: 504 });
+    },
+  });
+  await assert.rejects(g.generateLift({ rgb: frame, onProgress: (x) => stages.push(x.stage) }), (e) => e.code === 'timeout' && e.status === 504);
+  assert.ok(stages.includes('starting'));
+});
