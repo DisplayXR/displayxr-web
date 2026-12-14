@@ -36,12 +36,6 @@ export const VIEW_MOVE_MS = 800;
 export const VIEW_MOVE_MS_PER_UNIT = 300;
 /** ...up to this, the longest move. */
 export const VIEW_MOVE_MAX_MS = 2000;
-/** A 'fade' jump's flatten (and restore) phases, each. */
-export const VIEW_FLATTEN_MS = 250;
-/** A 'fade' jump's image crossfade (or dip) between the flatten and the restore. */
-export const VIEW_FADE_MS = 400;
-/** An overtaken crossfade's overlay eases out over this, rather than vanishing in one frame. */
-export const VIEW_SNAPSHOT_RELEASE_MS = 150;
 /** Stereo spread (ipd multiplier) mid-flight for a short hop (size 1)... */
 export const VIEW_HOP_IPD_DIP = 0.4;
 /** ...and for a big move (size ≥ VIEW_BIG_MOVE_SIZE); linear in between, shallower below size 1. */
@@ -54,9 +48,7 @@ export const VIEW_HOP_SIZE_LOG2 = 1;
 /** The camera rig's comfort cone about the capture pivot (the orbit's 15°). */
 export const VIEW_CONE_DEG = 15;
 /** setView's `transition` values. */
-export const VIEW_SET_TRANSITIONS = Object.freeze(['auto', 'move', 'fade', 'cut']);
-/** addSplat's `viewpointJump`: how a big jump looks. */
-export const VIEW_JUMP_STYLES = Object.freeze(['crossfade', 'dip']);
+export const VIEW_SET_TRANSITIONS = Object.freeze(['move', 'cut']);
 /** addSplat's `viewpoints`. */
 export const VIEWPOINT_MODES = Object.freeze(['ui', 'api', false]);
 
@@ -402,7 +394,7 @@ export function viewRigType(block, callerRig) {
  * @param {Array<object>} parsed
  * @param {{callerRig?: string, camera?: object|null}} o  `camera`: the block the load resolved
  *        the default view from (null for none, or under rig:'display').
- * @returns {Array<object>} internal entries `{ id, name, block, ref, isDefault, transition, thumbnail, rig }`.
+ * @returns {Array<object>} internal entries `{ id, name, block, ref, isDefault, thumbnail, rig }`.
  */
 export function buildViewList(parsed, { callerRig, camera = null } = {}) {
   if (!parsed || !parsed.length) return [];
@@ -412,7 +404,6 @@ export function buildViewList(parsed, { callerRig, camera = null } = {}) {
     ref: !!v.ref,
     isDefault: !!v.ref,
     block: v.ref ? camera : v.block,
-    transition: v.transition ?? null,
     thumbnail: v.thumbnail ?? null,
   }));
   if (!list.some((v) => v.isDefault)) {
@@ -420,7 +411,7 @@ export function buildViewList(parsed, { callerRig, camera = null } = {}) {
     // native's names (gs_viewpoints): 'default', else 'default-view', else underscores
     let id = ids.has('default') ? 'default-view' : 'default';
     while (ids.has(id)) id = `_${id}`;
-    list.unshift({ id, name: 'Opening view', ref: false, isDefault: true, block: camera, transition: null, thumbnail: null, synthesized: true });
+    list.unshift({ id, name: 'Opening view', ref: false, isDefault: true, block: camera, thumbnail: null, synthesized: true });
   }
   for (const v of list) v.rig = viewRigType(v.block, callerRig);
   return list;
@@ -429,7 +420,7 @@ export function buildViewList(parsed, { callerRig, camera = null } = {}) {
 /** The frozen public form: `{ id, name, rig, transition, thumbnail, isDefault }` per view. */
 export function publicViews(list) {
   return Object.freeze(
-    list.map((v) => Object.freeze({ id: v.id, name: v.name, rig: v.rig, transition: v.transition, thumbnail: v.thumbnail, isDefault: v.isDefault })),
+    list.map((v) => Object.freeze({ id: v.id, name: v.name, rig: v.rig, thumbnail: v.thumbnail, isDefault: v.isDefault })),
   );
 }
 
@@ -480,19 +471,6 @@ export function viewConeDeg(viewRest, defaultRig) {
   if (!(la > 1e-9) || !(lb > 1e-9)) return null;
   const d = Math.max(-1, Math.min(1, (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)));
   return Math.acos(d) / DEG;
-}
-
-/**
- * Which transition a setView call plays. An explicit 'move' / 'fade' / 'cut' is honoured; 'auto'
- * (the default) takes the target view's advisory `transition` when the file gives one, else
- * 'move' — the rig interpolation, between ANY two views (either rig, any size of jump). 'fade' and
- * 'cut' are only ever asked for; the adapter falls back to 'fade' (with a console note) only when
- * a flight is impossible (a rig with non-finite or degenerate numbers).
- *
- * @returns {'move'|'fade'|'cut'}
- */
-export function pickTransition({ requested = 'auto', advisory = null } = {}) {
-  return requested === 'auto' ? advisory || 'move' : requested;
 }
 
 /** The UI label: "Fountain · camera · 2 / 3". */

@@ -24,7 +24,6 @@ import {
   viewRigType,
   viewBlockFor,
   viewConeDeg,
-  pickTransition,
   viewLabel,
   quatSlerp,
   quatAngleDeg,
@@ -120,12 +119,10 @@ test('the documented example parses: ref + full camera-rig entry + full display-
   assert.equal(views[0].ref, true);
   assert.deepEqual(views[0].block, sogCameraFromMeta(meta), 'the ref takes the validated camera block');
   assert.equal(views[1].block.rig, 'camera');
-  assert.equal(views[1].transition, 'move');
   assert.equal(views[1].thumbnail, 'views/fountain.webp');
   assert.equal(views[1].block.intrinsics, null, 'absent intrinsics stay absent (inherited at resolve time)');
   assert.equal(views[2].block.rig, 'display');
   assert.equal(views[2].block.dxr.ipdFactor, 0.8);
-  assert.equal(views[2].transition, 'fade');
 });
 
 test('top-level `views` next to a top-level camera (a v2 file) is read; extras wins when both exist', () => {
@@ -178,13 +175,13 @@ test('duplicate ids and a second ref: the first wins, the rest are dropped with 
   assert.match(got[1], /second ref/);
 });
 
-test('advisory fields: an unknown transition or a non-string thumbnail is ignored with a warning, the view kept', () => {
-  const meta = extras({ camera: CAMERA, views: [{ ...FOUNTAIN, transition: 'zoom', thumbnail: 42 }] });
+test('a non-string thumbnail is ignored with a warning; a `transition` key is ignored silently; the view is kept', () => {
+  const meta = extras({ camera: CAMERA, views: [{ ...FOUNTAIN, transition: 'zoom', thumbnail: 42 }, DOOR] });
   const { value, got } = warnings(() => sogViewsFromMeta(meta));
-  assert.equal(value.length, 1);
-  assert.equal(value[0].transition, null);
+  assert.equal(value.length, 2);
+  assert.ok(value.every((v) => !('transition' in v)), 'how a view is arrived at is not the file\'s to say');
   assert.equal(value[0].thumbnail, null);
-  assert.equal(got.length, 2);
+  assert.equal(got.length, 1, got.join('\n'));
 });
 
 test('`camera` as an ARRAY is still refused (the list never moves into camera); `views` not an array is ignored', () => {
@@ -225,7 +222,7 @@ test('buildViewList: the ref entry is the default; with none, the opening view i
   assert.ok(forced.every((v) => v.rig === 'display'));
   const pub = publicViews(list);
   assert.ok(Object.isFrozen(pub) && Object.isFrozen(pub[0]));
-  assert.deepEqual(Object.keys(pub[0]).sort(), ['id', 'isDefault', 'name', 'rig', 'thumbnail', 'transition']);
+  assert.deepEqual(Object.keys(pub[0]).sort(), ['id', 'isDefault', 'name', 'rig', 'thumbnail']);
   assert.equal(viewLabel(list[0], 0, 3), 'Fountain · camera · 1 / 3');
   assert.deepEqual(buildViewList([], {}), []);
 });
@@ -277,16 +274,6 @@ test('viewConeDeg: the angle at the capture pivot between the view camera and th
   const deg = viewConeDeg({ position: [2 * Math.tan((20 * Math.PI) / 180), 0, 0] }, def);
   assert.ok(close(deg, 20, 1e-9), String(deg));
   assert.equal(viewConeDeg({ position: [0, 0, 2] }, def), null);
-});
-
-test('pickTransition: auto = the file\'s hint, else MOVE (any rigs, any size); an explicit choice is honoured', () => {
-  assert.equal(pickTransition({ requested: 'auto' }), 'move');
-  assert.equal(pickTransition({}), 'move');
-  assert.equal(pickTransition({ requested: 'auto', advisory: 'cut' }), 'cut');
-  assert.equal(pickTransition({ requested: 'auto', advisory: 'fade' }), 'fade');
-  assert.equal(pickTransition({ requested: 'cut', advisory: 'move' }), 'cut');
-  assert.equal(pickTransition({ requested: 'fade' }), 'fade');
-  assert.equal(pickTransition({ requested: 'move', advisory: 'fade' }), 'move');
 });
 
 // ── transition math ──────────────────────────────────────────────────────────────────────
