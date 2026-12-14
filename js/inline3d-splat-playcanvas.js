@@ -54,7 +54,7 @@ import {
   displayViewHeight,
   eulerZXYFromQuat,
   qconj,
-  rigTransition,
+  rigPath,
   rigDisplayToCamera,
   rigIsFlyable,
   rigMoveSize,
@@ -5599,8 +5599,8 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   /**
-   * The move: dxr_rig_transition from `A` (where the viewer is — mid-flight included) to `B` (the
-   * view), convert-then-lerp, smoothstep-eased, with the stereo dip on top (its depth scaled with
+   * The move: rigPath from `A` (where the viewer is — mid-flight included) to `B` (the view),
+   * swinging about the focus, smoothstep-eased, with the stereo dip on top (its depth scaled with
    * the size of the move, native's moveIpdScale). The stereo multiplier starts where it was (`k0`)
    * and ends at 1.
    */
@@ -5609,7 +5609,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const dip = moveIpdDip(size);
     return animateView(ms, (u) => {
       const s = smoothstep(u);
-      const r = rigTransition(A.rig, B.rig, s, info);
+      const r = rigPath(A.rig, B.rig, s, info);
       const lens = { aspect: lerp(A.lens.aspect, B.lens.aspect, s), principal: [lerp(A.lens.principal[0], B.lens.principal[0], s), lerp(A.lens.principal[1], B.lens.principal[1], s)] };
       applyFlightRig(r, lens, moveIpdScale(u, k0, dip));
     }, seq);

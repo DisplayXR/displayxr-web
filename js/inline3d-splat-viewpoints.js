@@ -18,7 +18,10 @@
 // virtual display height and perspective factor log-linear; ipd / parallax linear. One deliberate
 // difference, because this is the web SDK: NO comfort clamp on a camera-typed output (the SDK's
 // rule is "guidelines, not guardrails": it warns, it never clamps a page's numbers).
-// What is NOT part of dxr_rig_transition and sits on top: the easing (smoothstep), the duration
+// The POSE of a viewpoint move is not that routine's (a straight line between two eyes cuts through
+// the subject when they face each other across it): rigPath swings about the focus, the native
+// viewer's GsViewRigPath.
+// What is NOT part of dxr_rig_transition and sits on top: that path, the easing (smoothstep), the duration
 // and the mid-flight stereo dip, both scaled by the size of the move (rigMoveSize).
 
 import { rotate } from './inline3d-splat-rig.js';
@@ -231,6 +234,81 @@ export function rigTransition(from, to, t, info) {
   };
 }
 
+// ── the move's path: about the focus (native GsViewRigPath, GsRigFocusFrame) ───────────────
+
+/** Opposite headings within this (radians) turn the + way: counter-clockwise seen from above. */
+const PATH_OPPOSITE_EPS = 1e-3;
+/** cos(pitch) under this is straight up / down: the heading is the image's, the roll 0. */
+const PATH_VERTICAL_EPS = 1e-4;
+
+const quatY = (a) => [0, Math.sin(a / 2), 0, Math.cos(a / 2)];
+const quatX = (a) => [Math.sin(a / 2), 0, 0, Math.cos(a / 2)];
+const quatZ = (a) => [0, 0, Math.sin(a / 2), Math.cos(a / 2)];
+
+/** A GL pose's { yaw, pitch, roll } (radians): q = Ry(yaw) · Rx(pitch) · Rz(roll), looking down −z. */
+export function pathAngles(q) {
+  const n = qnorm(q);
+  const f = rotv(n, [0, 0, -1]);
+  const pitch = Math.asin(Math.max(-1, Math.min(1, f[1])));
+  if (Math.hypot(f[0], f[2]) < PATH_VERTICAL_EPS) {
+    const x = rotv(n, [1, 0, 0]);
+    return { yaw: Math.atan2(-x[2], x[0]), pitch, roll: 0 };
+  }
+  const yaw = Math.atan2(-f[0], -f[2]);
+  const x = rotv(qmul(qconj(qmul(quatY(yaw), quatX(pitch))), n), [1, 0, 0]);
+  return { yaw, pitch, roll: Math.atan2(x[1], x[0]) };
+}
+
+/** An angle lerped the short way; the + way when the two are opposite. */
+function angleLerp(a, b, t) {
+  const turn = 2 * Math.PI;
+  let d = (b - a) % turn;
+  if (d > Math.PI) d -= turn;
+  else if (d <= -Math.PI) d += turn;
+  if (d < 0 && d <= -Math.PI + PATH_OPPOSITE_EPS) d += turn;
+  return a + d * t;
+}
+
+/** Where a rig looks: its focus, orientation and eye-to-focus distance (`dist` not finite = none). */
+export function rigFocusFrame(r, info) {
+  const q = r.pose.orientation;
+  const p = r.pose.position;
+  if (r.type === 'display') {
+    return { focus: p.slice(0, 3), q, dist: ((r.perspectiveFactor ?? 1) * r.virtualDisplayHeight * info.nominalDistance) / info.physicalHeight };
+  }
+  const dist = r.invConvergence > 0 ? 1 / r.invConvergence : Infinity;
+  const v = rotv(q, [0, 0, -dist]);
+  return { focus: [p[0] + v[0], p[1] + v[1], p[2] + v[2]], q, dist };
+}
+
+/**
+ * The move between two viewpoints: rigTransition for everything that is not the pose, and a pose
+ * that keeps looking at the focus. The focus is lerped, the distance to it log-lerped, and yaw,
+ * pitch and roll are lerped SEPARATELY, so the horizon stays level where a slerp would roll. Two
+ * views of one focus from opposite sides orbit it; two near views with one heading slide. One
+ * formula for every move. `t` is eased by the caller. No comfort ceiling mid-flight (native has one).
+ */
+export function rigPath(from, to, t, info) {
+  const out = rigTransition(from, to, t, info);
+  if (t <= 0 || t >= 1) return out;
+  const a = rigFocusFrame(rigAs(from, to.type, info), info);
+  const b = rigFocusFrame(to, info);
+  const A = pathAngles(a.q);
+  const B = pathAngles(b.q);
+  const q = qnorm(qmul(qmul(quatY(angleLerp(A.yaw, B.yaw, t)), quatX(lerp(A.pitch, B.pitch, t))), quatZ(angleLerp(A.roll, B.roll, t))));
+  const focus = [0, 1, 2].map((i) => lerp(a.focus[i], b.focus[i], t));
+  const dist = logLerp(a.dist, b.dist, t);
+  if (to.type === 'display') {
+    out.pose = { position: focus, orientation: q };
+    out.virtualDisplayHeight = (dist * info.physicalHeight) / (out.perspectiveFactor * info.nominalDistance);
+    return out;
+  }
+  const back = rotv(q, [0, 0, dist]);
+  out.pose = { position: [focus[0] + back[0], focus[1] + back[1], focus[2] + back[2]], orientation: q };
+  out.invConvergence = 1 / dist;
+  return out;
+}
+
 /** Every number a rig carries is finite and the ones that must be positive are (else no flight). */
 export function rigIsFlyable(r) {
   if (!r || (r.type !== 'camera' && r.type !== 'display')) return false;
@@ -238,7 +316,7 @@ export function rigIsFlyable(r) {
   if (r.type === 'camera') nums.push(r.invConvergence, r.halfTanVfov, r.m2v ?? 1);
   else nums.push(r.virtualDisplayHeight, r.perspectiveFactor ?? 1);
   if (!nums.every(Number.isFinite)) return false;
-  return r.type === 'camera' ? r.halfTanVfov > 0 && r.invConvergence >= 0 : r.virtualDisplayHeight > 0 && (r.perspectiveFactor ?? 1) > 0;
+  return r.type === 'camera' ? r.halfTanVfov > 0 && r.invConvergence > 0 : r.virtualDisplayHeight > 0 && (r.perspectiveFactor ?? 1) > 0;
 }
 
 /**

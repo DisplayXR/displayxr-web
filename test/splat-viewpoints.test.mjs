@@ -28,6 +28,9 @@ import {
   quatSlerp,
   quatAngleDeg,
   rigTransition,
+  rigPath,
+  qmul,
+  rigFocusFrame,
   rigDisplayToCamera,
   rigCameraToDisplay,
   rigAs,
@@ -427,7 +430,7 @@ test('moveIpdScale: from the start spread down to the dip at mid-flight, back up
 test('rigIsFlyable: finite numbers and positive sizes only', () => {
   assert.ok(rigIsFlyable(camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.4)));
   assert.ok(rigIsFlyable(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4)));
-  assert.ok(rigIsFlyable({ ...camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.4), invConvergence: 0 }), 'convergence at infinity flies (diopters)');
+  assert.equal(rigIsFlyable({ ...camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.4), invConvergence: 0 }), false, 'convergence at infinity has no focus to swing about (native places it at once too)');
   assert.equal(rigIsFlyable(camRig([NaN, 0, 0], [0, 0, 0, 1], 2, 0.4)), false);
   assert.equal(rigIsFlyable(dispRig([0, 0, 0], [0, 0, 0, 1], 0)), false);
   assert.equal(rigIsFlyable(null), false);
@@ -500,4 +503,71 @@ test('keys: PageDown/] next, PageUp/[ previous, Home default; never with a modif
   assert.equal(viewKeyAction({ key: 'ArrowRight' }), null, 'arrows stay the orbit / page’s');
   assert.equal(viewKeyAction({ key: 'PageDown', ctrlKey: true }), null);
   assert.equal(viewKeyAction({ key: ']', metaKey: true }), null);
+});
+
+// ── the path: about the focus ────────────────────────────────────────────────────────────
+
+const PATH_INFO = { physicalHeight: 0.2, nominalDistance: 0.5 };
+const RAD = Math.PI / 180;
+const ypr = (y, p, r = 0) => {
+  const q = qmul([0, Math.sin((y * RAD) / 2), 0, Math.cos((y * RAD) / 2)], [Math.sin((p * RAD) / 2), 0, 0, Math.cos((p * RAD) / 2)]);
+  return qmul(q, [0, 0, Math.sin((r * RAD) / 2), Math.cos((r * RAD) / 2)]);
+};
+const D = (y, p, vH, c = [0, 0, 0]) => dispRig(c, ypr(y, p), vH);
+const C = (y, p, eye, invd, htan, ipd = 1, roll = 0) => camRig(eye, ypr(y, p, roll), 1 / invd, htan, ipd);
+
+// The native viewer's vectors (gs_viewpoints_test.cpp TestPathVectors), so both viewers move alike.
+// V7's rotation is the exact one (half of a 30 degree roll). V5 gets a wider tolerance: native's
+// single precision loses the pitch's last digits that close to straight down.
+const VECTORS = [
+  ['V1 display swing', D(0, -20, 1), D(90, -35, 2, [1, 0.5, -2]), 0.5, [2.717527, 1.882528, 1.217527], [-0.219593, 0.371717, 0.090958, 0.897403], 3.535534, 1.414214, 1],
+  ['V2 display to camera', D(0, -10, 1), C(60, -25, [3, -1, 2], 0.4, 0.3, 2), 0.5, [1.711039, -0.276508, 2.498415], [-0.14694, 0.255807, 0.039372, 0.954684], 2.5, 0.249413, 3.5],
+  ['V3 near 180 (+179)', D(0, -15, 1), D(179, -15, 1), 0.5, [2.414723, 0.647048, 0.021073], [-0.092698, 0.697992, 0.091892, 0.70411], 2.5, 1, 1],
+  ['V4 near 180 (+181)', D(0, -15, 1), D(181, -15, 1), 0.5, [-2.414723, 0.647048, 0.021073], [-0.092698, -0.697992, -0.091892, 0.70411], 2.5, 1, 1],
+  ['V5 from straight down', C(30, -89.9, [0, 5, 0], 0.2, 0.3), C(-60, -30, [4, 2, 4], 0.25, 0.4), 0.25, [1.90724, 4.566064, 1.780347], [-0.606965, 0.051926, 0.039796, 0.792031], 4.728708, 0.324433, 1],
+  ['V6 across 180', D(170, -10, 1), D(-170, -10, 1), 0.5, [0, 0.43412, -2.46202], [0, -0.996195, -0.087156, 0], 2.5, 1, 1],
+  ['V7 roll', C(0, -10, [0, 1, 4], 0.25, 0.3), C(40, -10, [2, 1, 3], 0.25, 0.3, 1, 30), 0.5, [1.081252, 1, 3.723238], ypr(20, -10, 15), 4, 0.3, 1],
+  ['V8 across 180 back', D(-170, -10, 1), D(170, -10, 1), 0.25, [-0.214579, 0.43412, -2.452651], [-0.003802, -0.995247, -0.087073, 0.043453], 2.5, 1, 1],
+  ['V9 same focus, opposite sides (display)', D(0, -20, 1), D(180, -20, 1), 0.5, [2.349232, 0.855051, 0], [-0.122788, 0.696364, 0.122788, 0.696364], 2.5, 1, 1],
+  ['V10 same focus, opposite sides (camera)', C(0, 0, [0, 0, 4], 0.25, 0.3), C(180, 0, [0, 0, -6], 1 / 6, 0.3), 0.5, [4.89898, 0, 0], [0, 0.707107, 0, 0.707107], 4.89898, 0.3, 1],
+];
+for (const [name, from, to, t, eye, q, dist, fov, ipd] of VECTORS) {
+  test(`rigPath: native vector ${name}`, () => {
+    const r = rigPath(from, to, t, PATH_INFO);
+    const f = rigFocusFrame(r, PATH_INFO);
+    const eps = name.startsWith('V5') ? 4e-4 : 2e-6;
+    const back = rotate(f.q, [0, 0, f.dist]);
+    const gotEye = f.focus.map((v, i) => v + back[i]);
+    assert.ok(closeArr(gotEye, eye, eps), `eye ${gotEye}`);
+    const sign = Math.sign(f.q.reduce((s, v, i) => s + v * q[i], 0));
+    assert.ok(closeArr(f.q.map((v) => v * sign), q, eps), `q ${f.q}`);
+    assert.ok(close(f.dist, dist, 2e-6), `D ${f.dist}`);
+    assert.ok(close(r.type === 'display' ? r.virtualDisplayHeight : r.halfTanVfov, fov, 2e-6));
+    assert.ok(close(r.ipdFactor, ipd, 2e-6), `ipd ${r.ipdFactor}`);
+  });
+}
+
+test('rigPath: ends are exact, the eye keeps its distance from a shared focus, and no frame jumps', () => {
+  const from = D(0, -20, 1);
+  for (const to of [D(180, -35, 2), C(120, -10, [3, 1, -2], 0.4, 0.3)]) {
+    assert.deepEqual(rigPath(from, to, 1, PATH_INFO), rigTransition(from, to, 1, PATH_INFO));
+    assert.deepEqual(rigPath(from, to, 0, PATH_INFO), rigTransition(from, to, 0, PATH_INFO));
+    let prev = rigFocusFrame(rigPath(from, to, 0, PATH_INFO), PATH_INFO);
+    for (let i = 1; i <= 400; i++) {
+      const f = rigFocusFrame(rigPath(from, to, i / 400, PATH_INFO), PATH_INFO);
+      assert.ok(quatAngleDeg(prev.q, f.q) < 1, `turn at ${i}`);
+      assert.ok(f.focus.every((v, k) => Math.abs(v - prev.focus[k]) < 0.05), `focus at ${i}`);
+      prev = f;
+    }
+  }
+  for (let i = 0; i <= 20; i++) {
+    const f = rigFocusFrame(rigPath(D(0, -20, 1), D(180, -20, 1), i / 20, PATH_INFO), PATH_INFO);
+    assert.ok(close(f.dist, 2.5, 1e-9) && closeArr(f.focus, [0, 0, 0]), 'an orbit, never through the subject');
+  }
+});
+
+test('rigPath: a newer move starts where the overtaken one is, display to camera included', () => {
+  const mid = rigPath(D(0, -20, 1), C(120, -10, [3, 1, -2], 0.4, 0.3), 0.37, PATH_INFO);
+  const next = rigPath(mid, D(-80, -30, 2, [1, 0, 0]), 1e-9, PATH_INFO);
+  assert.ok(rigClose(next, rigPath(mid, D(-80, -30, 2, [1, 0, 0]), 0, PATH_INFO), 1e-6));
 });

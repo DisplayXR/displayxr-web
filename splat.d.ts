@@ -1065,8 +1065,8 @@ export interface SplatViewOptions {
   /**
    * `'move'` (default): the rig
    * interpolation between ANY two views — either rig, display ↔ camera included, any size of jump
-   * (displayxr-common's dxr_rig_transition: convert, then pose slerp + lerp, convergence in
-   * diopters, FOV in angle, ipd / parallax linear; no comfort clamp) — smoothstep-eased, from
+   * (displayxr-common's dxr_rig_transition: convert, then lerp, FOV in angle, ipd / parallax linear; no comfort clamp) on a path that
+   * swings about the focus with a level horizon — smoothstep-eased, from
    * wherever the viewer is (a flight overtaken mid-air included), with the stereo depth dipped
    * mid-way by an amount that grows with the move. `'cut'`: at once — when asked for, or (with a
    * console warning) when a rig's numbers cannot be interpolated.

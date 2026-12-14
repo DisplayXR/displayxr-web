@@ -34,9 +34,9 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   The pose resets to the view's rest, as `setRig` does.
 - **The move.** One transition, `'move'` (default): a smooth interpolation of
   the rig's pose and parameters between ANY two views — display ↔ camera and big jumps included —
-  ported from displayxr-common's `dxr_rig_transition` (exact convert-then-lerp: position linear,
-  orientation slerped, convergence in diopters, FOV in angle, ipd / parallax linear; no comfort
-  clamp). Smoothstep-eased; its length (800 ms for a short hop, +300 ms per unit of move size,
+  ported from displayxr-common's `dxr_rig_transition` (exact convert-then-lerp: FOV in angle, ipd / parallax linear; no comfort clamp), with
+  a path that swings about the focus, the native viewer's: views of one subject from opposite sides
+  orbit it with a level horizon instead of cutting through it, and nearby views slide. Smoothstep-eased; its length (800 ms for a short hop, +300 ms per unit of move size,
   at most 2000 ms) and its mid-flight stereo dip (40 % for a hop, down to 15 % for a big move)
   scale with the size of the move — the native viewer's numbers and size metric, so both viewers
   pace a step alike. A newer `setView` flies on from wherever the viewer is, mid-flight included.
