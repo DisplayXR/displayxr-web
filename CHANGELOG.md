@@ -18,20 +18,31 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   its own with a warning; a `ref` whose camera block is refused is dropped, never filled in. A
   view's rig follows the waterfall's order unchanged (caller › entry › block present › display);
   with no `intrinsics` it takes the default view's resolved lens, with no `focus.point` it looks
-  straight ahead at the default view's convergence distance. No cloud pass per view.
+  straight ahead at the default view's convergence distance. No cloud pass per view. A display-rig
+  view is placed by the definition the native viewer shares: pivot = the focus point, orbit = the
+  absolute heading of its `rest` (roll dropped), size = virtual display height
+  `|focus.point| · H / N` from the browser's display info (the virtual eye stands at `rest`); its
+  `dxr` factors are declared.
+- **A block's `focus.point` is read in its rest-camera frame** (model point = `rest.position +
+  R(rest.rotation) · focus.point`), as the native viewer reads it — for `camera` and every entry.
+  Unchanged for a block whose `rest` is the identity (every lifted photo).
 - **`handle.views`** (frozen `{ id, name, rig, transition, thumbnail, isDefault }`), **`handle.view`**
   (the current id; `null` after `setRig`), **`handle.setView(idOrIndex, { transition, ms })`** and
   **`handle.onViewChange`** — PlayCanvas backend; Spark lists `views` read-only and its `setView`
   throws, as does `controls:'page'`. Latest wins: an overtaken call resolves `{ superseded: true }`.
   The pose resets to the view's rest, as `setRig` does.
-- **Transitions.** `'auto'` (default): a short hop on the same rig (under ~20° of turn) flies, a big
-  jump fades. `'move'`: an 800 ms smoothstep flight ported from displayxr-common's
-  `dxr_rig_transition` (position linear, orientation slerped, convergence in diopters), with the
-  stereo depth dipped to 40 % mid-flight. `'fade'`: flatten the stereo depth, then crossfade the flat
-  frames (setSource's frame snapshot) or — new option **`viewpointJump: 'dip'`** — fade the splat to
-  the tile's backdrop and back, then restore depth. `'cut'`: at once. A camera-rig view far outside
-  the capture's ±15° gets a console warning, never a refusal. These timings have not been checked on
-  a 3D panel yet.
+- **Transitions.** `'auto'` (default) = the file's hint, else `'move'`: a smooth interpolation of
+  the rig's pose and parameters between ANY two views — display ↔ camera and big jumps included —
+  ported from displayxr-common's `dxr_rig_transition` (exact convert-then-lerp: position linear,
+  orientation slerped, convergence in diopters, FOV in angle, ipd / parallax linear; no comfort
+  clamp). Smoothstep-eased; its length (800 ms for a short hop up to a 1600 ms cap) and its
+  mid-flight stereo dip (barely any for a hop, down to 40 % for a big move) scale with the size of
+  the move. A newer `setView` flies on from wherever the viewer is, mid-flight included. `'fade'`
+  (flatten, then crossfade the flat frames or — new option **`viewpointJump: 'dip'`** — fade to
+  the tile's backdrop, then restore depth) and `'cut'` play only when asked for, or `'fade'` as a
+  logged fallback when a rig cannot be interpolated. A camera-rig view far outside the capture's
+  ±15° gets a console warning, never a refusal. None of these timings has been checked on a 3D
+  panel yet.
 - **The chrome** (`viewpoints: 'ui'`, the default, with two or more views): prev / next chevrons and
   a label (`Fountain · camera · 2 / 3`) at the bottom of the tile; the label opens the list. Keys
   only while the tile has focus: PageDown / `]`, PageUp / `[`, Home. `viewpoints: 'api'` keeps the

@@ -50,17 +50,20 @@ import {
   viewConeDeg,
   pickTransition,
   viewLabel,
-  displayViewQuat,
+  displayViewHeading,
+  viewRestDistance,
+  displayViewHeight,
   eulerZXYFromQuat,
-  quatFromEulerZXY,
-  quatAngleDeg,
-  cameraFlightState,
-  cameraFlightAt,
+  qconj,
   rigTransition,
+  rigDisplayToCamera,
+  rigIsFlyable,
+  rigMoveSize,
+  moveDurationMs,
+  moveIpdFloor,
   smoothstep,
   ipdDip,
-  logLerp,
-  VIEW_MOVE_MS,
+  lerp,
   VIEW_FLATTEN_MS,
   VIEW_FADE_MS,
   VIEW_CONE_DEG,
@@ -97,7 +100,7 @@ import { LiveOutgoing, resolveOutgoingOption, defaultOutgoing, yieldIdle } from 
 import { viewerEaseFor, frameTrackingState } from './inline3d-viewer-ease.js';
 import { VideoPlane, validateSetVideo, PAGE_VIDEO_ERROR, eyeSplit, EYE_SPLIT_UNIFORM, makeSbsMaterial } from './inline3d-splat-video.js';
 import { LayerRigCameras, validateLayerRig, validateLayerRigOptions, DEFAULT_VIEWER_DISTANCE_M } from './inline3d-splat-layer-rig.js';
-import { RigTracker, remapViews, nodePose, sameRig } from './inline3d-splat-rig-map.js';
+import { RigTracker, remapViews, nodePose, sameRig, cameraPortal } from './inline3d-splat-rig-map.js';
 import { resolveDiag, DiagRecorder, startDiagLoop, registerDiag, watchContent, DIAG_SWITCHES } from './inline3d-splat-diag.js';
 import {
   glBufferLimits,
@@ -1476,6 +1479,42 @@ export class PlayCanvasSplatViewer {
     this._screenPlaneShift = 0;
     this._framedDepth = null;
     this._applyTransform();
+  }
+
+  /**
+   * setView's flight (./inline3d-splat-viewpoints.js): the pivot as ONE similarity, written
+   * straight in — no pitch / zoom clamp, no easing, no relax, no screen-plane slide — so a flight
+   * frame shows exactly the interpolated rig. `scale` is the whole fit × zoom. The arrival
+   * re-applies the view the normal way (applyRig), which puts every clamp and fit back.
+   */
+  setFlightPivot({ yaw, pitch, roll, scale, focus, recentre }) {
+    if (this.pageCamera) return;
+    this._orbitMode = null;
+    this._zoomMode = null;
+    this._yaw = this._targetYaw = yaw;
+    this._pitch = this._targetPitch = pitch;
+    this._roll = this._targetRoll = roll;
+    this._depthOffset = 0;
+    this._screenPlaneShift = 0;
+    const fs = this._fitScale > 0 ? this._fitScale : 1;
+    this._zoom = this._targetZoom = this._restZoom = scale / fs;
+    this._focusRecentres = !!recentre;
+    this._focus = { x: focus[0], y: focus[1], z: focus[2] };
+    this._targetFocus = { ...this._focus };
+    this._focusSettled = true;
+    this._applyFocus();
+    this._applyTransform();
+    this._lastInput = now();
+  }
+
+  /** setView's flight on a camera-typed rig: the mono camera at `pose` (display space) with lens `K`. */
+  useFlightCamera(position, orientation, K) {
+    if (this.pageCamera) return;
+    this.mono.pose = poseMatrix(position, orientation);
+    this.mono.capture = K;
+    this.mono.fov = captureVerticalFovDeg(K, NaN, this.mono.near, 'height');
+    this.mono.far = Math.max(this.mono.far, CAPTURE_FAR);
+    this._updateMonoProjection();
   }
 
   /** Back to the display rig's mono camera (setSource from a photo lift to an object). */
@@ -3876,6 +3915,14 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   let viewWarned = new Set();
   /** The tile chrome (chevrons + label), or null. */
   let viewUi = null;
+  /**
+   * The flight state on screen — `{ rig, lens }`, the content-space dxr rig the viewer shows right
+   * now — while a setView move is in flight or was overtaken mid-flight; null once a view (or any
+   * rig) is applied the normal way. Non-null means the declared rig is the flight's, not out.rig's.
+   */
+  let viewLive = null;
+  /** The panel facts the rig converters need, from getDisplayInfo() (defaults until it lands). */
+  let viewMetrics = null;
   // handle.setLayerRig: the per-rig cameras and where they read the declared rig from.
   // Kill switch `nolayerrig`: requests are recorded but every layer stays on the eye camera.
   function layerRigs() {
@@ -3930,7 +3977,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     // On a display-rig view (setView) the rest pose is that view's turn of the subject.
     resetPose: () => {
       viewer.resetPose();
-      if (out.rig?.viewId && !pageMode) applyViewOrbit(out.rig);
+      if (out.rig?.placement && !pageMode) applyViewPlacement(out.rig, false);
     },
     /**
      * controls:'page' — the page's camera for the next frame drawn. See normalizeCameraPose for
@@ -4417,6 +4464,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   function pushViewRig(force) {
     if (pageMode) return; // pageTick declares the rig every frame
     if (vid?.on) return; // setVideo holds the display rig; exit re-declares what was there
+    if (viewLive) return; // a setView flight declares its own rig every frame
     if (!out.rig || out.rig.type !== 'camera') return;
     const pose = viewer.mono.pose;
     const f = viewer.getFocus();
@@ -4894,7 +4942,8 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       viewer.setFocus(modelToContent(resolved.focus), { snap: true, recentre: true });
     }
     if (disp) resolved.frame = bounds ? { center: bounds.center.slice(), extent: bounds.extent.slice(), source: 'splat' } : null;
-    declareDisplay(disp || { vH: bootFraming.vH });
+    // A display-rig VIEW's own `dxr` factors (native applies them on the display rig too).
+    declareDisplay(disp || { vH: bootFraming.vH, ...(resolved.displayDxr || {}) });
     if (bounds) depth.resume();
   }
 
@@ -5202,8 +5251,47 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     // A sticky setRig choice is not the default view's rig: no named view is current then.
     viewId = def && !rigOverride ? def.id : null;
     viewTarget = viewId ? viewList.indexOf(def) : -1;
-    if (viewList.length && !pageMode && resolved) warnViewCone(resolved);
+    if (viewList.length && !pageMode && resolved) {
+      warnViewCone(resolved);
+      // A display-rig opening view with a `rest` is PLACED (heading, pivot) like every display-rig
+      // view, so Home lands exactly where loading did — only when the file has a views list.
+      if (viewId && resolved.type === 'display') {
+        decorateDisplayView(resolved, def.block);
+        if (resolved.displayDxr) declareDisplay({ vH: bootFraming.vH, ...resolved.displayDxr });
+        applyViewPlacement(resolved, false);
+      }
+      refreshViewMetrics();
+    }
     syncViewUi();
+  }
+
+  /** viewMetrics from the tile's display (async; the defaults until it answers). */
+  function refreshViewMetrics() {
+    const done = (info) => {
+      viewMetrics = displayMetricsFrom(info ?? null, null, globalThis.devicePixelRatio || 1);
+      // the size of a placed display-rig view depends on H / N: redo it once they are the panel's
+      if (!removed && !viewLive && !pageMode && out.rig?.placement?.dist) applyViewPlacement(out.rig, true);
+    };
+    let p = null;
+    try {
+      p = handle?.getDisplayInfo?.();
+    } catch {
+      /* no display API: the defaults */
+    }
+    if (p && typeof p.then === 'function') p.then(done, () => done(null));
+    else done(null);
+  }
+
+  /**
+   * dxr's `info` for the rig converters: the display rig's virtual display is the CANVAS, so H is
+   * the canvas's physical height and N the nominal viewer distance (both from getDisplayInfo(),
+   * defaults until it lands — a wrong H/N only bends the path's middle, never its ends).
+   */
+  function viewInfo() {
+    const m = viewMetrics || displayMetricsFrom(null, null, 1);
+    const ch = canvas.clientHeight || canvas.getBoundingClientRect?.().height || 0;
+    const H = ch > 0 ? ch * m.metersPerCssPx : m.displaySizeM[1];
+    return { physicalHeight: H > 0 ? H : 0.2, nominalDistance: m.nominalViewerM > 0 ? m.nominalViewerM : 0.6 };
   }
 
   /**
@@ -5237,6 +5325,21 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   /**
+   * A DISPLAY-rig view's placement, the shared definition (displayViewHeading): the orbit's
+   * absolute heading from `rest`, the size from the rest-to-pivot distance (the virtual eye stands
+   * at `rest`), and the block's `dxr` factors. The pivot itself is the waterfall's focus
+   * (blockFocusModel). Kept on the resolved rig so a resetPose comes back to it.
+   */
+  function decorateDisplayView(r, block) {
+    // No focus.point in the block: the waterfall's pivot (nearest clump, ...) gives the distance.
+    const rp = r.rest?.position;
+    const fallback = Array.isArray(r.focus) && Array.isArray(rp) ? Math.hypot(r.focus[0] - rp[0], r.focus[1] - rp[1], r.focus[2] - rp[2]) : null;
+    r.placement = block?.rest ? { ...displayViewHeading(block.rest, flipY), dist: viewRestDistance(block) ?? (fallback > 1e-9 ? fallback : null) } : null;
+    const x = block?.dxr;
+    r.displayDxr = x && (x.ipdFactor !== null || x.parallaxFactor !== null) ? { ipdFactor: x.ipdFactor ?? 1, parallaxFactor: x.parallaxFactor ?? 1 } : null;
+  }
+
+  /**
    * What a view resolves to. The default view: the load-time waterfall. Any other: the same
    * waterfall on the entry's own block (lens and focus inherited from the default view when it
    * left them out — no cloud pass), with addSplat's `rig` option still first in the rig order.
@@ -5245,7 +5348,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const def = defaultViewRig();
     if (v.isDefault) {
       def.viewId = v.id;
-      def.displayQuat = null; // the display rig as it opens today: unturned
+      if (def.type === 'display') decorateDisplayView(def, v.block);
       return def;
     }
     const { block, inheritedLens } = viewBlockFor(v, def);
@@ -5262,19 +5365,13 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     applyStereoTo(r);
     r.focusDefault = r.focus.slice();
     r.focusDefaultSource = r.focusSource;
-    r.displayQuat = r.type === 'display' ? displayViewQuat(block.rest, def.rest, flipY) : null;
+    if (r.type === 'display') decorateDisplayView(r, block);
     return r;
-  }
-
-  /** Where a display-rig view's orbit centre sits, in content space (applyRig's own choice). */
-  function displayFocusContent(r) {
-    if (r.focusSource === 'caller' || r.focusSource === 'block') return modelToContent(r.focus);
-    const b = current?.rigIn?.bounds;
-    return b ? b.center.slice() : modelToContent(r.focus);
   }
 
   /** Put the viewer on a view at once (the arrival of every transition, and 'cut'). */
   function applyView(r) {
+    viewLive = null; // the viewer shows out.rig again, declared the normal way
     rigOverride = null; // a view's rig is the view's, not a sticky setRig choice
     // setRig('display')'s environment and grab pass belong to that override, not to a view.
     dropRigEnvironment();
@@ -5284,37 +5381,182 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     }
     out.rig = r;
     applyRig(r, current.rigIn.bounds, true);
-    applyViewOrbit(r);
+    applyViewPlacement(r, true);
     viewer.onTick?.();
   }
 
-  /** A display-rig view's turn of the subject, as the orbit's rest (identity: nothing to do). */
-  function applyViewOrbit(r) {
-    if (r?.type === 'display' && r.displayQuat) {
-      const e = eulerZXYFromQuat(r.displayQuat);
-      if (Math.abs(e.yaw) > 1e-9 || Math.abs(e.pitch) > 1e-9 || Math.abs(e.roll) > 1e-9) {
-        const [lo, hi] = viewer.pitchLimit;
-        if ((e.pitch < lo || e.pitch > hi) && !viewWarned.has(`pitch:${r.viewId}`)) {
-          viewWarned.add(`pitch:${r.viewId}`);
-          console.warn(`[inline3d/splat] view "${r.viewId}" looks ${e.pitch.toFixed(1)}° up/down; the orbit's pitch limit is [${lo}, ${hi}]°, so it is shown at the limit.`);
-        }
-        viewer.setPose({ yaw: e.yaw, pitch: e.pitch, roll: e.roll });
+  /**
+   * A display-rig view's placement onto the viewer: the heading as the orbit's rest, and (`scale`,
+   * on arrival only — a resetPose keeps the size it has) the size that stands the virtual eye at
+   * the view's `rest`, in place of the auto-fit.
+   */
+  function applyViewPlacement(r, scale) {
+    const pl = r?.type === 'display' ? r.placement : null;
+    if (!pl) return;
+    const [lo, hi] = viewer.pitchLimit;
+    if ((pl.pitch < lo || pl.pitch > hi) && !viewWarned.has(`pitch:${r.viewId}`)) {
+      viewWarned.add(`pitch:${r.viewId}`);
+      console.warn(`[inline3d/splat] view "${r.viewId}" looks ${pl.pitch.toFixed(1)}° up/down; the orbit's pitch limit is [${lo}, ${hi}]°, so it is shown at the limit.`);
+    }
+    viewer.setPose({ yaw: pl.yaw, pitch: pl.pitch, roll: 0 });
+    if (scale && pl.dist) {
+      const vHc = displayViewHeight(pl.dist, viewInfo());
+      if (vHc > 0) {
+        viewer._fitScale = viewer.vH / vHc;
+        viewer._screenPlaneShift = 0; // the pivot is on the glass
+        viewer._applyTransform();
       }
     }
   }
 
-  /** setView's stereo multiplier, applied to whatever rig is declared now. */
+  // ── the flight: everything as content-space dxr rigs ──
+  /** Display space → content space: the rig node's TRS (the inverse pivot). */
+  function toContent(trs, p, q) {
+    const v = qrot(trs.rotation, [p[0] * trs.scale, p[1] * trs.scale, p[2] * trs.scale]);
+    return { position: [trs.position[0] + v[0], trs.position[1] + v[1], trs.position[2] + v[2]], orientation: qmul(trs.rotation, q) };
+  }
+  const canvasLens = () => {
+    const box = canvas.getBoundingClientRect();
+    return { aspect: box.height > 0 ? box.width / box.height : 4 / 3, principal: [0.5, 0.5] };
+  };
+  const lensOf = (K) => (K && K.width > 0 && K.height > 0 ? { aspect: K.width / K.height, principal: [K.cx / K.width, K.cy / K.height] } : canvasLens());
+
+  /**
+   * What the viewer shows right now as ONE content-space dxr rig (+ the lens's aspect / principal
+   * point, which dxr's rig does not carry): the DECLARED rig pulled back through the pivot, so the
+   * page's orbit / zoom is in it. The transition multiplier is divided back out (the flight
+   * carries it separately).
+   */
+  function stateRig() {
+    if (viewLive) return viewLive;
+    const trs = pivotInverseTRS(viewer.pivotState());
+    const d = out.viewRig;
+    const k = viewDepthK > 1e-6 ? viewDepthK : 0;
+    if (d?.type === 'camera') {
+      const pose = toContent(trs, [d.position.x, d.position.y, d.position.z], [d.orientation.x, d.orientation.y, d.orientation.z, d.orientation.w]);
+      return {
+        rig: {
+          type: 'camera',
+          pose,
+          invConvergence: (d.convergenceDiopters || 0) / trs.scale,
+          halfTanVfov: Math.tan(d.verticalFov / 2),
+          m2v: (d.metersToVirtual ?? 1) * trs.scale,
+          ipdFactor: k ? d.ipdFactor / k : (out.rig?.ipdFactor ?? 1),
+          parallaxFactor: d.parallaxFactor,
+        },
+        lens: lensOf(viewer.mono.capture),
+      };
+    }
+    const disp = d?.type === 'display' ? d : null;
+    const p = disp ? [disp.position.x, disp.position.y, disp.position.z] : [0, 0, 0];
+    const q = disp ? [disp.orientation.x, disp.orientation.y, disp.orientation.z, disp.orientation.w] : [0, 0, 0, 1];
+    const base = lastDisplayBase || { vH: bootFraming.vH };
+    return {
+      rig: {
+        type: 'display',
+        pose: toContent(trs, p, q),
+        virtualDisplayHeight: (disp ? disp.virtualDisplayHeight : viewer.vH) * trs.scale,
+        perspectiveFactor: disp?.perspectiveFactor ?? 1,
+        ipdFactor: disp ? (k ? disp.ipdFactor / k : stereoScalar(base.ipdFactor ?? 1, 'ipd') * depth.factor) : 1,
+        parallaxFactor: disp ? disp.parallaxFactor : 1,
+      },
+      lens: canvasLens(),
+    };
+  }
+
+  /**
+   * Show one flight frame: a content-space dxr rig onto the viewer and the runtime, with `k` (the
+   * dip) on its ipd. A camera-typed rig: the mono camera at the rig's pose, the pivot the identity,
+   * a camera rig declared. A display-typed rig: the display rig declared at the boot height, the
+   * pivot the similarity that brings the rig's virtual display onto it.
+   */
+  function applyFlightRig(r, lens, k) {
+    viewDepthK = k;
+    viewLive = { rig: r, lens };
+    lastConvergence = Number.NaN;
+    declaredDisplay = null;
+    const pos = r.pose.position;
+    const q = r.pose.orientation;
+    if (r.type === 'camera') {
+      let ipd = r.ipdFactor;
+      let par = r.parallaxFactor;
+      let m2v = r.m2v ?? 1;
+      // m2v multiplies the eye exactly as ipd and parallax do (dxr_view_math.c): move a large eye
+      // scale (a display rig converted in big scene units) into it, render-identical.
+      const g = Math.max(ipd, par);
+      if (g > 1) {
+        m2v *= g;
+        ipd /= g;
+        par /= g;
+      }
+      const d = r.invConvergence > 1e-9 ? 1 / r.invConvergence : 1e6;
+      const f = qrot(q, [0, 0, -d]);
+      viewer.setFlightPivot({ yaw: 0, pitch: 0, roll: 0, scale: 1, focus: [pos[0] + f[0], pos[1] + f[1], pos[2] + f[2]], recentre: false });
+      const H = 1000;
+      const W = H * lens.aspect;
+      const fy = H / (2 * r.halfTanVfov);
+      viewer.useFlightCamera(pos, q, { fx: fy, fy, cx: lens.principal[0] * W, cy: lens.principal[1] * H, width: W, height: H });
+      camRigObj ||= {};
+      out.viewRig = camRigObj = cameraRigFromPose(
+        { position: { x: pos[0], y: pos[1], z: pos[2] }, orientation: { x: q[0], y: q[1], z: q[2], w: q[3] }, fov: (2 * Math.atan(r.halfTanVfov)) / DEG },
+        { convergence: d, ipdFactor: ipd * k, parallaxFactor: par, metersToVirtual: m2v, out: camRigObj },
+      );
+    } else {
+      if (viewer.mono.capture) viewer.useDisplayCamera();
+      const e = eulerZXYFromQuat(qconj(q));
+      viewer.setFlightPivot({ yaw: e.yaw, pitch: e.pitch, roll: e.roll, scale: viewer.vH / r.virtualDisplayHeight, focus: pos, recentre: true });
+      out.viewRig = displayRig({
+        virtualDisplayHeight: viewer.vH,
+        ipdFactor: r.ipdFactor * k,
+        parallaxFactor: r.parallaxFactor,
+        perspectiveFactor: r.perspectiveFactor ?? 1,
+      });
+    }
+    declareViewRig(handle, out.viewRig);
+    // A declaration reaches the runtime's views a frame or more later, and a flight changes the
+    // pivot in the same frame — harmless while both rigs are camera rigs (the rig tracker remaps
+    // views located for the old one), a one-frame jump at a display ↔ camera switch, because the
+    // tracker cannot locate a display rig. It can, given N: a display rig IS a camera portal
+    // (rigDisplayToCamera, exact; the window does not even depend on H / N). So give the flight's
+    // display declarations one, and the switch frames are remapped like any camera-rig change.
+    const L = viewer.rigTrack?.latest;
+    if (L && L.rig.type === 'display' && !L.portal && out.viewRig.type === 'display') L.portal = displayPortal(out.viewRig);
+  }
+
+  /** A DISPLAY-rig descriptor's portal, through its exact camera equivalent (rig space), or null. */
+  function displayPortal(d) {
+    const p = d.position || { x: 0, y: 0, z: 0 };
+    const o = d.orientation || { x: 0, y: 0, z: 0, w: 1 };
+    const c = rigDisplayToCamera(
+      { pose: { position: [p.x, p.y, p.z], orientation: [o.x, o.y, o.z, o.w] }, virtualDisplayHeight: d.virtualDisplayHeight, perspectiveFactor: d.perspectiveFactor ?? 1, ipdFactor: d.ipdFactor ?? 1, parallaxFactor: d.parallaxFactor ?? 1 },
+      viewInfo(),
+    );
+    return cameraPortal({
+      type: 'camera',
+      position: { x: c.pose.position[0], y: c.pose.position[1], z: c.pose.position[2] },
+      orientation: o,
+      convergenceDiopters: c.invConvergence,
+      verticalFov: 2 * Math.atan(c.halfTanVfov),
+      metersToVirtual: c.m2v,
+      ipdFactor: c.ipdFactor,
+      parallaxFactor: c.parallaxFactor,
+    });
+  }
+
+  /** setView's stereo multiplier, applied to whatever rig is declared now (a frozen flight's too). */
   function setViewDepth(k) {
     viewDepthK = k;
     if (pageMode || vid?.on || !out.rig) return;
-    if (out.rig.type === 'camera') pushViewRig(true);
+    if (viewLive) applyFlightRig(viewLive.rig, viewLive.lens, k);
+    else if (out.rig.type === 'camera') pushViewRig(true);
     else declareDisplay(lastDisplayBase || { vH: bootFraming.vH });
   }
 
   /**
    * End the setView in flight: its promise resolves { superseded: true }, its overlay / fade come
    * down. `resetDepth`: back to full stereo at once (setRig / setSource / setVideo take the rig
-   * over); a newer setView keeps the depth where it is and carries on from there.
+   * over, and the flight state goes); a newer setView keeps the state where it is and carries on
+   * from there.
    */
   function cancelViewFlight({ resetDepth }) {
     viewSeq++;
@@ -5324,9 +5566,12 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       p.cleanup?.();
       p.resolve({ superseded: true });
     }
-    if (resetDepth && viewDepthK !== 1) {
-      viewDepthK = 1;
-      if (!removed) setViewDepth(1);
+    if (resetDepth) {
+      viewLive = null;
+      if (viewDepthK !== 1) {
+        viewDepthK = 1;
+        if (!removed) setViewDepth(1);
+      }
     }
   }
 
@@ -5359,44 +5604,19 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     });
   }
 
-  /** The short hop: dxr_rig_transition's pose fly, with the stereo dip on top. */
-  async function flyToView(from, to, ms, seq) {
-    const k0 = viewDepthK;
-    const pose0 = viewer.getPose();
-    if (to.type === 'camera') {
-      const a = cameraFlightState(from);
-      const b = cameraFlightState(to);
-      return animateView(ms, (u) => {
-        const s = smoothstep(u);
-        const st = cameraFlightAt(a, b, s);
-        // out.rig follows the flight, so a setView that overtakes this one starts from here.
-        out.rig.rest = st.rest;
-        out.rig.intrinsics = st.intrinsics;
-        out.rig.focus = st.focus;
-        out.rig.convergence = st.convergence;
-        out.rig.ipdFactor = st.ipdFactor;
-        out.rig.parallaxFactor = st.parallaxFactor;
-        viewer.useCaptureCamera(out.rig);
-        // an orbit / zoom the viewer had made relaxes home over the same flight
-        viewer.setPose({ yaw: pose0.yaw * (1 - s), pitch: pose0.pitch * (1 - s), roll: pose0.roll * (1 - s), zoom: logLerp(pose0.zoom, 1, s), depthOffset: pose0.depthOffset * (1 - s) });
-        viewDepthK = (k0 + (1 - k0) * s) * ipdDip(u);
-        viewer.setFocus(modelToContent(st.focus), { snap: true, recentre: false });
-        pushViewRig(true);
-      }, seq);
-    }
-    // display → display: the orbit orientation and the orbit centre, as two dxr display rigs
-    const vH = viewer.vH;
-    const rig = (q, f, r) => ({ type: 'display', pose: { position: f, orientation: q }, virtualDisplayHeight: vH, perspectiveFactor: 1, ipdFactor: r.ipdFactor, parallaxFactor: r.parallaxFactor });
-    const f0 = viewer.getFocus();
-    const A = rig(quatFromEulerZXY(pose0.yaw, pose0.pitch, pose0.roll), [f0.x, f0.y, f0.z], from);
-    const B = rig(to.displayQuat || [0, 0, 0, 1], displayFocusContent(to), to);
+  /**
+   * The move: dxr_rig_transition from `A` (where the viewer is — mid-flight included) to `B` (the
+   * view), convert-then-lerp, smoothstep-eased, with the stereo dip on top (its depth scaled with
+   * the size of the move). The stereo multiplier starts where it was (`k0`) and ends at 1.
+   */
+  function flyToView(A, B, ms, size, k0, seq) {
+    const info = viewInfo();
+    const floor = moveIpdFloor(size);
     return animateView(ms, (u) => {
       const s = smoothstep(u);
-      const r = rigTransition(A, B, s);
-      const e = eulerZXYFromQuat(r.pose.orientation);
-      viewer.setPose({ yaw: e.yaw, pitch: e.pitch, roll: e.roll, zoom: logLerp(pose0.zoom, 1, s), depthOffset: pose0.depthOffset * (1 - s) });
-      viewer.setFocus(r.pose.position, { snap: true, recentre: true });
-      setViewDepth((k0 + (1 - k0) * s) * ipdDip(u));
+      const r = rigTransition(A.rig, B.rig, s, info);
+      const lens = { aspect: lerp(A.lens.aspect, B.lens.aspect, s), principal: [lerp(A.lens.principal[0], B.lens.principal[0], s), lerp(A.lens.principal[1], B.lens.principal[1], s)] };
+      applyFlightRig(r, lens, lerp(k0, 1, s) * ipdDip(u, floor));
     }, seq);
   }
 
@@ -5502,19 +5722,38 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       viewUi?.update();
       const from = viewId;
       const to = resolveView(v);
-      const fromRig = out.rig;
-      const angle = fromRig ? quatAngleDeg(fromRig.rest.rotation, to.rest.rotation) : 180;
-      const pick = pickTransition({ requested, advisory: v.transition, fromRig: fromRig?.type, toRig: to.type, angleDeg: angle });
-      if (pick.warn) console.warn(`[inline3d/splat] setView("${v.id}"): ${pick.warn}.`);
+      let transition = pickTransition({ requested, advisory: v.transition });
+      // Where the viewer is now — a flight overtaken mid-air included (latest wins FROM HERE).
+      const live = out.rig ? stateRig() : null;
       let ok = true;
-      if (pick.transition === 'cut' || !fromRig) {
+      if (transition === 'move' && !live) transition = 'cut';
+      if (transition === 'move' && !rigIsFlyable(live.rig)) {
+        console.info(`[inline3d/splat] setView("${v.id}"): the current rig cannot be interpolated, so this plays as 'fade'.`);
+        transition = 'fade';
+      }
+      if (transition === 'cut') {
         applyView(to);
         if (viewDepthK !== 1) setViewDepth(1);
-      } else if (pick.transition === 'move') {
-        ok = await flyToView(fromRig, to, o.ms ?? VIEW_MOVE_MS, seq);
-        if (ok) {
-          viewDepthK = 1;
-          applyView(to); // lands exactly: the flight's last frame IS this state
+      } else if (transition === 'move') {
+        const k0 = viewDepthK;
+        // The target as the viewer will show it: apply it (no frame is drawn inside this task),
+        // read it back as a rig, then put the viewer back where it was and fly. So the flight
+        // lands on exactly what the arrival applies — fit, focus, placement and all.
+        viewDepthK = 1;
+        applyView(to);
+        const target = stateRig();
+        applyFlightRig(live.rig, live.lens, k0);
+        if (!rigIsFlyable(target.rig)) {
+          console.info(`[inline3d/splat] setView("${v.id}"): view "${v.id}"'s rig cannot be interpolated, so this plays as 'fade'.`);
+          transition = 'fade';
+          ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
+        } else {
+          const size = rigMoveSize(live.rig, target.rig, viewInfo());
+          ok = await flyToView(live, target, o.ms ?? moveDurationMs(size), size, k0, seq);
+          if (ok) {
+            viewDepthK = 1;
+            applyView(to); // lands exactly: the flight's last frame IS this state
+          }
         }
       } else {
         ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
@@ -5522,7 +5761,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       if (!ok || removed || seq !== viewSeq) return; // overtaken: already resolved { superseded }
       viewDepthK = 1;
       setCurrentView(v.id);
-      const ev = { from, to: v.id, transition: pick.transition };
+      const ev = { from, to: v.id, transition };
       const cb = out.onViewChange;
       if (typeof cb === 'function') {
         try {
@@ -5531,7 +5770,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
           console.warn('[inline3d/splat] onViewChange threw', err);
         }
       }
-      settle({ superseded: false, view: v.id, transition: pick.transition });
+      settle({ superseded: false, view: v.id, transition });
     }, (err) => settle(Promise.reject(err)));
     return promise;
   }

@@ -9,33 +9,38 @@
 // engine — applying an interpolated state to the viewer each frame.
 //
 // THE MOVE IS A PORT, NOT A NEW INTERPOLATOR. displayxr-common's dxr_rig_transition
-// (include/dxr_view_math.h, include/dxr_view_math.c) is what the native viewers use: pose = slerp
-// orientation (shortest arc) + linear position; convergence linear in DIOPTERS (1/d, so it sails
-// through infinity); vertical FOV in ANGLE; virtual display height and perspective factor
-// log-linear; ipd / parallax linear. `rigTransition` below is that function for two rigs of the
-// SAME type. Two deliberate differences, both because this is the web SDK:
-//   - no comfort clamp on the output (the SDK's rule is "guidelines, not guardrails": it warns,
-//     it never clamps a page's numbers);
-//   - no cross-type conversion (the converters need the panel's physical facts; a rig change goes
-//     through the flatten-and-crossfade jump instead, which never shows the in-between rig).
-// The mid-flight stereo dip (`ipdDip`) is NOT part of dxr_rig_transition; it multiplies on top.
+// (include/dxr_view_math.h ~:283-341, include/dxr_view_math.c) is what the native viewers use, and
+// `rigTransition` below is it, line for line: if the two rigs differ in type, `from` is first
+// CONVERTED into `to`'s type with the exact converters (dxr_view_rig_display_to_camera /
+// _camera_to_display, ported as rigDisplayToCamera / rigCameraToDisplay), then every parameter is
+// lerped in that type's space — pose = slerp orientation (shortest arc) + linear position;
+// convergence linear in DIOPTERS (1/d, so it sails through infinity); vertical FOV in ANGLE;
+// virtual display height and perspective factor log-linear; ipd / parallax linear. One deliberate
+// difference, because this is the web SDK: NO comfort clamp on a camera-typed output (the SDK's
+// rule is "guidelines, not guardrails": it warns, it never clamps a page's numbers).
+// What is NOT part of dxr_rig_transition and sits on top: the easing (smoothstep), the duration
+// and the mid-flight stereo dip, both scaled by the size of the move (rigMoveSize).
 
-import { aheadOfRest, toRestSpace, rotate } from './inline3d-splat-rig.js';
+import { rotate } from './inline3d-splat-rig.js';
 
 const DEG = Math.PI / 180;
 
 // ── defaults (none of these was measured on a panel — see the CHANGELOG / PR) ─────────────────
 
-/** The short hop's duration. */
+/** A short hop's duration (the smallest move). */
 export const VIEW_MOVE_MS = 800;
-/** The jump's flatten (and restore) phases, each. */
+/** The longest move's duration: the cap a big jump (a turn of 90° or more, a 4× zoom) reaches. */
+export const VIEW_MOVE_MAX_MS = 1600;
+/** A 'fade' jump's flatten (and restore) phases, each. */
 export const VIEW_FLATTEN_MS = 250;
-/** The jump's image crossfade (or dip) between the flatten and the restore. */
+/** A 'fade' jump's image crossfade (or dip) between the flatten and the restore. */
 export const VIEW_FADE_MS = 400;
-/** Stereo depth at the middle of a hop, as a fraction of what it was. */
+/** Stereo depth at the middle of the BIGGEST move, as a fraction of what it was (a small hop barely dips). */
 export const VIEW_MOVE_IPD_FLOOR = 0.4;
-/** Above this rotation between two views, 'auto' jumps (flatten → crossfade) instead of flying. */
-export const VIEW_AUTO_MOVE_MAX_DEG = 20;
+/** rigMoveSize's yardsticks: the turn, the travel (in convergence distances) and the zoom that count as a full-size move. */
+export const VIEW_MOVE_FULL_DEG = 90;
+export const VIEW_MOVE_FULL_TRAVEL = 1.5;
+export const VIEW_MOVE_FULL_ZOOM = 4;
 /** The camera rig's comfort cone about the capture pivot (the orbit's 15°). */
 export const VIEW_CONE_DEG = 15;
 /** setView's `transition` values. */
@@ -130,94 +135,143 @@ export function poseSlerp(a, b, t) {
   };
 }
 
+// ── rig equivalence / conversion (dxr_view_math.c, "Rig equivalence / conversion") ─────────
+//
+// A rig is `{ type: 'camera', pose, ipdFactor, parallaxFactor, invConvergence, halfTanVfov, m2v }`
+// or `{ type: 'display', pose, virtualDisplayHeight, ipdFactor, parallaxFactor, perspectiveFactor }`,
+// `pose = { position: [x,y,z], orientation: [x,y,z,w] }` — a camera pose looks down its −z, a
+// display pose's +z faces the viewer (GL axes). `info = { physicalHeight, nominalDistance }`
+// (metres): H and N in dxr's notation. Units of positions / vH / 1/invd are the rig's world units.
+
+function rotv(q, v) {
+  return rotate(q, v);
+}
+
+/** dxr_view_rig_display_to_camera — always exact (the camera rig is a superset). */
+export function rigDisplayToCamera(d, info) {
+  const H = info.physicalHeight;
+  const N = info.nominalDistance;
+  const persp = d.perspectiveFactor ?? 1;
+  const es = (persp * d.virtualDisplayHeight) / H; // display eye scale
+  const dWorld = es * N;
+  const fwd = rotv(d.pose.orientation, [0, 0, dWorld]);
+  const p = d.pose.position;
+  return {
+    type: 'camera',
+    pose: { position: [p[0] + fwd[0], p[1] + fwd[1], p[2] + fwd[2]], orientation: d.pose.orientation.slice(0, 4) },
+    halfTanVfov: H / (2 * N) / persp,
+    m2v: 1,
+    ipdFactor: d.ipdFactor * es,
+    parallaxFactor: d.parallaxFactor * es,
+    invConvergence: 1 / dWorld,
+  };
+}
+
 /**
- * dxr_rig_transition for two rigs of the SAME type (see the header). A rig is
- * `{ type: 'camera', pose, ipdFactor, parallaxFactor, invConvergence, halfTanVfov, m2v }` or
- * `{ type: 'display', pose, virtualDisplayHeight, ipdFactor, parallaxFactor, perspectiveFactor }`,
- * `pose = { position: [x,y,z], orientation: [x,y,z,w] }`. `t` is raw [0, 1]; easing is the
- * caller's. t ≤ 0 returns `from`'s values, t ≥ 1 copies `to`. Throws on mixed types.
+ * dxr_view_rig_camera_to_display — exact for ANY convergence (vH carries the convergence distance,
+ * ipd / parallax are rescaled by f = m2v·invd·N so the per-eye disparity matches too).
  */
-export function rigTransition(from, to, t) {
-  if (from.type !== to.type) {
-    throw new Error('rigTransition: the two rigs must be the same type (a rig change goes through the jump).');
-  }
-  if (t >= 1) return { ...to, pose: { position: to.pose.position.slice(), orientation: to.pose.orientation.slice() } };
+export function rigCameraToDisplay(c, info) {
+  const H = info.physicalHeight;
+  const N = info.nominalDistance;
+  const persp = H / (2 * N) / c.halfTanVfov;
+  const m2v = c.m2v ?? 1;
+  const f = m2v * c.invConvergence * N;
+  const invd = c.invConvergence > 1e-6 ? c.invConvergence : 1e-6; // → 0 = convergence at infinity
+  const vH = (2 * c.halfTanVfov) / invd;
+  const es = (persp * vH) / H;
+  const back = rotv(c.pose.orientation, [0, 0, -es * N]);
+  const p = c.pose.position;
+  return {
+    type: 'display',
+    pose: { position: [p[0] + back[0], p[1] + back[1], p[2] + back[2]], orientation: c.pose.orientation.slice(0, 4) },
+    virtualDisplayHeight: vH,
+    perspectiveFactor: persp,
+    ipdFactor: c.ipdFactor * f,
+    parallaxFactor: c.parallaxFactor * f,
+  };
+}
+
+/** A rig in the other parameterization (dxr_rig_toggle); `type` picks which, the rig's own = a copy. */
+export function rigAs(r, type, info) {
+  if (r.type === type) return { ...r, pose: { position: r.pose.position.slice(0, 3), orientation: r.pose.orientation.slice(0, 4) } };
+  return type === 'camera' ? rigDisplayToCamera(r, info) : rigCameraToDisplay(r, info);
+}
+
+/**
+ * dxr_rig_transition, convert-then-lerp (see the header). The output is `to`'s type; t ≤ 0 is
+ * `from` CONVERTED (renders identically to `from`), t ≥ 1 copies `to`. `t` is raw [0, 1]: easing
+ * is the caller's. PURE, so a flight can be overtaken from wherever it is: evaluate it, keep that
+ * as the next flight's `from`. No comfort clamp (the native one clamps a camera-typed output).
+ */
+export function rigTransition(from, to, t, info) {
+  if (t >= 1) return rigAs(to, to.type, info);
   const tt = t < 0 ? 0 : t;
-  const pose = poseSlerp(from.pose, to.pose, tt);
+  const a = rigAs(from, to.type, info);
+  const pose = poseSlerp(a.pose, to.pose, tt);
   if (to.type === 'display') {
     return {
       type: 'display',
       pose,
-      virtualDisplayHeight: logLerp(from.virtualDisplayHeight, to.virtualDisplayHeight, tt),
-      perspectiveFactor: logLerp(from.perspectiveFactor ?? 1, to.perspectiveFactor ?? 1, tt),
-      ipdFactor: lerp(from.ipdFactor, to.ipdFactor, tt),
-      parallaxFactor: lerp(from.parallaxFactor, to.parallaxFactor, tt),
+      virtualDisplayHeight: logLerp(a.virtualDisplayHeight, to.virtualDisplayHeight, tt),
+      perspectiveFactor: logLerp(a.perspectiveFactor ?? 1, to.perspectiveFactor ?? 1, tt),
+      ipdFactor: lerp(a.ipdFactor, to.ipdFactor, tt),
+      parallaxFactor: lerp(a.parallaxFactor, to.parallaxFactor, tt),
     };
   }
   return {
     type: 'camera',
     pose,
-    invConvergence: lerp(from.invConvergence, to.invConvergence, tt),
-    halfTanVfov: htanLerp(from.halfTanVfov, to.halfTanVfov, tt),
-    m2v: lerp(from.m2v ?? 1, to.m2v ?? 1, tt),
-    ipdFactor: lerp(from.ipdFactor, to.ipdFactor, tt),
-    parallaxFactor: lerp(from.parallaxFactor, to.parallaxFactor, tt),
+    invConvergence: lerp(a.invConvergence, to.invConvergence, tt),
+    halfTanVfov: htanLerp(a.halfTanVfov, to.halfTanVfov, tt),
+    m2v: lerp(a.m2v ?? 1, to.m2v ?? 1, tt),
+    ipdFactor: lerp(a.ipdFactor, to.ipdFactor, tt),
+    parallaxFactor: lerp(a.parallaxFactor, to.parallaxFactor, tt),
   };
 }
 
-// ── the adapter's camera-rig flight, expressed through rigTransition ─────────────────────────
-
-/**
- * A resolved camera rig (the waterfall's result: `rest`, `intrinsics`, `focus`, factors) as a
- * dxr camera rig plus the two things dxr's rig does not carry and the viewer needs: the focus's
- * DIRECTION in the rest camera's frame (an off-axis focus stays off-axis) and the lens's principal
- * point.
- */
-export function cameraFlightState(r) {
-  const local = toRestSpace(r.rest, r.focus);
-  const z = local[2] > 1e-6 ? local[2] : r.convergence > 0 ? r.convergence : 1;
-  const K = r.intrinsics;
-  return {
-    rig: {
-      type: 'camera',
-      pose: { position: r.rest.position.slice(0, 3), orientation: r.rest.rotation.slice(0, 4) },
-      invConvergence: 1 / z,
-      halfTanVfov: K.height / (2 * K.fy),
-      m2v: 1,
-      ipdFactor: r.ipdFactor,
-      parallaxFactor: r.parallaxFactor,
-    },
-    dir: [local[0] / z, local[1] / z],
-    hTan: K.width / (2 * K.fx),
-    principal: [K.cx / K.width, K.cy / K.height],
-    aspect: K.width / K.height,
-    K: { ...K },
-  };
+/** Every number a rig carries is finite and the ones that must be positive are (else no flight). */
+export function rigIsFlyable(r) {
+  if (!r || (r.type !== 'camera' && r.type !== 'display')) return false;
+  const nums = [...r.pose.position, ...r.pose.orientation, r.ipdFactor, r.parallaxFactor];
+  if (r.type === 'camera') nums.push(r.invConvergence, r.halfTanVfov, r.m2v ?? 1);
+  else nums.push(r.virtualDisplayHeight, r.perspectiveFactor ?? 1);
+  if (!nums.every(Number.isFinite)) return false;
+  return r.type === 'camera' ? r.halfTanVfov > 0 && r.invConvergence >= 0 : r.virtualDisplayHeight > 0 && (r.perspectiveFactor ?? 1) > 0;
 }
 
 /**
- * One frame of a camera-rig hop at eased time `s`: the rest pose, the lens and the focus point (in
- * model space) the viewer should show, and the factors. Endpoints are exact (s = 1 is `b`).
+ * How big a move is, 0 (none) … 1 (full size), measured on both rigs as CAMERA rigs (the common
+ * superset): the largest of the turn (÷ VIEW_MOVE_FULL_DEG), the travel in mean convergence
+ * distances (÷ VIEW_MOVE_FULL_TRAVEL) and the zoom (the convergence-distance ratio, log, against
+ * VIEW_MOVE_FULL_ZOOM). Drives the duration and the dip — not part of dxr_rig_transition.
  */
-export function cameraFlightAt(a, b, s) {
-  const r = rigTransition(a.rig, b.rig, s);
-  const rest = { position: r.pose.position, rotation: r.pose.orientation };
-  const d = r.invConvergence > 1e-9 ? 1 / r.invConvergence : 1e9;
-  const dir = s >= 1 ? b.dir : [lerp(a.dir[0], b.dir[0], s), lerp(a.dir[1], b.dir[1], s)];
-  const p = rotate(rest.rotation, [dir[0] * d, dir[1] * d, d]);
-  const focus = [rest.position[0] + p[0], rest.position[1] + p[1], rest.position[2] + p[2]];
-  // The lens: vertical extent from dxr's FOV-in-angle lerp, horizontal the same way, principal
-  // point linear, in a nominal 1000 px-tall frame (only ratios matter); s = 1 is `b`'s lens exactly.
-  let intrinsics;
-  if (s >= 1) intrinsics = { ...b.K };
-  else {
-    const height = 1000;
-    const width = height * lerp(a.aspect, b.aspect, s);
-    const hTan = htanLerp(a.hTan, b.hTan, s);
-    const pr = [lerp(a.principal[0], b.principal[0], s), lerp(a.principal[1], b.principal[1], s)];
-    intrinsics = { fx: width / (2 * hTan), fy: height / (2 * r.halfTanVfov), cx: pr[0] * width, cy: pr[1] * height, width, height };
-  }
-  return { rest, focus, convergence: d, intrinsics, ipdFactor: r.ipdFactor, parallaxFactor: r.parallaxFactor };
+export function rigMoveSize(from, to, info) {
+  const a = rigAs(from, 'camera', info);
+  const b = rigAs(to, 'camera', info);
+  const turn = quatAngleDeg(a.pose.orientation, b.pose.orientation) / VIEW_MOVE_FULL_DEG;
+  const da = a.invConvergence > 1e-9 ? 1 / a.invConvergence : Infinity;
+  const db = b.invConvergence > 1e-9 ? 1 / b.invConvergence : Infinity;
+  const pa = a.pose.position;
+  const pb = b.pose.position;
+  const dist = Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
+  const mean = Number.isFinite(da) && Number.isFinite(db) ? (da + db) / 2 : Number.isFinite(da) ? da : db;
+  const travel = Number.isFinite(mean) && mean > 0 ? dist / mean / VIEW_MOVE_FULL_TRAVEL : 0;
+  const zoom = Number.isFinite(da) && Number.isFinite(db) ? Math.abs(Math.log(da / db)) / Math.log(VIEW_MOVE_FULL_ZOOM) : 1;
+  const m = Math.max(turn, travel, zoom);
+  return Number.isFinite(m) ? Math.min(1, Math.max(0, m)) : 1;
+}
+
+/** The move's duration for a size from rigMoveSize: VIEW_MOVE_MS … VIEW_MOVE_MAX_MS, linear. */
+export function moveDurationMs(size) {
+  const m = Math.min(1, Math.max(0, size || 0));
+  return VIEW_MOVE_MS + (VIEW_MOVE_MAX_MS - VIEW_MOVE_MS) * m;
+}
+
+/** The dip's depth at mid-flight for a size: 1 (none) … VIEW_MOVE_IPD_FLOOR (the biggest move). */
+export function moveIpdFloor(size) {
+  const m = Math.min(1, Math.max(0, size || 0));
+  return 1 - (1 - VIEW_MOVE_IPD_FLOOR) * m;
 }
 
 // ── display rig: a view's rest as an orbit orientation ─────────────────────────────────────
@@ -233,20 +287,41 @@ function captureRotation(rot, flipY) {
 }
 
 /**
- * The orbit (pivot) rotation that shows a DISPLAY-rig view: the display rig is subject-centric —
- * the subject turns about its focus in front of a fixed eye — so a view's `rest` orientation
- * becomes the turn that brings the subject round to face the eye the way that camera saw it,
- * RELATIVE to the default view's rest. The default view therefore comes out as the identity, which
- * is what a display rig shows today (it never turned the subject by the block's rest).
- * `rest.position` matters only through the focus (straight ahead of it, when the entry has no
- * focus point); the distance is the framing's, as on every display rig.
+ * Where a DISPLAY-rig view puts the orbit — the shared definition both viewers use (native
+ * gs_viewpoints' GsDisplayRigPlacement; the alignment note for this slice):
+ *   - orbit yaw / pitch = the HEADING of `rest.rotation`, ABSOLUTE in scene space (an entry means
+ *     the same view whatever the default view is), roll dropped;
+ *   - pivot = rest.position + R(rest.rotation) · focus.point (the block's focus point, model space —
+ *     blockFocusModel), which the adapter puts on the glass;
+ *   - size from the rest-to-pivot distance |focus.point|: virtual display height = |focus.point| ·
+ *     H / N (displayViewHeight), so the virtual eye stands exactly at `rest` — never the viewer's
+ *     auto-fit, which frames a whole environment shell from outside it.
+ * The pivot is what pivotMatrix's `R` maps the content through, so the camera the view names ends
+ * up looking down the display's −z: R = conj(that camera's orientation in content space), and
+ * dropping the Z (view-axis) factor of R = Rz·Rx·Ry drops exactly the roll.
  *
- * @returns {number[]} quaternion xyzw for the pivot (R = Rz(roll)·Rx(pitch)·Ry(yaw)).
+ * @returns {{yaw:number, pitch:number}} degrees, the viewer's convention.
  */
-export function displayViewQuat(viewRest, defaultRest, flipY = true) {
-  const qv = captureRotation(viewRest.rotation, flipY);
-  const q0 = captureRotation(defaultRest.rotation, flipY);
-  return qnorm(qmul(q0, qconj(qv)));
+export function displayViewHeading(rest, flipY = true) {
+  const e = eulerZXYFromQuat(qconj(captureRotation(rest.rotation, flipY)));
+  return { yaw: e.yaw, pitch: e.pitch };
+}
+
+/**
+ * A display-rig view's rest-to-pivot distance |focus.point| (the block's focus point is in its
+ * rest camera's frame), or null when it has none. The view's size follows from it: the virtual
+ * display height in scene units is `dist · H / N` (displayViewHeight), which puts the display
+ * rig's virtual eye exactly at the view's `rest`.
+ */
+export function viewRestDistance(block) {
+  const p = block?.focus?.point;
+  const l = Array.isArray(p) ? Math.hypot(p[0], p[1], p[2]) : NaN;
+  return l > 1e-9 ? l : null;
+}
+
+/** The virtual display height (scene units) that stands the display rig's eye `dist` from the pivot. */
+export function displayViewHeight(dist, info) {
+  return (dist * info.physicalHeight) / info.nominalDistance;
 }
 
 /**
@@ -296,7 +371,8 @@ export function viewRigType(block, callerRig) {
 /**
  * The parsed `views` (sogViewsFromMeta) as the handle's list. The default view is the `ref`
  * entry; with none (the file has no `ref` entry, or its camera block was refused and the entry
- * dropped), the view the file opens on is put FIRST as `{ id: 'default', name: 'Default' }` — the
+ * dropped), the view the file opens on is put FIRST as `{ id: 'default', name: 'Opening view' }`
+ * (`'default-view'` when an entry already uses `'default'`; native's names) — the
  * default view always exists, because it is what loading the file shows.
  *
  * @param {Array<object>} parsed
@@ -317,9 +393,10 @@ export function buildViewList(parsed, { callerRig, camera = null } = {}) {
   }));
   if (!list.some((v) => v.isDefault)) {
     const ids = new Set(list.map((v) => v.id));
-    let id = 'default';
+    // native's names (gs_viewpoints): 'default', else 'default-view', else underscores
+    let id = ids.has('default') ? 'default-view' : 'default';
     while (ids.has(id)) id = `_${id}`;
-    list.unshift({ id, name: 'Default', ref: false, isDefault: true, block: camera, transition: null, thumbnail: null, synthesized: true });
+    list.unshift({ id, name: 'Opening view', ref: false, isDefault: true, block: camera, transition: null, thumbnail: null, synthesized: true });
   }
   for (const v of list) v.rig = viewRigType(v.block, callerRig);
   return list;
@@ -338,7 +415,7 @@ export function publicViews(list) {
  * view costs a cloud pass):
  *   - no `intrinsics` → the default view's resolved lens (block, caller, estimated or fallback);
  *   - no `focus.point` → straight ahead of the entry's `rest` at the default view's convergence
- *     distance.
+ *     distance (`[0, 0, d]`: a block's focus point is in its rest camera's frame — blockFocusModel).
  * Returns `{ block, inheritedLens, inheritedFocus }`.
  */
 export function viewBlockFor(view, defaultRig) {
@@ -349,7 +426,7 @@ export function viewBlockFor(view, defaultRig) {
     ...b,
     intrinsics: b.intrinsics || defaultRig.intrinsics,
     focus: b.focus || {
-      point: aheadOfRest(b.rest, defaultRig.convergence),
+      point: [0, 0, defaultRig.convergence],
       subject_m: null,
       near_m: null,
       far_m: null,
@@ -378,21 +455,16 @@ export function viewConeDeg(viewRest, defaultRig) {
 }
 
 /**
- * Which transition a setView call plays. An explicit 'move' / 'fade' / 'cut' is honoured — except
- * a 'move' between two DIFFERENT rigs, which becomes 'fade' with `warn` set (there is no in-between
- * rig to fly through; see the header). 'auto' takes the target view's advisory `transition` when it
- * has one, else a short hop (same rig, rotation under VIEW_AUTO_MOVE_MAX_DEG) is a 'move' and
- * anything else a 'fade'.
+ * Which transition a setView call plays. An explicit 'move' / 'fade' / 'cut' is honoured; 'auto'
+ * (the default) takes the target view's advisory `transition` when the file gives one, else
+ * 'move' — the rig interpolation, between ANY two views (either rig, any size of jump). 'fade' and
+ * 'cut' are only ever asked for; the adapter falls back to 'fade' (with a console note) only when
+ * a flight is impossible (a rig with non-finite or degenerate numbers).
  *
- * @returns {{transition: 'move'|'fade'|'cut', warn: string|null}}
+ * @returns {'move'|'fade'|'cut'}
  */
-export function pickTransition({ requested = 'auto', advisory = null, fromRig, toRig, angleDeg }) {
-  let t = requested;
-  if (t === 'auto') t = advisory || (fromRig === toRig && angleDeg < VIEW_AUTO_MOVE_MAX_DEG ? 'move' : 'fade');
-  if (t === 'move' && fromRig !== toRig) {
-    return { transition: 'fade', warn: `a 'move' between a ${fromRig} rig and a ${toRig} rig plays as 'fade'` };
-  }
-  return { transition: t, warn: null };
+export function pickTransition({ requested = 'auto', advisory = null } = {}) {
+  return requested === 'auto' ? advisory || 'move' : requested;
 }
 
 /** The UI label: "Fountain · camera · 2 / 3". */

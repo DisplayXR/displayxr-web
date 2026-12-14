@@ -9,14 +9,15 @@
 //   2. One bad entry never costs the others, and nothing is invented: a `ref` whose camera block
 //      is refused is dropped, not filled in.
 //   3. A view that states no rig takes resolveRig's order unchanged.
-//   4. The move's endpoints are exact, its slerp takes the short way, its convergence moves in
-//      diopters and its stereo dip has the documented shape.
+//   4. The move is dxr_rig_transition, convert-then-lerp: endpoints exact across rig types, no jump
+//      anywhere in flight, an overtaken flight restarts from exactly where it was, slerp takes the
+//      short way, convergence moves in diopters, and the duration / dip grow with the move.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { sogCameraFromMeta, sogViewsFromMeta } from '../js/inline3d-sog.js';
-import { resolveRig, aheadOfRest } from '../js/inline3d-splat-rig.js';
+import { resolveRig, aheadOfRest, blockFocusModel, rotate } from '../js/inline3d-splat-rig.js';
 import {
   buildViewList,
   publicViews,
@@ -28,16 +29,25 @@ import {
   quatSlerp,
   quatAngleDeg,
   rigTransition,
-  cameraFlightState,
-  cameraFlightAt,
+  rigDisplayToCamera,
+  rigCameraToDisplay,
+  rigAs,
+  rigIsFlyable,
+  rigMoveSize,
+  moveDurationMs,
+  moveIpdFloor,
   ipdDip,
   smoothstep,
   htanLerp,
   logLerp,
   eulerZXYFromQuat,
   quatFromEulerZXY,
-  displayViewQuat,
+  displayViewHeading,
+  viewRestDistance,
+  displayViewHeight,
   VIEW_MOVE_IPD_FLOOR,
+  VIEW_MOVE_MS,
+  VIEW_MOVE_MAX_MS,
 } from '../js/inline3d-splat-viewpoints.js';
 import { viewKeyAction } from '../js/inline3d-splat-playcanvas.js';
 
@@ -199,13 +209,16 @@ test('a view with no rig takes resolveRig order unchanged: caller › block.rig 
   assert.equal(viewRigType(null, undefined), resolveRig({ camera: null }).type);
 });
 
-test('buildViewList: the ref entry is the default; with none, the opening view is put first as "Default"', () => {
+test('buildViewList: the ref entry is the default; with none, the opening view is put first as "Opening view"', () => {
   const cam = sogCameraFromMeta(extras({ camera: CAMERA }));
   const parsed = sogViewsFromMeta(extras({ camera: CAMERA, views: [FOUNTAIN, { id: 'home', name: 'Home', ref: 'camera' }, DOOR] }));
   const list = buildViewList(parsed, { callerRig: 'auto', camera: cam });
   assert.deepEqual(list.map((v) => [v.id, v.isDefault, v.rig]), [['fountain', false, 'camera'], ['home', true, 'camera'], ['door', false, 'display']]);
   const noRef = buildViewList(sogViewsFromMeta(extras({ views: [{ ...DOOR, id: 'default' }] })), { callerRig: 'auto', camera: null });
-  assert.deepEqual(noRef.map((v) => [v.id, v.name, v.isDefault, v.rig]), [['_default', 'Default', true, 'display'], ['default', 'Doorway', false, 'display']]);
+  // native's names: 'default', or 'default-view' when an entry already uses 'default'
+  assert.deepEqual(noRef.map((v) => [v.id, v.name, v.isDefault, v.rig]), [['default-view', 'Opening view', true, 'display'], ['default', 'Doorway', false, 'display']]);
+  const noRef2 = buildViewList(sogViewsFromMeta(extras({ views: [DOOR] })), { callerRig: 'auto', camera: null });
+  assert.equal(noRef2[0].id, 'default');
   // under addSplat({ rig: 'display' }) the camera block was never read: the default is a display view
   const forced = buildViewList(parsed, { callerRig: 'display', camera: null });
   assert.ok(forced.every((v) => v.rig === 'display'));
@@ -223,16 +236,30 @@ test('lens and focus inheritance: absent intrinsics → the default view’s res
   const { block, inheritedLens, inheritedFocus } = viewBlockFor(v, def);
   assert.ok(inheritedLens && inheritedFocus);
   assert.deepEqual(block.intrinsics, def.intrinsics);
-  assert.ok(closeArr(block.focus.point, aheadOfRest(FOUNTAIN.rest, def.convergence)));
+  // in the rest camera's frame (as every block focus is): straight ahead at the default distance
+  assert.deepEqual(block.focus.point, [0, 0, def.convergence]);
   // and the waterfall needs no cloud for it: lens + trusted focus answer everything
   const r = resolveRig({ camera: block, opts: {}, cloud: null });
   assert.equal(r.intrinsicsSource, 'block');
   assert.equal(r.focusSource, 'block');
+  assert.ok(closeArr(r.focus, aheadOfRest(FOUNTAIN.rest, def.convergence), 1e-9));
   assert.ok(close(r.convergence, def.convergence, 2e-3), 'same distance, straight ahead of the view (the fixture quaternion is not quite unit)');
   // a view that states its own lens / focus keeps them
   const own = viewBlockFor({ block: { ...v.block, intrinsics: { fx: 1, fy: 1, cx: 0.5, cy: 0.5, width: 1, height: 1 }, focus: { point: [1, 2, 3] } } }, def);
   assert.equal(own.inheritedLens || own.inheritedFocus, false);
   assert.deepEqual(own.block.focus.point, [1, 2, 3]);
+});
+
+test('a block focus point is in its REST CAMERA frame (native GsBlockFocusWorldRub); the raw point at an identity rest', () => {
+  assert.deepEqual(blockFocusModel({ position: [0, 0, 0], rotation: [0, 0, 0, 1] }, [0.05, 0.1, 2.4]), [0.05, 0.1, 2.4]);
+  const h = Math.SQRT1_2; // 90° about +y: the camera's +z (forward) is model +x
+  const p = blockFocusModel({ position: [1, 2, 3], rotation: [0, h, 0, h] }, [0, 0, 5]);
+  assert.ok(closeArr(p, [6, 2, 3], 1e-12), p.join());
+  // the waterfall reads it that way: an identity-rest file (every lifted photo) is unchanged
+  const id = resolveRig({ camera: sogCameraFromMeta(extras({ camera: CAMERA })) });
+  assert.ok(closeArr(id.focus, CAMERA.focus.point, 1e-12));
+  const moved = resolveRig({ camera: sogCameraFromMeta(extras({ camera: { ...CAMERA, rest: { position: [1, 2, 3], rotation: [0, h, 0, h] }, focus: { point: [0, 0, 5] } } })) });
+  assert.ok(closeArr(moved.focus, [6, 2, 3], 1e-9) && close(moved.convergence, 5, 1e-9));
 });
 
 test('viewConeDeg: the angle at the capture pivot between the view camera and the capture camera', () => {
@@ -243,46 +270,142 @@ test('viewConeDeg: the angle at the capture pivot between the view camera and th
   assert.equal(viewConeDeg({ position: [0, 0, 2] }, def), null);
 });
 
-test('pickTransition: auto = short hop on the same rig → move, else fade; advisory honoured; move across rigs → fade + warn', () => {
-  assert.equal(pickTransition({ requested: 'auto', fromRig: 'camera', toRig: 'camera', angleDeg: 10 }).transition, 'move');
-  assert.equal(pickTransition({ requested: 'auto', fromRig: 'camera', toRig: 'camera', angleDeg: 25 }).transition, 'fade');
-  assert.equal(pickTransition({ requested: 'auto', fromRig: 'camera', toRig: 'display', angleDeg: 0 }).transition, 'fade');
-  assert.equal(pickTransition({ requested: 'auto', advisory: 'cut', fromRig: 'camera', toRig: 'camera', angleDeg: 5 }).transition, 'cut');
-  assert.equal(pickTransition({ requested: 'cut', advisory: 'move', fromRig: 'camera', toRig: 'camera', angleDeg: 5 }).transition, 'cut');
-  const x = pickTransition({ requested: 'move', fromRig: 'display', toRig: 'camera', angleDeg: 5 });
-  assert.equal(x.transition, 'fade');
-  assert.ok(x.warn);
+test('pickTransition: auto = the file\'s hint, else MOVE (any rigs, any size); an explicit choice is honoured', () => {
+  assert.equal(pickTransition({ requested: 'auto' }), 'move');
+  assert.equal(pickTransition({}), 'move');
+  assert.equal(pickTransition({ requested: 'auto', advisory: 'cut' }), 'cut');
+  assert.equal(pickTransition({ requested: 'auto', advisory: 'fade' }), 'fade');
+  assert.equal(pickTransition({ requested: 'cut', advisory: 'move' }), 'cut');
+  assert.equal(pickTransition({ requested: 'fade' }), 'fade');
+  assert.equal(pickTransition({ requested: 'move', advisory: 'fade' }), 'move');
 });
 
 // ── transition math ──────────────────────────────────────────────────────────────────────
 
-const camRig = (pos, q, d, htan, ipd = 1) => ({ type: 'camera', pose: { position: pos, orientation: q }, invConvergence: 1 / d, halfTanVfov: htan, m2v: 1, ipdFactor: ipd, parallaxFactor: 1 });
+const INFO = { physicalHeight: 0.2, nominalDistance: 0.6 };
+const camRig = (pos, q, d, htan, ipd = 1, m2v = 1) => ({ type: 'camera', pose: { position: pos, orientation: q }, invConvergence: 1 / d, halfTanVfov: htan, m2v, ipdFactor: ipd, parallaxFactor: 1 });
+const dispRig = (pos, q, vH, ipd = 1, persp = 1) => ({ type: 'display', pose: { position: pos, orientation: q }, virtualDisplayHeight: vH, perspectiveFactor: persp, ipdFactor: ipd, parallaxFactor: 1 });
+const rigClose = (a, b, eps = 1e-9) => {
+  if (a.type !== b.type) return false;
+  if (!closeArr(a.pose.position, b.pose.position, eps)) return false;
+  if (quatAngleDeg(a.pose.orientation, b.pose.orientation) > 1e-5) return false;
+  const keys = a.type === 'camera' ? ['invConvergence', 'halfTanVfov', 'm2v', 'ipdFactor', 'parallaxFactor'] : ['virtualDisplayHeight', 'perspectiveFactor', 'ipdFactor', 'parallaxFactor'];
+  return keys.every((k) => close(a[k] ?? 1, b[k] ?? 1, eps * Math.max(1, Math.abs(b[k] ?? 1))));
+};
+/** The eye-separation factor a camera rig renders with (m2v multiplies the eye as ipd does). */
+const eyeIpd = (c) => c.ipdFactor * (c.m2v ?? 1);
 
-test('rigTransition: endpoints exact (t = 0 is from, t = 1 is to), mixed types refused', () => {
-  const a = camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.5, 1);
-  const b = camRig([1, 2, 3], quatFromEulerZXY(30, 0, 0), 5, 0.3, 0.6);
-  const r0 = rigTransition(a, b, 0);
-  const r1 = rigTransition(a, b, 1);
-  assert.ok(closeArr(r0.pose.position, a.pose.position) && closeArr(r0.pose.orientation, a.pose.orientation));
-  assert.ok(close(r0.invConvergence, a.invConvergence) && close(r0.halfTanVfov, a.halfTanVfov, 1e-12));
-  assert.deepEqual(r1, b);
-  assert.throws(() => rigTransition(a, { ...b, type: 'display' }, 0.5));
+test('converters (dxr_view_rig_display_to_camera / _camera_to_display): exact, and round trips are identities', () => {
+  const d = dispRig([0.1, -0.2, 0.3], quatFromEulerZXY(25, -10, 3), 0.5, 0.8, 1.2);
+  const c = rigDisplayToCamera(d, INFO);
+  // the camera sits es·N in front of the display plane, looking at it; FOV = physical / persp
+  const es = (1.2 * 0.5) / 0.2;
+  const ahead = rotate(d.pose.orientation, [0, 0, es * 0.6]);
+  assert.ok(closeArr(c.pose.position, d.pose.position.map((v, i) => v + ahead[i]), 1e-12));
+  assert.ok(close(c.halfTanVfov, 0.2 / (2 * 0.6) / 1.2, 1e-12));
+  assert.ok(close(1 / c.invConvergence, es * 0.6, 1e-12) && close(c.ipdFactor, 0.8 * es, 1e-12) && c.m2v === 1);
+  assert.ok(rigClose(rigCameraToDisplay(c, INFO), d, 1e-9), 'display → camera → display');
+  // camera → display → camera, at ANY convergence (not just the display-compatible one)
+  for (const dist of [0.3, 1.7, 40]) {
+    const c0 = camRig([1, 2, 3], quatFromEulerZXY(-60, 15, 0), dist, Math.tan(0.35), 0.7);
+    assert.ok(rigClose(rigDisplayToCamera(rigCameraToDisplay(c0, INFO), INFO), c0, 1e-9), `camera round trip at ${dist}`);
+  }
+  assert.ok(rigClose(rigAs(c, 'camera', INFO), c) && rigAs(c, 'camera', INFO) !== c, 'own type: a copy');
 });
 
-test('rigTransition: convergence moves in DIOPTERS, FOV in angle, vH log-linear', () => {
+test('rigTransition across rig types: t = 0 is `from` CONVERTED (renders identically), t = 1 is `to` EXACTLY, in `to`\'s type', () => {
+  const disp = dispRig([0, 0, 0], quatFromEulerZXY(10, 0, 0), 0.4, 0.9);
+  const cam = camRig([0.4, 0.1, 1.2], quatFromEulerZXY(-30, 5, 0), 1.6, Math.tan(0.3), 0.6);
+  for (const [from, to] of [[disp, cam], [cam, disp]]) {
+    const r0 = rigTransition(from, to, 0, INFO);
+    const r1 = rigTransition(from, to, 1, INFO);
+    assert.equal(r0.type, to.type);
+    assert.ok(rigClose(r0, rigAs(from, to.type, INFO), 1e-12), 't = 0: the exact conversion of from');
+    assert.ok(rigClose(rigAs(r0, from.type, INFO), from, 1e-9), 'and it converts back to from: no disturbance at the start');
+    assert.deepEqual(r1, rigAs(to, to.type, INFO));
+    assert.ok(rigClose(r1, to, 0));
+  }
+  // same type: t = 0 is from itself
+  const c2 = camRig([1, 2, 3], quatFromEulerZXY(30, 0, 0), 5, 0.3, 0.6);
+  assert.ok(rigClose(rigTransition(cam, c2, 0, INFO), cam, 1e-12));
+});
+
+test('rigTransition: convergence moves in DIOPTERS, FOV in angle, vH log-linear (dxr\'s parameter spaces)', () => {
   const a = camRig([0, 0, 0], [0, 0, 0, 1], 1, Math.tan(0.2));
   const b = camRig([0, 0, 0], [0, 0, 0, 1], 4, Math.tan(0.6));
-  const m = rigTransition(a, b, 0.5);
+  const m = rigTransition(a, b, 0.5, INFO);
   assert.ok(close(1 / m.invConvergence, 1 / ((1 + 0.25) / 2)), 'harmonic mean of 1 m and 4 m = 1.6 m, not 2.5 m');
   assert.ok(close(Math.atan(m.halfTanVfov), 0.4, 1e-12));
   assert.ok(close(htanLerp(Math.tan(0.2), Math.tan(0.6), 0.5), Math.tan(0.4), 1e-12));
-  const d = rigTransition(
-    { type: 'display', pose: { position: [0, 0, 0], orientation: [0, 0, 0, 1] }, virtualDisplayHeight: 0.1, perspectiveFactor: 1, ipdFactor: 1, parallaxFactor: 1 },
-    { type: 'display', pose: { position: [0, 0, 0], orientation: [0, 0, 0, 1] }, virtualDisplayHeight: 0.4, perspectiveFactor: 1, ipdFactor: 1, parallaxFactor: 1 },
-    0.5,
-  );
+  const d = rigTransition(dispRig([0, 0, 0], [0, 0, 0, 1], 0.1), dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), 0.5, INFO);
   assert.ok(close(d.virtualDisplayHeight, 0.2, 1e-12));
   assert.ok(close(logLerp(-1, 1, 0.5), 0), 'non-positive: linear');
+});
+
+test('mid-flight continuity: a display → camera flight (a 160° turn, a 3× zoom) never jumps between frames', () => {
+  const from = dispRig([0, 0, 0], quatFromEulerZXY(0, 0, 0), 0.6, 1);
+  const to = camRig([0.5, 0.2, -1], quatFromEulerZXY(160, 10, 0), 0.6, Math.tan(0.4), 0.5);
+  const N = 400;
+  let prev = rigAs(rigTransition(from, to, 0, INFO), 'camera', INFO);
+  for (let i = 1; i <= N; i++) {
+    const r = rigAs(rigTransition(from, to, smoothstep(i / N), INFO), 'camera', INFO);
+    const dp = Math.hypot(...r.pose.position.map((v, k) => v - prev.pose.position[k]));
+    assert.ok(dp < 0.02, `position step ${dp} at ${i}`);
+    assert.ok(quatAngleDeg(r.pose.orientation, prev.pose.orientation) < 1.5, `turn step at ${i}`);
+    assert.ok(Math.abs(r.invConvergence - prev.invConvergence) < 0.02 && Math.abs(Math.atan(r.halfTanVfov) - Math.atan(prev.halfTanVfov)) < 0.01);
+    assert.ok(Math.abs(eyeIpd(r) - eyeIpd(prev)) < 0.05, `eye step at ${i}`);
+    prev = r;
+  }
+});
+
+test('an overtaken flight restarts from EXACTLY where it was (no snap to the old target), across rig types too', () => {
+  const A = dispRig([0, 0, 0], [0, 0, 0, 1], 0.5, 1);
+  const B = camRig([0.3, 0, 1], quatFromEulerZXY(-40, 0, 0), 1.2, Math.tan(0.3), 0.7);
+  const C = dispRig([-0.5, 0.1, 0.2], quatFromEulerZXY(70, -10, 0), 0.25, 0.8);
+  for (const s of [0.1, 0.37, 0.8]) {
+    const X = rigTransition(A, B, s, INFO); // where the first flight was when overtaken
+    for (const target of [C, B, A]) {
+      const r0 = rigTransition(X, target, 0, INFO);
+      assert.ok(rigClose(rigAs(r0, X.type, INFO), X, 1e-9), `restart at s=${s} towards a ${target.type} rig`);
+      // and the first step of the new flight is small
+      const r1 = rigAs(rigTransition(X, target, smoothstep(1 / 200), INFO), 'camera', INFO);
+      const x = rigAs(X, 'camera', INFO);
+      assert.ok(Math.hypot(...r1.pose.position.map((v, k) => v - x.pose.position[k])) < 0.01);
+    }
+  }
+});
+
+test('duration and dip grow with the move: ~0.8 s and barely a dip for a short hop, capped for a big jump', () => {
+  const home = camRig([0, 0, 0], [0, 0, 0, 1], 1.48, Math.tan(0.45));
+  // native's photo test file: 8° to the left, about the same focus
+  const left = camRig([0.2055, 0, 0.0144], quatFromEulerZXY(-8, 0, 0), 1.48, Math.tan(0.45));
+  const far = camRig([0, 0, 3], quatFromEulerZXY(160, 0, 0), 1.48, Math.tan(0.45));
+  const small = rigMoveSize(home, left, INFO);
+  const big = rigMoveSize(home, far, INFO);
+  assert.ok(small > 0 && small < 0.2, String(small));
+  assert.equal(big, 1);
+  assert.equal(rigMoveSize(home, home, INFO), 0);
+  assert.ok(moveDurationMs(small) < 1000 && moveDurationMs(small) >= VIEW_MOVE_MS);
+  assert.equal(moveDurationMs(0), VIEW_MOVE_MS);
+  assert.equal(moveDurationMs(big), VIEW_MOVE_MAX_MS);
+  assert.equal(moveDurationMs(5), VIEW_MOVE_MAX_MS, 'capped');
+  assert.ok(moveDurationMs(0.3) < moveDurationMs(0.6), 'monotone');
+  assert.ok(moveIpdFloor(small) > 0.9, 'a short hop barely dips');
+  assert.equal(moveIpdFloor(big), VIEW_MOVE_IPD_FLOOR);
+  assert.equal(moveIpdFloor(0), 1);
+  // zoom alone counts: 4× the convergence distance is a full-size move
+  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], [0, 0, 0, 1], 1.48 * 4, Math.tan(0.45)), INFO), 1, 1e-12));
+  // a display rig is measured as its camera equivalent
+  assert.ok(rigMoveSize(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), rigCameraToDisplay(home, INFO), INFO) >= 0);
+});
+
+test('rigIsFlyable: finite numbers and positive sizes only', () => {
+  assert.ok(rigIsFlyable(camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.4)));
+  assert.ok(rigIsFlyable(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4)));
+  assert.ok(rigIsFlyable({ ...camRig([0, 0, 0], [0, 0, 0, 1], 2, 0.4), invConvergence: 0 }), 'convergence at infinity flies (diopters)');
+  assert.equal(rigIsFlyable(camRig([NaN, 0, 0], [0, 0, 0, 1], 2, 0.4)), false);
+  assert.equal(rigIsFlyable(dispRig([0, 0, 0], [0, 0, 0, 1], 0)), false);
+  assert.equal(rigIsFlyable(null), false);
 });
 
 test('quatSlerp takes the SHORT way (q and −q are one rotation) and stays unit length', () => {
@@ -301,6 +424,7 @@ test('ipdDip: 1 at both ends, the floor at the middle, symmetric, zero slope at 
   assert.equal(ipdDip(0), 1);
   assert.ok(close(ipdDip(1), 1, 1e-12));
   assert.ok(close(ipdDip(0.5), VIEW_MOVE_IPD_FLOOR, 1e-12));
+  assert.ok(close(ipdDip(0.5, 0.9), 0.9, 1e-12));
   assert.ok(close(ipdDip(0.2), ipdDip(0.8), 1e-12));
   assert.ok(1 - ipdDip(0.001) < 1e-4, 'flat at the start');
   for (let u = 0; u <= 1; u += 0.05) assert.ok(ipdDip(u) >= VIEW_MOVE_IPD_FLOOR - 1e-12 && ipdDip(u) <= 1);
@@ -309,35 +433,40 @@ test('ipdDip: 1 at both ends, the floor at the middle, symmetric, zero slope at 
   assert.equal(smoothstep(0.5), 0.5);
 });
 
-test('cameraFlightAt: s = 0 is the from view, s = 1 the to view exactly; the focus keeps its off-axis direction', () => {
-  const r = (pos, rot, focus, K) => ({ rest: { position: pos, rotation: rot }, focus, intrinsics: K, convergence: 0, ipdFactor: 1, parallaxFactor: 1 });
-  const K1 = { fx: 1000, fy: 1000, cx: 500, cy: 400, width: 1000, height: 800 };
-  const K2 = { fx: 1500, fy: 1500, cx: 960, cy: 540, width: 1920, height: 1080 };
-  const A = r([0, 0, 0], [0, 0, 0, 1], [0.2, -0.1, 2], K1);
-  const B = r([0.3, 0, 0.2], quatFromEulerZXY(-10, 0, 0), [0, 0.15, 1.6], K2);
-  const a = cameraFlightState(A);
-  const b = cameraFlightState(B);
-  const s0 = cameraFlightAt(a, b, 0);
-  const s1 = cameraFlightAt(a, b, 1);
-  assert.ok(closeArr(s0.focus, A.focus, 1e-9), s0.focus.join());
-  assert.ok(closeArr(s0.rest.position, A.rest.position) && closeArr(s0.rest.rotation, A.rest.rotation));
-  assert.ok(close(s0.intrinsics.fy / s0.intrinsics.height, K1.fy / K1.height, 1e-12));
-  assert.ok(closeArr(s1.focus, B.focus, 1e-9));
-  assert.deepEqual(s1.intrinsics, K2);
-  assert.ok(closeArr(s1.rest.rotation, B.rest.rotation, 1e-12));
-  // mid-way: convergence is the diopter mean of the two plane distances
-  const m = cameraFlightAt(a, b, 0.5);
-  assert.ok(close(m.convergence, 1 / ((a.rig.invConvergence + b.rig.invConvergence) / 2), 1e-12));
-});
-
-test('display views: the rest orientation becomes the orbit turn RELATIVE to the default view, and back to yaw/pitch/roll exactly', () => {
-  const rest = (q) => ({ position: [0, 0, 0], rotation: q });
-  // the default view (any rest) is unturned: today's display rig
-  const q0 = quatFromEulerZXY(12, -5, 0);
-  assert.ok(quatAngleDeg(displayViewQuat(rest(q0), rest(q0)), [0, 0, 0, 1]) < 1e-6);
-  // a view turned 20° about the vertical from the default is a 20° orbit
-  const q20 = displayViewQuat(rest([0, Math.sin((20 * Math.PI) / 360), 0, Math.cos((20 * Math.PI) / 360)]), rest([0, 0, 0, 1]));
-  assert.ok(close(quatAngleDeg(q20, [0, 0, 0, 1]), 20, 1e-9));
+test('display views: the orbit takes the rest\'s ABSOLUTE heading (roll dropped); zoom from the rest-to-pivot distances', () => {
+  const FLIP = [1, 0, 0, 0];
+  const qmulT = (a, b) => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+  const ident = { position: [0, 0, 0], rotation: [0, 0, 0, 1] };
+  const h0 = displayViewHeading(ident);
+  assert.ok(close(h0.yaw, 0, 1e-9) && close(h0.pitch, 0, 1e-9), 'an identity rest is unturned');
+  // the camera the view names ends up looking down the display's −z
+  for (const rot of [quatFromEulerZXY(25, 0, 0), quatFromEulerZXY(-40, 12, 0), [0.044931, 0.951261, 0.25488, -0.167692]]) {
+    const n = Math.hypot(...rot);
+    const rest = { position: [3, 1, 2], rotation: rot.map((v) => v / n) };
+    const h = displayViewHeading(rest);
+    const camContent = qmulT(qmulT(FLIP, rest.rotation), FLIP); // capturePose's rotation under flipY
+    const fwd = rotate(camContent, [0, 0, -1]);
+    const looked = rotate(quatFromEulerZXY(h.yaw, h.pitch, 0), fwd);
+    assert.ok(closeArr(looked, [0, 0, -1], 1e-9), `${looked}`);
+  }
+  // roll in the rest does not change the heading
+  const base = quatFromEulerZXY(30, 0, 0);
+  const rolled = qmulT(base, [0, 0, Math.sin(0.3), Math.cos(0.3)]); // roll about the camera's own z
+  const a = displayViewHeading({ position: [0, 0, 0], rotation: base });
+  const b = displayViewHeading({ position: [0, 0, 0], rotation: rolled });
+  assert.ok(close(a.yaw, b.yaw, 1e-9) && close(a.pitch, b.pitch, 1e-9));
+  // size: the virtual eye stands at rest — vH = |focus.point| · H / N, so es·N = |focus.point|
+  assert.equal(viewRestDistance({ focus: { point: [0, 3, 4] } }), 5);
+  assert.equal(viewRestDistance({ focus: null }), null);
+  const vH = displayViewHeight(70, INFO);
+  assert.ok(close(vH, (70 * 0.2) / 0.6, 1e-12));
+  const cam = rigDisplayToCamera(dispRig([0, 0, 0], [0, 0, 0, 1], vH), INFO);
+  assert.ok(close(1 / cam.invConvergence, 70, 1e-9), 'the equivalent camera sits 70 from the pivot');
   for (const [y, p, r] of [[30, 0, 0], [-45, 20, 0], [10, -15, 5], [170, 30, -20]]) {
     const e = eulerZXYFromQuat(quatFromEulerZXY(y, p, r));
     assert.ok(close(e.yaw, y, 1e-9) && close(e.pitch, p, 1e-9) && close(e.roll, r, 1e-9), JSON.stringify(e));

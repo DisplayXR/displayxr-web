@@ -369,25 +369,40 @@ predates it ignores the key, and a file without it behaves exactly as before.
 - A bad entry is dropped on its own with a warning; the rest load. Duplicate ids or a second `ref`
   entry: the first wins. A `ref` entry whose `camera` block is absent or refused is dropped (one
   warning), never filled in.
-- With no `ref` entry, the view the file opens on is put first as `{ id: 'default', name: 'Default' }`:
-  the default view always exists, because it is what loading the file shows.
+- With no `ref` entry, the view the file opens on is put first as `{ id: 'default', name: 'Opening view' }`
+  (`'default-view'` when an entry already uses `'default'`; the native viewer's names): the default
+  view always exists, because it is what loading the file shows.
+- **`focus.point` is in the block's rest-camera frame**: the model-space point is
+  `rest.position + R(rest.rotation) · focus.point`, as the native viewer reads it. For a block whose
+  `rest` is the identity — every lifted photo — that is the raw point, as before; it is the same rule
+  for `camera` and every entry.
 - **Rig per view**: the waterfall's order, unchanged — addSplat's `rig` option › the entry's `rig`
   › (a block at all ? camera : display). A view that states no rig is read exactly like a camera
   block that states none.
 - **Lens and focus**: an entry with no `intrinsics` takes the DEFAULT view's resolved lens
   (`handle.rig.intrinsics` at load, whatever its source). With no `focus.point`, the focus is
-  straight ahead of the entry's `rest` at the default view's convergence distance. Neither is
-  re-estimated from the cloud, so a view costs no cloud pass.
-- **A display-rig view** is subject-centric: the subject turns about the view's focus in front of
-  the fixed display-rig eye. Its `rest` orientation becomes that turn (yaw / pitch / roll of the
-  orbit), **relative to the default view's rest** — so the default view opens unturned, exactly as a
-  display rig does today. Its `rest` position only matters through the focus; the distance is the
-  framing's. The orbit's pitch limit still applies (a warning says so).
+  straight ahead of the entry's `rest` at the default view's convergence distance (`[0, 0, d]`).
+  Neither is re-estimated from the cloud, so a view costs no cloud pass.
+- **A display-rig view** is subject-centric — the subject turns about the pivot in front of the
+  fixed display-rig eye — and is placed by the definition both viewers share:
+  - the pivot is the block's focus point (above), put on the glass;
+  - the orbit's yaw / pitch are the **absolute heading** of `rest.rotation` (the camera `rest`
+    names looks straight into the display); roll is dropped. Absolute, so an entry means the same
+    view whatever the default view is. The orbit's pitch limit still applies (a warning says so);
+  - the size: virtual display height = `|focus.point| · H / N` (H the canvas's physical height,
+    N the nominal viewing distance, both from the browser's display info; defaults until it
+    answers, then the view is re-placed), so the virtual eye stands exactly at `rest` — a closer
+    `rest` is a bigger subject. The lens is not used: the frame is the display's own field of view
+    from that eye, usually narrower than the capture lens, so a display-rig view frames tighter
+    than its photo did. Not the viewer's auto-fit, which frames an environment shell from outside.
+  A display-rig **opening** view with a `rest` is placed the same way when the file has a `views`
+  list (so Home lands where loading did); a file without one opens exactly as before.
 - **A camera-rig view** puts the capture camera at the view's `rest`. A photo-lifted scene has no
   data much past the orbit's ±15°, so a camera-rig view more than 15° from the capture camera (seen
   from the default view's focus) gets a console warning at load. It is shown as authored.
-- `dxr` on a **display**-rig view is carried but not declared: a display rig declares no block
-  `dxr` today (only `setStereo`'s factors), and a view does not change that.
+- `dxr` on a **display**-rig view is declared, as the native viewer does: its `ipd_factor` /
+  `parallax_factor` multiply the display rig's (and `setStereo`'s scale them in turn). A display rig
+  outside a views list still declares none.
 
 **API** (PlayCanvas backend; Spark lists `views` read-only and its `setView` throws):
 
@@ -397,14 +412,15 @@ await h.ready;
 h.views;      // frozen [{ id, name, rig, transition, thumbnail, isDefault }, …]
 h.view;       // 'home'
 h.onViewChange = ({ from, to, transition }) => console.log(from, '→', to, transition);
-await h.setView('fountain');                       // 'auto': a short hop flies, a big jump fades
+await h.setView('fountain');                       // 'auto': flies there (either rig, any distance)
 await h.setView(2, { transition: 'cut' });
 const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superseded: false, view, transition }
 ```
 
 - `setView(idOrIndex, { transition?, ms? })` resolves on arrival, after `onViewChange`. Latest wins:
   a newer call, or `setRig` / `setSource` / `setVideo` / `remove`, overtakes it and it resolves
-  `{ superseded: true }`. An unknown id rejects.
+  `{ superseded: true }`. A newer `setView` flies on **from wherever the viewer is** — mid-flight
+  included, never snapping to the overtaken target. An unknown id rejects.
 - The pose resets to the view's rest, as `setRig` does. `setRig` sets `handle.view` to `null`;
   `setSource` brings the new asset's list (or none), current on its default view.
 - `controls:'page'` throws: the page owns the camera. `handle.views` still lists the viewpoints for
@@ -412,15 +428,18 @@ const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superse
 - `addSplat` option `viewpoints`: `'ui'` (default — chrome when there are two or more views),
   `'api'` (no chrome), `false` (the list is not read).
 
-**Transitions.**
+**Transitions.** The default is to **interpolate the rig** between any two views.
 
 | `transition` | What happens |
 |---|---|
-| `'auto'` (default) | The view's advisory `transition`; else a short hop (same rig, under ~20° of turn) is `'move'`, anything else `'fade'`. |
-| `'move'` | ~800 ms smoothstep flight: position linear, orientation slerped (short way), convergence in diopters, vertical FOV in angle — a port of displayxr-common's `dxr_rig_transition` for two rigs of the same type — with the stereo depth (ipd) dipped to 40 % mid-flight and restored. An orbit or zoom the viewer had made relaxes home over the same flight. Between two different rigs it plays as `'fade'` (with a warning): there is no in-between rig to fly through. |
-| `'fade'` | Flatten (ipd → 0 over ~250 ms), then the look `viewpointJump` picks, then depth back over ~250 ms. `'crossfade'` (default): the flat old frame is captured (`captureFrame`, both eyes) and lerped into the flat new one through setSource's FRAME_SNAPSHOT overlay (`ms`, default 400). `'dip'`: the splat fades out to the tile's backdrop (its clear colour, or the page behind a transparent tile) and back in. Never black, never the 2D lens mode. With no frame to capture (a hidden tab): flatten → cut → restore. |
-| `'cut'` | At once. |
+| `'auto'` (default) | The view's advisory `transition` when the file gives one, else `'move'`. |
+| `'move'` | A smooth flight of the rig's pose and parameters, from wherever the viewer is to the view — between ANY two views: camera ↔ camera, display ↔ display, display ↔ camera, a big jump as much as a short hop. It is a port of displayxr-common's `dxr_rig_transition`: the rig it comes from is first converted, exactly, into the target's rig type (`dxr_view_rig_display_to_camera` / `_camera_to_display`; the converted rig renders identically, so the start is seamless), then position is lerped, orientation slerped the short way, convergence lerped in diopters, the vertical FOV in angle, the virtual display height and perspective log-linear, ipd and parallax linear. Smoothstep-eased. **Its length and its stereo dip grow with the move**: from ~800 ms with almost no dip for a short hop, up to a cap of 1600 ms with the depth eased down to 40 % mid-flight for a big one (a turn of 90° or more, a travel of 1.5 convergence distances, or a 4× zoom). `ms` overrides the length. A display-typed in-between frame is shown as a display rig, a camera-typed one as a camera rig; an orbit or zoom the viewer had made is part of where the flight starts. |
+| `'fade'` | Only when asked for (the page's option or the file's hint), or as the fallback — logged on the console — when a rig cannot be interpolated (non-finite or degenerate numbers). Flatten (ipd → 0 over ~250 ms), then the look `viewpointJump` picks, then depth back over ~250 ms. `'crossfade'` (default): the flat old frame is captured (`captureFrame`, both eyes) and lerped into the flat new one through setSource's FRAME_SNAPSHOT overlay (`ms`, default 400). `'dip'`: the splat fades out to the tile's backdrop (its clear colour, or the page behind a transparent tile) and back in. Never black, never the 2D lens mode. With no frame to capture (a hidden tab): flatten → cut → restore. |
+| `'cut'` | At once — only when asked for. |
 
+The converters need the panel's facts: the display rig's virtual display is the canvas, so H is the
+canvas's physical height and N the nominal viewer distance, both from `getDisplayInfo()` (defaults
+until it answers; a wrong H/N bends the middle of a display ↔ camera flight, never its ends).
 Unlike `dxr_rig_transition`, the web port does not clamp the interpolated convergence for comfort:
 the SDK warns, it does not clamp a page's numbers.
 
@@ -431,9 +450,9 @@ buttons only — a horizontal drag on the canvas is the orbit. Keys, only while 
 chrome) has focus: PageDown / `]` next, PageUp / `[` previous, Home the default view. No global
 listener, no chords, no auto-cycling. The canvas gets `tabindex="0"` if it has none.
 
-**Not yet**: the thumbnail strip (the parser carries `thumbnail`); a move across rig types; a dip
-tinted from the scene's own colours. The timings (0.8 s, 40 %, crossfade vs dip) have not been
-checked on a 3D panel.
+**Not yet**: the thumbnail strip (the parser carries `thumbnail`); a dip tinted from the scene's own
+colours. The timings and the dip (0.8–1.6 s, down to 40 %, crossfade vs dip) have not been checked
+on a 3D panel.
 
 ## `setStereo` — live stereo strength, no cut
 

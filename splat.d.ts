@@ -515,8 +515,8 @@ export interface SplatOptions {
    */
   viewpoints?: 'ui' | 'api' | false;
   /**
-   * How `setView` makes a big jump (a rig change, a large turn, or `transition: 'fade'`) after
-   * flattening the stereo depth: `'crossfade'` (default) lerps the flat old frame into the flat new
+   * How a `transition: 'fade'` (asked for by the page or the file's hint, or the fallback when no
+   * interpolation is possible) looks after flattening the stereo depth: `'crossfade'` (default) lerps the flat old frame into the flat new
    * one; `'dip'` fades the splat out to the tile's backdrop and back in (never black, never the 2D
    * lens mode). PlayCanvas backend.
    */
@@ -1065,21 +1065,27 @@ export interface SplatViewpoint {
   readonly transition: 'move' | 'cut' | 'fade' | null;
   /** A zip entry name (or a path relative to `lod-meta.json`), carried as read; null when none. */
   readonly thumbnail: string | null;
-  /** The view the file opens on (the `ref: "camera"` entry, or a leading "Default"). */
+  /** The view the file opens on (the `ref: "camera"` entry, or a leading "Opening view"). */
   readonly isDefault: boolean;
 }
 
 /** `handle.setView` options. */
 export interface SplatViewOptions {
   /**
-   * `'auto'` (default): the view's own advisory `transition`, else a short hop on the same rig
-   * (under ~20° of turn) flies (`'move'`) and anything else jumps (`'fade'`). `'move'`: an eased
-   * pose flight with the stereo depth dipped mid-way (a move between two rigs plays as `'fade'`,
-   * with a warning). `'fade'`: flatten, then `viewpointJump`'s crossfade or dip, then restore.
-   * `'cut'`: at once.
+   * `'auto'` (default): the view's own advisory `transition`, else `'move'`. `'move'`: the rig
+   * interpolation between ANY two views — either rig, display ↔ camera included, any size of jump
+   * (displayxr-common's dxr_rig_transition: convert, then pose slerp + lerp, convergence in
+   * diopters, FOV in angle, ipd / parallax linear; no comfort clamp) — smoothstep-eased, from
+   * wherever the viewer is (a flight overtaken mid-air included), with the stereo depth dipped
+   * mid-way by an amount that grows with the move. `'fade'`: flatten, then `viewpointJump`'s
+   * crossfade or dip, then restore — only when asked for, or (logged) when a rig cannot be
+   * interpolated. `'cut'`: at once.
    */
   transition?: 'auto' | 'move' | 'fade' | 'cut';
-  /** `'move'`: the flight (default 800). `'fade'`: the crossfade between the flattened frames (default 400). */
+  /**
+   * `'move'`: the flight (default: 800 for a short hop up to 1600 for a big jump, scaled with the
+   * move). `'fade'`: the crossfade between the flattened frames (default 400).
+   */
   ms?: number;
 }
 

@@ -59,6 +59,18 @@ export function toRestSpace(rest, p) {
   return unrotate(rest.rotation, [p[0] - t[0], p[1] - t[1], p[2] - t[2]]);
 }
 
+/**
+ * A camera block's `focus.point` in MODEL space. The point is in the block's REST CAMERA frame
+ * (OpenCV axes): model = rest.position + R(rest.rotation) · focus.point — the definition the native
+ * viewer reads (gs_viewpoints GsBlockFocusWorldRub). Identical to the raw point when the rest is the
+ * identity (every lifted photo), which is what this reader assumed before.
+ */
+export function blockFocusModel(rest, point) {
+  const r = rest || { position: [0, 0, 0], rotation: [0, 0, 0, 1] };
+  const p = rotate(r.rotation, point);
+  return [r.position[0] + p[0], r.position[1] + p[1], r.position[2] + p[2]];
+}
+
 /** A point `d` metres straight ahead of the rest camera, back in model space. */
 export function aheadOfRest(rest, d) {
   const f = rotate(rest.rotation, [0, 0, 1]);
@@ -401,7 +413,8 @@ export function resolveRig({ camera = null, opts = {}, cloud = null, canvasAspec
   //   › block (a whole-cloud median a converter wrote) › median disparity › 2 m
   let point = null;
   let focusSource = null;
-  const blockPoint = isVec3(camera?.focus?.point) ? camera.focus.point.slice(0, 3) : null;
+  // in the rest camera's frame, as native reads it (blockFocusModel); the raw point at an identity rest
+  const blockPoint = isVec3(camera?.focus?.point) ? blockFocusModel(rest, camera.focus.point.slice(0, 3)) : null;
   const blockIsMedian = !!blockPoint && CLOUD_MEDIAN_FOCUS_SOURCES.includes(camera.focus.source);
   const lens = intrinsicsSource === 'block' || intrinsicsSource === 'caller' ? intrinsics : null;
   let clump = null;
