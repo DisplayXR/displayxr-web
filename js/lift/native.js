@@ -36,9 +36,14 @@ export const LIFT_ATTRS = Object.freeze({
 export const LIFT_PRIORITIES = Object.freeze(['high', 'normal', 'low', 'paused']);
 const MODES = new Set(['depth', 'sbs', 'nview', 'gaussians']);
 const CAPS_TIMEOUT_MS = 2000;
-/** How long explore waits for the runtime's Gaussians before it gives up (a cold model's warm is
- *  capped at 60 s by the runtime's watchdog, a conversion takes seconds once warm). */
-export const NATIVE_GAUSSIANS_TIMEOUT_MS = 90000;
+/** How long explore waits for the runtime's Gaussians before it gives up: the browser's own limit for
+ *  the job (180 s). A cold model's start is capped at 60 s by the runtime's watchdog, and on a PC that
+ *  converts on the CPU the conversion alone has taken over a minute, so anything shorter cuts off
+ *  work that would have finished. */
+export const NATIVE_GAUSSIANS_TIMEOUT_MS = 180000;
+
+/** How often a request answered "still starting" (503) is asked again. */
+export const NATIVE_GAUSSIANS_RETRY_MS = 1000;
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
@@ -131,7 +136,23 @@ export async function liftCapabilities(o = {}) {
 /** Which lift provider lift() should default to for these caps (`null` = its own default). */
 export function defaultLiftProviderFor(caps, providers = {}) {
   if (providers && providers.lift) return providers.lift; // the caller chose
-  return caps && caps.native && Array.isArray(caps.modes) && caps.modes.includes('gaussians') ? 'native-gaussians' : null;
+  return gaussiansAvailable(caps) ? 'native-gaussians' : null;
+}
+
+/** Gaussians task states a request can be served from: a cold converter warms on the request. */
+const GAUSSIANS_USABLE = new Set(['ready', 'warming', 'installed', 'evicted', 'unknown']);
+
+/** Of those, the ones in which a request waits for the converter to start. */
+const GAUSSIANS_COLD = new Set(['warming', 'installed', 'evicted', 'unknown']);
+
+/**
+ * Can the runtime make Gaussians (Explore) right now? `modes` lists `gaussians` whenever a converter
+ * is INSTALLED, so when the browser also reports the task's own state, that state decides: failed,
+ * absent, disabled, unlicensed, incompatible and still-downloading all mean no.
+ */
+export function gaussiansAvailable(caps) {
+  if (!caps || !caps.native || !Array.isArray(caps.modes) || !caps.modes.includes('gaussians')) return false;
+  return !caps.gaussiansState || GAUSSIANS_USABLE.has(caps.gaussiansState.state);
 }
 
 // ── attributes: native live mode ────────────────────────────────────────────────────────────
@@ -289,7 +310,8 @@ export function plyColourStats(u8, maxSamples = 4096) {
   return { samples: lum.length, p99: lum[Math.min(lum.length - 1, Math.floor(lum.length * 0.99))], mean: sum / lum.length };
 }
 
-/** A native-module failure. `code`: http | unsupported | format | encode | network | aborted | timeout | unavailable | black. */
+/** A native-module failure. `code`: http | unsupported | format | encode | unreadable | network | aborted | timeout |
+ *  warming (503: the converter is starting, ask again) | unavailable | black. */
 export class NativeLiftError extends Error {
   constructor(message, code, extra = {}) {
     super(message);
@@ -309,23 +331,45 @@ function sizeOf(src) {
 /**
  * The frame as an image Blob for the native endpoints (JPEG: the module resamples anyway, and the
  * encode is ~10× cheaper than PNG). A Blob passes through.
+ *
+ * CROSS-ORIGIN frames (another site's <img>/<video>, and EVERY picture on a file:// page) taint the
+ * canvas. The browser lets its lift world read such a canvas with getImageData ONLY: toBlob and
+ * convertToBlob stay refused there too (browser patch 0326). So on a SecurityError the pixels are
+ * read and encoded from a canvas of our own. Any other world gets `unreadable`.
  */
 export async function encodeFrame(src, { type = 'image/jpeg', quality = 0.92, createCanvas } = {}) {
   if (typeof Blob !== 'undefined' && src instanceof Blob) return src;
   const { w, h } = sizeOf(src || {});
   if (!(w > 0 && h > 0)) throw new NativeLiftError('native lift: the frame has no size', 'encode');
-  const c = createCanvas
-    ? createCanvas(w, h)
-    : typeof OffscreenCanvas === 'function'
-      ? new OffscreenCanvas(w, h)
-      : Object.assign(document.createElement('canvas'), { width: w, height: h });
-  const ctx = c.getContext('2d');
-  if (!ctx) throw new NativeLiftError('native lift: no 2D context to encode the frame', 'encode');
+  const make = () => {
+    const c = createCanvas
+      ? createCanvas(w, h)
+      : typeof OffscreenCanvas === 'function'
+        ? new OffscreenCanvas(w, h)
+        : Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const ctx = c.getContext('2d');
+    if (!ctx) throw new NativeLiftError('native lift: no 2D context to encode the frame', 'encode');
+    return { c, ctx };
+  };
+  const toBlob = (c) =>
+    typeof c.convertToBlob === 'function' ? c.convertToBlob({ type, quality }) : new Promise((res) => c.toBlob(res, type, quality));
+  const { c, ctx } = make();
   ctx.drawImage(src, 0, 0, w, h);
-  const blob =
-    typeof c.convertToBlob === 'function'
-      ? await c.convertToBlob({ type, quality })
-      : await new Promise((res) => c.toBlob(res, type, quality));
+  let blob;
+  try {
+    blob = await toBlob(c);
+  } catch (e) {
+    if (!e || e.name !== 'SecurityError') throw new NativeLiftError(`native lift: frame encode failed: ${(e && e.message) || e}`, 'encode');
+    let pixels;
+    try {
+      pixels = ctx.getImageData(0, 0, w, h);
+    } catch (e2) {
+      throw new NativeLiftError(`native lift: the frame is cross-origin and cannot be read here: ${(e2 && e2.message) || e2}`, 'unreadable');
+    }
+    const clean = make();
+    clean.ctx.putImageData(pixels, 0, 0);
+    blob = await toBlob(clean.c);
+  }
   if (!blob) throw new NativeLiftError('native lift: frame encode failed', 'encode');
   return blob;
 }
@@ -339,7 +383,13 @@ async function post(fetchImpl, url, blob, signal) {
     throw new NativeLiftError(`native lift: ${url} unreachable: ${(e && e.message) || e}`, 'network');
   }
   if (r.status === 404 || r.status === 501) throw new NativeLiftError(`native lift: ${url} not supported (HTTP ${r.status})`, 'unsupported', { status: r.status });
-  if (!r.ok) throw new NativeLiftError(`native lift: ${url} → HTTP ${r.status}`, 'http', { status: r.status });
+  if (r.status === 503) throw new NativeLiftError(`native lift: ${url}: the converter is starting (HTTP 503)`, 'warming', { status: 503 });
+  if (r.status === 504) throw new NativeLiftError(`native lift: ${url}: the browser gave up waiting for the converter (HTTP 504)`, 'timeout', { status: 504 });
+  if (!r.ok) {
+    // The browser's own words for a refusal (X-DXR-Lift-Reason: load, black-frame, ...), when readable.
+    const reason = (r.headers && r.headers.get('x-dxr-lift-reason')) || null;
+    throw new NativeLiftError(`native lift: ${url} → HTTP ${r.status}${reason ? ` (${reason})` : ''}`, 'http', { status: r.status, reason });
+  }
   return r;
 }
 
@@ -462,14 +512,15 @@ export function sniffSplatFormat(u8) {
 export function createNativeGaussiansLift(opts = {}) {
   const fetchImpl = opts.fetch || ((...a) => globalThis.fetch(...a));
   const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : NATIVE_GAUSSIANS_TIMEOUT_MS;
-  let unsupported = false;
+  const retryMs = opts.retryMs > 0 ? opts.retryMs : NATIVE_GAUSSIANS_RETRY_MS;
   return {
     id: 'native-gaussians',
     needsDepth: false,
     provider: opts.provider || null,
     async load() {},
     async generateLift({ rgb, signal, onProgress } = {}) {
-      if (unsupported) throw new NativeLiftError('native gaussians: not supported by this module', 'unsupported');
+      // A 404/501 is never remembered: a converter can be installed or turned on at any time, and
+      // whether Explore is on offer is decided from the live caps (gaussiansAvailable).
       const t0 = now();
       const blob = await encodeFrame(rgb);
       if (onProgress) onProgress({ stage: 'lifting', progress: 0.1, elapsedS: 0 });
@@ -489,20 +540,60 @@ export function createNativeGaussiansLift(opts = {}) {
         timedOut = true;
         ctl.abort();
       }, timeoutMs);
-      const tick = onProgress ? setInterval(() => onProgress({ stage: 'lifting', progress: 0.1, elapsedS: (now() - t0) / 1000 }), 1000) : null;
+      // The runtime unloads an idle converter, so the first Explore after a break finds it cold. Two
+      // shapes: the browser holds the request until the converter is up, or answers 503 at once while
+      // the whole module is starting. Both are a WAIT (stage 'starting'), bounded by the same timeout.
+      let stage = 'lifting';
+      const say = () => onProgress && onProgress({ stage, progress: 0.1, elapsedS: (now() - t0) / 1000 });
+      const tick = setInterval(say, 1000);
+      const readState = async () => {
+        const c = await queryNative(fetchImpl, ctl.signal, CAPS_TIMEOUT_MS).catch(() => null);
+        if (c && c.gaussiansState && !done) {
+          const s = GAUSSIANS_COLD.has(c.gaussiansState.state) ? 'starting' : 'lifting';
+          if (s !== stage) (stage = s), say();
+        }
+        return c;
+      };
+      let done = false;
+      const watch = setInterval(readState, 2000);
       let r, u8;
       try {
-        r = await post(fetchImpl, NATIVE_GAUSSIANS_URL, blob, ctl.signal);
+        for (;;) {
+          try {
+            r = await post(fetchImpl, NATIVE_GAUSSIANS_URL, blob, ctl.signal);
+            break;
+          } catch (e) {
+            if (!e || e.code !== 'warming') throw e;
+          }
+          if (stage !== 'starting') (stage = 'starting'), say();
+          // Still coming? A converter that failed, or went away, ends the wait now.
+          const c = await queryNative(fetchImpl, ctl.signal, CAPS_TIMEOUT_MS).catch(() => null);
+          if (c && (c.state === 'unavailable' || (c.gaussiansState && !gaussiansAvailable(c)))) {
+            const gs = c.gaussiansState || {};
+            throw new NativeLiftError(`native gaussians: the converter did not start (${gs.reason || gs.state || 'unavailable'})`, 'unavailable', {
+              reason: gs.reason || gs.state || null,
+            });
+          }
+          await new Promise((res, rej) => {
+            const t = setTimeout(() => (ctl.signal.removeEventListener('abort', stop), res()), retryMs);
+            const stop = () => (clearTimeout(t), rej(new NativeLiftError('native lift: aborted', 'aborted')));
+            if (ctl.signal.aborted) stop();
+            else ctl.signal.addEventListener('abort', stop, { once: true });
+          });
+        }
         u8 = new Uint8Array(await r.arrayBuffer());
       } catch (e) {
         if (timedOut && !(signal && signal.aborted))
-          throw new NativeLiftError(`native gaussians: no answer within ${Math.round(timeoutMs / 1000)} s`, 'timeout');
+          throw new NativeLiftError(`native gaussians: ${stage === 'starting' ? 'the converter was still starting after' : 'no answer within'} ${Math.round(timeoutMs / 1000)} s`, 'timeout', {
+            starting: stage === 'starting',
+          });
         if (signal && signal.aborted) throw new NativeLiftError('native lift: aborted', 'aborted');
-        if (e && e.code === 'unsupported') unsupported = true;
         throw e;
       } finally {
         clearTimeout(timer);
-        if (tick) clearInterval(tick);
+        done = true;
+        clearInterval(tick);
+        clearInterval(watch);
         if (signal) signal.removeEventListener('abort', onAbort);
       }
       const fmtName = sniffSplatFormat(u8);

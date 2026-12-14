@@ -167,16 +167,11 @@ test('chipLayout: no converter makes Gaussians -> no Explore on a live video (we
   assert.equal(chipLayout('live', { kind: 'video' }).explore, true);
 });
 
-test('chipLayout: a converter that failed -> Explore greyed out with its reason, not hidden (web#341)', () => {
-  const L = chipLayout('live', { kind: 'video', canDownload: true, canExplore: false, exploreReason: 'the 3D converter on this PC failed to start' });
-  assert.equal(L.explore, true);
-  assert.equal(L.exploreBlocked, true);
-  // no reason: hidden as before; a reason is ignored outside live, while waiting, and on stills
-  assert.equal(chipLayout('live', { kind: 'video', canExplore: false }).explore, false);
-  assert.equal(chipLayout('explore', { kind: 'video', canExplore: false, exploreReason: 'x' }).explore, false);
-  assert.equal(chipLayout('live', { kind: 'video', waiting: true, canExplore: false, exploreReason: 'x' }).explore, false);
-  assert.equal(chipLayout('live', { kind: 'still', canExplore: false, exploreReason: 'x' }).explore, false);
-  assert.equal(chipLayout('live', { kind: 'video', canExplore: true }).exploreBlocked, false);
+test('chipLayout: a converter that failed -> Explore is hidden, never greyed out', () => {
+  // A leftover reason from an older caller changes nothing.
+  const L = chipLayout('live', { kind: 'video', canDownload: true, canExplore: false, exploreReason: 'x' });
+  assert.equal(L.explore, false);
+  assert.equal('exploreBlocked' in L, false);
 });
 
 // ── the waiting hold: "Starting 3D…" stays on screen until the converter is READY ──────────────
