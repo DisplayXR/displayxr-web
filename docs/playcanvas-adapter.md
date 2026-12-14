@@ -392,8 +392,8 @@ predates it ignores the key, and a file without it behaves exactly as before.
     names looks straight into the display); roll is dropped. Absolute, so an entry means the same
     view whatever the default view is. The orbit's pitch limit still applies (a warning says so);
   - the size: virtual display height = `|focus.point| · H / N` (H the canvas's physical height,
-    N the nominal viewing distance, both from the browser's display info; defaults until it
-    answers, then the view is re-placed), so the virtual eye stands exactly at `rest` — a closer
+    N the nominal viewing distance, both from the browser's display info; asked while
+    the asset loads; the defaults until it answers, then the view is resized), so the virtual eye stands exactly at `rest` — a closer
     `rest` is a bigger subject. The lens is not used: the frame is the display's own field of view
     from that eye, usually narrower than the capture lens, so a display-rig view frames tighter
     than its photo did. Not the viewer's auto-fit, which frames an environment shell from outside.

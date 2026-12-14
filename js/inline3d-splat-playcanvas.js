@@ -5288,7 +5288,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       if (viewId && resolved.type === 'display') {
         decorateDisplayView(resolved, def.block);
         if (resolved.displayDxr) declareDisplay({ vH: bootFraming.vH, ...resolved.displayDxr });
-        applyViewPlacement(resolved, false);
+        // Sized here too, not only once the panel's facts land: until then the auto-fit size would
+        // show, and on a scanned site that is the whole scene from far away.
+        applyViewPlacement(resolved, true);
       }
       refreshViewMetrics();
     }
@@ -5300,7 +5302,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const done = (info) => {
       viewMetrics = displayMetricsFrom(info ?? null, null, globalThis.devicePixelRatio || 1);
       // the size of a placed display-rig view depends on H / N: redo it once they are the panel's
-      if (!removed && !viewLive && !pageMode && out.rig?.placement?.dist) applyViewPlacement(out.rig, true);
+      if (!removed && !viewLive && !pageMode) sizeViewPlacement(out.rig);
     };
     let p = null;
     try {
@@ -5428,14 +5430,17 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       console.warn(`[inline3d/splat] view "${r.viewId}" looks ${pl.pitch.toFixed(1)}° up/down; the orbit's pitch limit is [${lo}, ${hi}]°, so it is shown at the limit.`);
     }
     viewer.setPose({ yaw: pl.yaw, pitch: pl.pitch, roll: 0 });
-    if (scale && pl.dist) {
-      const vHc = displayViewHeight(pl.dist, viewInfo());
-      if (vHc > 0) {
-        viewer._fitScale = viewer.vH / vHc;
-        viewer._screenPlaneShift = 0; // the pivot is on the glass
-        viewer._applyTransform();
-      }
-    }
+    if (scale) sizeViewPlacement(r);
+  }
+
+  /** The size half of a placement, alone: a late panel answer must not undo an orbit under way. */
+  function sizeViewPlacement(r) {
+    const dist = r?.type === 'display' ? r.placement?.dist : 0;
+    const vHc = dist ? displayViewHeight(dist, viewInfo()) : 0;
+    if (!(vHc > 0)) return;
+    viewer._fitScale = viewer.vH / vHc;
+    viewer._screenPlaneShift = 0; // the pivot is on the glass
+    viewer._applyTransform();
   }
 
   // ── the flight: everything as content-space dxr rigs ──
@@ -5898,6 +5903,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
 
   const first = booted.then(async (app) => {
     if (!app || removed) return null;
+    // Asked while the asset loads, so a placed opening view is usually sized from the panel's own
+    // facts on its first frame rather than from the defaults and then corrected.
+    if (viewpointsMode !== false && !pageMode) refreshViewMetrics();
     const loaded = await loadOne(pcModule, app, src);
     if (removed) return null;
     const entity = viewer.addSplatAsset(loaded.asset);

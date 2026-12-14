@@ -357,3 +357,33 @@ test('./splat refuses lod-meta BYTES at call time on the PlayCanvas engine (play
   assert.equal(playcanvasCannotRead('https://cdn/x/v1/'), null, 'a directory URL is accepted');
   assert.equal(playcanvasCannotRead('https://cdn/x/v1/lod-meta.json'), null);
 });
+
+test('a placed opening view is SIZED at load, before the panel facts answer; a late answer resizes without undoing an orbit', async (t) => {
+  installDom();
+  t.mock.method(console, 'warn', () => {});
+  const resource = octreeResource({ camera: { convention: 'opencv', rig: 'display', rest: { position: [0, 0, -160], rotation: [0, 0, 0, 1] }, focus: { point: [0, 0, 160] } } });
+  resource.data.views = [
+    { id: 'overview', name: 'Overview', ref: 'camera' },
+    { id: 'near', name: 'Near', convention: 'opencv', rig: 'display', rest: { position: [0, 0, -70], rotation: [0, 0, 0, 1] }, focus: { point: [0, 0, 70] } },
+  ];
+  const { pc } = fakePc(resource);
+  let answer;
+  const info = new Promise((r) => (answer = r));
+  const handle = { setViewRig: () => true, exclude() {}, unexclude() {}, remove() {}, firstWoven: new Promise(() => {}), getDisplayInfo: () => info };
+  const wall = { supported: true, addScene: () => handle };
+  const out = {};
+  await attachPlayCanvasSplat(out, wall, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: pc, focusInput: false, idleSpin: 0, viewpoints: 'api' }, []);
+  assert.equal(out.view, 'overview');
+  // vH / _fitScale is the content height the display shows. The auto-fit would show the whole
+  // 480-unit scene; the view stands 160 out, which is 160 · H / N, well under that.
+  const shown = () => out.viewer.vH / out.viewer._fitScale;
+  const first = shown();
+  assert.ok(first < 160, `opened at the view's own size, not the fit (${first})`);
+  out.setPose({ yaw: 25 });
+  const yaw = out.viewer._targetYaw;
+  answer({ displayWidthMeters: 0.6, displayHeightMeters: 0.4, displayPixelWidth: 1200, displayPixelHeight: 800, nominalViewerPosition: { x: 0, y: 0, z: 0.8 } });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(Math.abs(shown() - first) > 1e-6, 'resized on the real panel facts');
+  assert.equal(out.viewer._targetYaw, yaw, 'the orbit made meanwhile stands');
+  out.remove();
+});
