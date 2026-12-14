@@ -26,7 +26,8 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { EyeCamera, EdgeFeather, cameraRigFromCamera, DepthCursor, raycastHitTest, displayRig } from './inline3d-three.js';
 import { resolveCursorOption } from './inline3d-cursor-depth.js';
 import { SceneViewer, boundsFromPositions } from './inline3d-viewer.js';
-import { readSogMeta, sogCameraFromMeta } from './inline3d-sog.js';
+import { readSogMeta, sogCameraFromMeta, sogViewsFromMeta } from './inline3d-sog.js';
+import { buildViewList, publicViews } from './inline3d-splat-viewpoints.js';
 import { resolveRevealOption, effectsNotOnSpark } from './inline3d-splat-effects.js';
 import { applySplatPerf, splatPerfMeshOptions } from './inline3d-splat-perf.js';
 import { addSplatDeferred } from './inline3d-splat-deferred.js';
@@ -440,6 +441,20 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
     makeSbsMaterial() {
       throw new Error("@displayxr/inline3d/splat: makeSbsMaterial() is implemented on the PlayCanvas backend only (addSplat(…, { engine:'playcanvas' })).");
     },
+    /**
+     * The `.sog`'s named viewpoints, READ-ONLY on this backend (bytes sources only, like `camera`):
+     * moving between them is a PlayCanvas-backend feature.
+     */
+    views: Object.freeze([]),
+    /** The view on screen: the default one once a list is read (nothing here moves off it). */
+    view: null,
+    onViewChange: null,
+    setView() {
+      throw new Error(
+        "@displayxr/inline3d/splat: setView() is implemented on the PlayCanvas backend only " +
+          "(addSplat(…, { engine:'playcanvas' })); handle.views lists the viewpoints here, read-only.",
+      );
+    },
     /** Not on this backend: the live rig switch is a PlayCanvas-backend feature. */
     setRig() {
       throw new Error(
@@ -522,6 +537,11 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
         );
       }
       if (rig !== 'display') out.camera = sogCameraFromMeta(sogMeta);
+      if (opts.viewpoints !== false) {
+        const list = buildViewList(sogViewsFromMeta(sogMeta), { callerRig: rig, camera: out.camera });
+        out.views = publicViews(list);
+        out.view = list.find((v) => v.isDefault)?.id ?? null;
+      }
     }
     mesh = new SplatMesh({ ...init, ...splatPerfMeshOptions(perf) });
     // Most exporters write splats Y-down (the original 3DGS convention); three.js is Y-up.

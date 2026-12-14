@@ -98,6 +98,12 @@ export function addSplatDeferred(wall, canvas, src, opts) {
           validateSetRigArgs(type, o);
           return out.ready.then(() => out.setRig(type, o));
         },
+    // Viewpoints (docs/playcanvas-adapter.md §Viewpoints): the list is the asset's, so it is empty
+    // until the adapter has read it; a setView before then waits for the first asset (the adapter
+    // applies latest-wins from the call it receives).
+    views: Object.freeze([]),
+    view: null,
+    setView: page ? pageOnly('setView') : (v, o) => out.ready.then(() => out.setView(v, o)),
     // Stereo strength / the depth envelope before the adapter has loaded: queued, replayed in
     // order once it has (both are sticky handle state, applied to the first asset from its first
     // frame). Validated by the adapter at replay.
@@ -153,6 +159,8 @@ export function addSplatDeferred(wall, canvas, src, opts) {
     // A plain data slot the adapter reads at call time, so a callback assigned on the very next
     // line after addSplat — before the module has loaded — is the one that fires.
     onFocusChange: null,
+    // Same: ({ from, to, transition }) when a setView arrives.
+    onViewChange: null,
     pick: () => null,
     // Splat accounting (resident / budget / first frame); null until the adapter has loaded.
     stats: () => null,

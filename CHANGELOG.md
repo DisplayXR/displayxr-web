@@ -7,6 +7,52 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `./splat` (preview tier): named viewpoints, `views` in a `.sog`
+
+- **The reader.** A `.sog`'s `meta.json` (and a Streamed SOG's `lod-meta.json`) may carry an
+  ordered `views` list next to its `camera` block, in `extras.displayxr.views` (or a top-level
+  `views` beside a top-level `camera`). An entry is `{ id, name, ref: "camera" }` (the default view,
+  by reference) or a full block read by the same validator as `camera` (`convention: "opencv"`
+  required in each). Additive: `camera` stays one object, nothing changes version, and a file with
+  no `views` reads exactly as before. A bad entry, a duplicate id or a second `ref` is dropped on
+  its own with a warning; a `ref` whose camera block is refused is dropped, never filled in. A
+  view's rig follows the waterfall's order unchanged (caller › entry › block present › display);
+  with no `intrinsics` it takes the default view's resolved lens, with no `focus.point` a camera-rig view looks
+  straight ahead at the default view's convergence distance, while a display-rig view keeps the fit
+  centre and fit size and takes only its heading. No cloud pass per view. A display-rig
+  view is placed by the definition the native viewer shares: pivot = the focus point, orbit = the
+  absolute heading of its `rest` (roll dropped), size = virtual display height
+  `|focus.point| · H / N` from the browser's display info (the virtual eye stands at `rest`); its
+  `dxr` factors are declared.
+- **A block's `focus.point` is read in its rest-camera frame** (model point = `rest.position +
+  R(rest.rotation) · focus.point`), as the native viewer reads it — for `camera` and every entry.
+  Unchanged for a block whose `rest` is the identity (every lifted photo).
+- **`handle.views`** (frozen `{ id, name, rig, transition, thumbnail, isDefault }`), **`handle.view`**
+  (the current id; `null` after `setRig`), **`handle.setView(idOrIndex, { transition, ms })`** and
+  **`handle.onViewChange`** — PlayCanvas backend; Spark lists `views` read-only and its `setView`
+  throws, as does `controls:'page'`. Latest wins: an overtaken call resolves `{ superseded: true }`.
+  The pose resets to the view's rest, as `setRig` does.
+- **Transitions.** `'auto'` (default) = the file's hint, else `'move'`: a smooth interpolation of
+  the rig's pose and parameters between ANY two views — display ↔ camera and big jumps included —
+  ported from displayxr-common's `dxr_rig_transition` (exact convert-then-lerp: position linear,
+  orientation slerped, convergence in diopters, FOV in angle, ipd / parallax linear; no comfort
+  clamp). Smoothstep-eased; its length (800 ms for a short hop, +300 ms per unit of move size,
+  at most 2000 ms) and its mid-flight stereo dip (40 % for a hop, down to 15 % for a big move)
+  scale with the size of the move — the native viewer's numbers and size metric, so both viewers
+  pace a step alike. Not yet checked on a panel. A newer `setView` flies on from wherever the viewer is, mid-flight included; during a
+  `'fade'` it plays as a fade, carrying on from the dip or crossfade in progress (native's rule).
+  The viewer ease no longer glides the eyes across a rig switch the page itself declared (new
+  `ViewerEase.hold()`), which had dragged a camera ↔ display fade through an in-between view. `'fade'`
+  (flatten, then crossfade the flat frames or — new option **`viewpointJump: 'dip'`** — fade to
+  the tile's backdrop, then restore depth) and `'cut'` play only when asked for, or `'fade'` as a
+  logged fallback when a rig cannot be interpolated. A camera-rig view far outside the capture's
+  ±15° gets a console warning, never a refusal. None of these timings has been checked on a 3D
+  panel yet.
+- **The chrome** (`viewpoints: 'ui'`, the default, with two or more views): prev / next chevrons and
+  a label (`Fountain · camera · 2 / 3`) at the bottom of the tile; the label opens the list. Keys
+  only while the tile has focus: PageDown / `]`, PageUp / `[`, Home. `viewpoints: 'api'` keeps the
+  API without the chrome; `false` does not read the list. `docs/playcanvas-adapter.md` §Viewpoints.
+
 ### Fixed — lift built-in: the chip follows a player that moves its video without resizing it
 
 - A player can park its `<video>` above the page until playback starts and then slide it into

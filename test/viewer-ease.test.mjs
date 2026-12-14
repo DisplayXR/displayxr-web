@@ -190,6 +190,30 @@ test('no state reported (older browser): a jump of more than half an eye separat
   assert.equal(r.ease.last.reason, 'jump');
 });
 
+test('hold(): a jump the PAGE causes (a declared rig change) is not eased, and a running ease ends', () => {
+  const r = rig();
+  for (let i = 0; i < 5; i++) r.step(NOMINAL, null);
+  r.ease.hold(250);
+  const j = r.step(TRACKED, null); // the runtime's views follow the declaration a frame later
+  assert.equal(j.w, 0);
+  assert.equal(r.ease.last.reason, null);
+  // an armed (tracking-edge) jump inside the hold is the page's too
+  const r2 = rig();
+  for (let i = 0; i < 5; i++) r2.step(NOMINAL, 'searching');
+  r2.ease.hold(250);
+  assert.equal(r2.step(TRACKED, 'tracking').w, 0);
+  // a hold ends a running ease at once
+  const r3 = rig();
+  for (let i = 0; i < 5; i++) r3.step(NOMINAL, null);
+  assert.equal(r3.step(TRACKED, null).w, 1);
+  r3.ease.hold(250);
+  assert.equal(r3.step(TRACKED, null).w, 0);
+  // after the hold, a jump eases again
+  for (let i = 0; i < 20; i++) r3.step(TRACKED, null);
+  assert.equal(r3.step(NOMINAL, null).w, 1);
+  assert.equal(r3.ease.last.reason, 'jump');
+});
+
 test('ordinary head motion never triggers (even fast: 0.6 m/s at 60 fps)', () => {
   for (const state of ['tracking', null, 'unknown']) {
     const r = rig();

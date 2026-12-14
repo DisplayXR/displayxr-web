@@ -151,6 +151,17 @@ export class ViewerEase {
     if (!this.enabled) this._active = false;
   }
 
+  /**
+   * The PAGE is about to move the views itself (a declared rig change — a camera ↔ display switch,
+   * a viewpoint flight or cut): for `ms` from now no jump starts an ease, and a running one ends.
+   * Those jumps are the page's own, already animated (or meant as a cut); easing them would drag
+   * the eyes through an in-between that is neither rig. Each call extends the hold.
+   */
+  hold(ms, t = this.clock()) {
+    this._holdUntil = Math.max(this._holdUntil, t + Math.max(0, ms));
+    this._active = false;
+  }
+
   /** Forget everything (a view-count change, a buffer reallocation, a mono stretch). */
   reset() {
     this._n = 0;
@@ -161,6 +172,7 @@ export class ViewerEase {
     this._t0 = 0;
     this._state = null; // last tracking state seen
     this._armedUntil = -Infinity;
+    this._holdUntil ??= -Infinity; // a page hold outlives a reset (the reset may be part of it)
     this._eye = [0, 0, 0];
     this._inv = new Float64Array(9);
   }
@@ -210,7 +222,8 @@ export class ViewerEase {
     // lead the views by a frame). An edge with no jump — a vendor that already animates the eyes —
     // changes nothing.
     let trigger = null;
-    if (t <= this._armedUntil && jump > this.armedJump) trigger = 'armed-jump';
+    if (t <= this._holdUntil) trigger = null; // the page's own move (hold())
+    else if (t <= this._armedUntil && jump > this.armedJump) trigger = 'armed-jump';
     else if (state === null && jump > this.jump) trigger = 'jump';
 
     if (trigger) {

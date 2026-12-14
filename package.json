@@ -116,6 +116,7 @@
     "js/inline3d-sog.js",
     "js/inline3d-splat-perf.js",
     "js/inline3d-splat-rig.js",
+    "js/inline3d-splat-viewpoints.js",
     "js/inline3d-splat-rig-entry.js",
     "js/inline3d-splat-playcanvas.js",
     "js/inline3d-splat-shared.js",
