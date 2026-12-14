@@ -89,7 +89,7 @@ a vendor module when one is installed — is exposed by the DisplayXR Browser, a
 |---|---|
 | live `<video>` / `<img>` | the **browser** converts + weaves the element **in place** (`dxr-lift="auto"`): no canvas, no model, no JS per frame |
 | paused-frame depth (optional) | `native` DepthProvider → `POST displayxr-lift://lift/depth` (registered at priority 100, stills only) |
-| explore scene | `native-gaussians` LiftProvider → `POST displayxr-lift://lift/gaussians`, the default `providers.lift` when `modes` includes `gaussians` (a 404 sticks). Without `gaussians` there is no explore scene: `explore()` is a lift error |
+| explore scene | `native-gaussians` LiftProvider → `POST displayxr-lift://lift/gaussians`, the default `providers.lift` when `modes` includes `gaussians` and its task is usable (a 404 is not remembered). Without it there is no explore scene: `explore()` is a lift error |
 
 There is **no fallback**: an error from the module is the lift's error, and a `<canvas>` is not
 converted. Pause → explore is freeze → `lift/gaussians` → PlayCanvas explore, ↓ SOG. The two POST

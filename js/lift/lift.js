@@ -28,7 +28,8 @@ import { createInline3D } from '../inline3d.js';
 import { createLiftMachine, STATES, resolveLiftMode } from './state.js';
 import { mountCanvas, resolveMediaAt, findMediaInParentsAndSiblings, mediaSize } from './placement.js';
 import { createChip, shieldInput } from './ui.js';
-import { liftCapabilities, ensureNativeProviders, createNativeLiveAttrs, defaultLiftProviderFor, normalizePriority, NativeLiftError } from './native.js';
+import {
+  gaussiansAvailable, liftCapabilities, ensureNativeProviders, createNativeLiveAttrs, defaultLiftProviderFor, normalizePriority, NativeLiftError } from './native.js';
 import { getRegistry } from './providers/registry.js';
 
 export { resolveMediaAt, STATES };
@@ -51,10 +52,26 @@ export const EXPLORE_DEPTH_BUDGET = 0.018;
 /** web#341: how long Explore stays greyed out after the runtime's converter failed, when the
  *  browser cannot report that converter's own state (then the next click tries again). */
 export const EXPLORE_RETRY_MS = 60000;
-const EXPLORE_FAILED_REASON = 'the 3D converter on this PC failed to start';
-const EXPLORE_FAILED_FLASH = "Explore failed: 3D converter didn't start";
-const EXPLORE_TIMEOUT_FLASH = 'Explore timed out: 3D converter not responding';
-const EXPLORE_BLACK_FLASH = '3D failed: the frame came out black';
+const EXPLORE_FAILED_REASON = 'the 3D converter on this PC is not working';
+
+/**
+ * What a failed Explore says on the chip, and whether the CONVERTER is suspect (then its live state
+ * is re-read; see afterExploreFailure). Each message names the step that failed: "didn't start" used
+ * to cover every error, including a frame that never reached the converter.
+ * @param {{code?:string, reason?:string}|null} error
+ * @returns {{flash:string, converter:boolean}}
+ */
+export function exploreFailure(error) {
+  const code = error && error.code;
+  const reason = error && error.reason;
+  if (code === 'black' || reason === 'black-frame' || reason === 'black-scene') return { flash: '3D failed: the frame came out black', converter: false };
+  if (code === 'unreadable') return { flash: "Explore failed: this page doesn't allow its picture to be read", converter: false };
+  if (code === 'encode') return { flash: "Explore failed: the picture couldn't be read", converter: false };
+  if (code === 'timeout') return { flash: 'Explore timed out: 3D converter not responding', converter: true };
+  if (code === 'unsupported' || code === 'unavailable') return { flash: 'Explore failed: no 3D converter available', converter: true };
+  if (code === 'http' || code === 'network') return { flash: 'Explore failed: 3D converter error', converter: true };
+  return { flash: "Explore failed: the 3D scene couldn't be shown", converter: false };
+}
 const NOMINAL_IPD_M = 0.063;
 
 /**
@@ -277,9 +294,8 @@ export async function lift(element, opts = {}) {
   // created it, so we dispose it.
   let liftProv = null;
   let ownLiftProv = false;
-  // web#341: the runtime's Gaussians converter is installed but failed (it did not answer, or the
-  // browser reported its job failed). Explore is greyed out with this reason until the browser says
-  // it is ready again (a per-task state in caps) or, where the browser cannot say, the cooldown ends.
+  // web#341: the runtime's Gaussians converter failed and the browser cannot say whether it works
+  // again (no per-task state in caps). Explore is hidden until the cooldown ends or a state arrives.
   let exploreBlocked = null; // null | reason string
   let exploreBlockTimer = 0;
   let explore = null;
@@ -540,7 +556,7 @@ export async function lift(element, opts = {}) {
         exploreBlocked = null;
         refreshExploreCaps().catch(() => {});
       }, ms);
-    if (chip) chip.setCanExplore(false, reason);
+    if (chip) chip.setCanExplore(false);
   }
   function unblockExplore() {
     if (!exploreBlocked) return;
@@ -548,16 +564,14 @@ export async function lift(element, opts = {}) {
     clearTimeout(exploreBlockTimer);
   }
 
-  async function refreshExploreCaps() {
+  async function refreshExploreCaps(known = null) {
     if (!native || disposed || pageLiftProv) return;
-    const c = await liftCapabilities({}).catch(() => null);
+    const c = known || (await liftCapabilities({}).catch(() => null));
     if (!c || disposed) return;
-    const has = !!(c.native && Array.isArray(c.modes) && c.modes.includes('gaussians'));
-    // A browser that reports the Gaussians task's own state (caps.gaussiansState) says FAILED and
-    // READY outright; one that does not leaves a block to its cooldown.
-    const gs = c.gaussiansState;
-    if (gs && gs.state === 'failed') blockExplore(EXPLORE_FAILED_REASON, 0);
-    else if (gs && gs.state) unblockExplore();
+    const has = gaussiansAvailable(c);
+    // A browser that reports the Gaussians task's own state answers outright; one that does not
+    // leaves a block to its cooldown.
+    if (c.gaussiansState) unblockExplore();
     if (has && !liftProv) {
       ensureNativeProviders(c);
       o.providers.lift = 'native-gaussians';
@@ -573,7 +587,19 @@ export async function lift(element, opts = {}) {
       liftProv = null;
       o.providers.lift = undefined;
     }
-    if (chip) chip.setCanExplore(!!liftProv && !exploreBlocked, exploreBlocked);
+    if (chip) chip.setCanExplore(!!liftProv && !exploreBlocked);
+  }
+
+  /**
+   * The runtime's converter failed an Explore: ask for its state NOW instead of assuming it is
+   * broken. A browser that reports the state decides (still ready: Explore stays on offer; failed:
+   * it goes). One that does not, or does not answer, hides Explore for the cooldown (web#341).
+   */
+  async function afterExploreFailure() {
+    const c = await liftCapabilities({}).catch(() => null);
+    if (disposed) return;
+    if (c && c.gaussiansState) await refreshExploreCaps(c);
+    else blockExplore(EXPLORE_FAILED_REASON);
   }
 
   /** Remote/provider progress → the chip ("Lifting with SHARP… 7s") and 'progress' events. */
@@ -671,9 +697,10 @@ export async function lift(element, opts = {}) {
 
   async function doLift(gen) {
     const signal = abort ? abort.signal : undefined;
+    const prov = liftProv; // a caps change may drop `liftProv` while this runs
     try {
       const tGen = performance.now();
-      const res = await liftProv.generateLift({
+      const res = await prov.generateLift({
         rgb: frozen.bitmap,
         quality: o.quality,
         // the orbit the explore view allows (a provider may size its hidden layer for it)
@@ -682,7 +709,7 @@ export async function lift(element, opts = {}) {
         onProgress: providerProgress,
       });
       if (!res || !(res.sog || res.ply)) throw new Error('lift provider returned neither sog nor ply');
-      const source = liftProv.id || 'provider';
+      const source = prov.id || 'provider';
       stats.liftSource = source;
       stats.remoteMs = Math.round(performance.now() - tGen);
       stats.remoteTimings = res.meta && res.meta.timings ? { ...res.meta.timings, cacheHit: res.meta.cacheHit ?? null, serverMs: res.meta.serverMs ?? null } : null;
@@ -731,15 +758,13 @@ export async function lift(element, opts = {}) {
     } catch (error) {
       if (dropped(gen, 'lift error')) return;
       if (chip && chip.setNote) chip.setNote(null);
-      // The runtime's own converter failed (not a page provider, not an abort): grey Explore out
-      // and say so, rather than offering a button that hangs again (web#341).
-      // A black scene: the converter worked but was handed a black frame (web#341). Say so; Explore
-      // stays on offer, since the next frame may grab fine.
-      if (error && error.code === 'black') {
-        if (chip && chip.flash) chip.flash(EXPLORE_BLACK_FLASH);
-      } else if (liftProv && liftProv.id === 'native-gaussians' && !pageLiftProv && !(error && error.code === 'aborted')) {
-        blockExplore(EXPLORE_FAILED_REASON);
-        if (chip && chip.flash) chip.flash(error && error.code === 'timeout' ? EXPLORE_TIMEOUT_FLASH : EXPLORE_FAILED_FLASH);
+      // Not a page provider, not an abort: say which step failed, and when it was the converter's,
+      // re-read whether it still works (web#341). Always logged: the chip's text is all a user sees.
+      if (prov && prov.id === 'native-gaussians' && !pageLiftProv && !(error && error.code === 'aborted')) {
+        const f = exploreFailure(error);
+        console.warn(`[inline3d/lift] explore failed (${(error && error.code) || 'error'}): ${(error && error.message) || error}`);
+        if (chip && chip.flash) chip.flash(f.flash);
+        if (f.converter) afterExploreFailure().catch(() => {});
       }
       machine.send('lift-failed', { gen, error });
     }

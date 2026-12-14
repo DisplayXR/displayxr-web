@@ -6,6 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  encodeFrame,
+  gaussiansAvailable,
   liftCapabilities,
   parseNativeCaps,
   createNativeLiveAttrs,
@@ -551,7 +553,11 @@ test('native gaussians: .sog passes through, .ply needs X-DXR-Lift-Meta, 404 sti
   await assert.rejects(g.generateLift({ rgb: frame }), (e) => e.code === 'unsupported' && e.fallback === true);
   const n = calls.length;
   await assert.rejects(g.generateLift({ rgb: frame }), (e) => e.code === 'unsupported');
-  assert.equal(calls.length, n, 'not asked again after a 404');
+  assert.equal(calls.length, n + 1, 'a 404 is not remembered: a converter can come up at any time');
+  reply = () => new Response(ply, { headers: { 'x-dxr-lift-meta': JSON.stringify({ focalPx: 800, w: 1024, h: 576 }) } });
+  assert.ok((await g.generateLift({ rgb: frame })).ply, 'and it works once there is one');
+  reply = () => new Response('no', { status: 502, headers: { 'x-dxr-lift-reason': 'load' } });
+  await assert.rejects(g.generateLift({ rgb: frame }), (e) => e.code === 'http' && e.reason === 'load');
 });
 
 test('native gaussians: a .ply whose meta names no convention is OpenCV (the generator\'s shape) — not explore\'s opengl default', async () => {
@@ -687,4 +693,57 @@ test('native gaussians: a black scene (made from a black frame) is a "black" err
   ply = degree0Ply(2000, [0.3, 0.3, 0.3]);
   const res = await g.generateLift({ rgb: frame });
   assert.ok(res.ply instanceof ArrayBuffer);
+});
+
+// ── Explore on a cross-origin picture, and when Explore is on offer ─────────────────────────────
+
+/** Canvases with the browser's taint rules: drawing a cross-origin source taints, and then
+ *  convertToBlob refuses EVERY world while getImageData refuses all but the lift world. */
+function taintCanvases({ liftWorld }) {
+  const made = [];
+  const refuse = () => new DOMException('tainted', 'SecurityError');
+  const createCanvas = (w, h) => {
+    const c = { w, h, tainted: false, px: null };
+    c.getContext = () => ({
+      drawImage: (src) => ((c.px = src.px), (c.tainted = !!src.crossOrigin)),
+      getImageData: () => {
+        if (c.tainted && !liftWorld) throw refuse();
+        return { px: c.px };
+      },
+      putImageData: (d) => (c.px = d.px),
+    });
+    c.convertToBlob = async () => {
+      if (c.tainted) throw refuse();
+      return new Blob([c.px]);
+    };
+    made.push(c);
+    return c;
+  };
+  return { createCanvas, made };
+}
+
+test('encodeFrame: a cross-origin (or file://) picture is read with getImageData in the lift world', async () => {
+  const t = taintCanvases({ liftWorld: true });
+  const b = await encodeFrame({ width: 4, height: 2, crossOrigin: true, px: 'PIXELS' }, { createCanvas: t.createCanvas });
+  assert.equal(await b.text(), 'PIXELS');
+  assert.equal(t.made.length, 2, 'encoded from a canvas of our own');
+  const same = taintCanvases({ liftWorld: true });
+  await encodeFrame({ width: 4, height: 2, px: 'P' }, { createCanvas: same.createCanvas });
+  assert.equal(same.made.length, 1, 'a same-origin picture takes the direct path');
+});
+
+test('encodeFrame: outside the lift world a cross-origin picture is `unreadable`, not a converter failure', async () => {
+  const t = taintCanvases({ liftWorld: false });
+  await assert.rejects(encodeFrame({ width: 4, height: 2, crossOrigin: true, px: 'P' }, { createCanvas: t.createCanvas }), (e) => e.code === 'unreadable');
+});
+
+test('gaussiansAvailable: the task state decides, not the list of installed modes', () => {
+  const caps = (state) => ({ native: true, modes: ['sbs', 'gaussians'], ...(state ? { gaussiansState: { state } } : {}) });
+  for (const s of ['ready', 'warming', 'installed', 'evicted', null]) assert.equal(gaussiansAvailable(caps(s)), true, String(s));
+  for (const s of ['failed', 'absent', 'incompatible', 'unlicensed', 'disabled', 'downloading']) {
+    assert.equal(gaussiansAvailable(caps(s)), false, s);
+    assert.equal(defaultLiftProviderFor(caps(s)), null, s);
+  }
+  assert.equal(gaussiansAvailable({ native: true, modes: ['sbs'] }), false);
+  assert.equal(gaussiansAvailable(null), false);
 });

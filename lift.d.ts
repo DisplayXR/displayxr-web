@@ -158,7 +158,7 @@ export interface LiftHandle {
   readonly caps: LiftCapabilities | null;
   /** Native only: the browser's coarse lift state (`waiting` = the element's 2D frame + a spinner until the converter is READY); null without a runtime converter. */
   readonly liftState: 'waiting' | 'ready' | 'unavailable' | null;
-  /** True when Explore can run: the runtime offers Gaussians (caps list `gaussians`) or the page passed a lift provider. The chip shows Explore only then; explore() without it emits a non-fatal 'error' and does nothing else. False also while the runtime's converter is blocked after it failed or did not answer (web#341): the chip then shows Explore greyed out with the reason, for 60 s or until the browser reports that converter ready again. */
+  /** True when Explore can run: the runtime can make Gaussians now (caps list `gaussians`, and the task's own state, when reported, is usable) or the page passed a lift provider. The chip shows Explore only then; explore() without it emits a non-fatal 'error' and does nothing else. After a failed explore the converter's live state is re-read: still ready keeps Explore, failed hides it until the browser reports it ready again. A browser that reports no state hides it for 60 s. */
   readonly canExplore: boolean;
   /** Native only: the browser reports a new coarse lift state. No-op without a runtime converter. Calling it again with 'ready' while already ready means the converter set changed: the handle re-reads the caps and shows or hides Explore (canExplore), with no 'liftstatechange' event. */
   setLiftState(s: 'waiting' | 'ready' | 'unavailable'): void;
