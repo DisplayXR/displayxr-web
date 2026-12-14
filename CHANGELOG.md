@@ -57,7 +57,7 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 - **Explore is hidden**, not greyed out, while the runtime's converter is failed, absent, turned off or still
   downloading, and appears when the browser reports it usable.
 - **A converter that was asleep** (the runtime unloads an idle one) is a wait: the chip says it is starting and
-  Explore goes on by itself. Only a real failure, or no answer in 90 s, is reported.
+  Explore goes on by itself. Only a real failure, or no answer in 180 s (was 90), is reported.
 - **After a failure** the converter's live state is read again instead of hiding Explore for a minute; a 404 is
   no longer remembered; the chip names the step that failed, and the console has the detail.
 

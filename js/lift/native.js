@@ -36,9 +36,11 @@ export const LIFT_ATTRS = Object.freeze({
 export const LIFT_PRIORITIES = Object.freeze(['high', 'normal', 'low', 'paused']);
 const MODES = new Set(['depth', 'sbs', 'nview', 'gaussians']);
 const CAPS_TIMEOUT_MS = 2000;
-/** How long explore waits for the runtime's Gaussians before it gives up (a cold model's warm is
- *  capped at 60 s by the runtime's watchdog, a conversion takes seconds once warm). */
-export const NATIVE_GAUSSIANS_TIMEOUT_MS = 90000;
+/** How long explore waits for the runtime's Gaussians before it gives up: the browser's own limit for
+ *  the job (180 s). A cold model's start is capped at 60 s by the runtime's watchdog, and on a PC that
+ *  converts on the CPU the conversion alone has taken over a minute, so anything shorter cuts off
+ *  work that would have finished. */
+export const NATIVE_GAUSSIANS_TIMEOUT_MS = 180000;
 
 /** How often a request answered "still starting" (503) is asked again. */
 export const NATIVE_GAUSSIANS_RETRY_MS = 1000;
