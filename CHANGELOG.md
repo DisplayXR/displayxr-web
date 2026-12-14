@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.67.0 — 2026-12-14
+
 ### Added — `./splat` (preview tier): named viewpoints, `views` in a `.sog`
 
 - **The reader.** A `.sog`'s `meta.json` (and a Streamed SOG's `lod-meta.json`) may carry an
@@ -68,6 +70,20 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   frame, and a native live lift renders no frames, so with Convert turned on before pressing play
   the chip stayed above the top of the page. The host is now re-derived on the media events that go
   with such a move and on pointer activity.
+
+### Fixed — call: a peer that comes back after a long drop keeps its tile and reconnects at once
+
+- **The tile no longer disappears.** A peer that rejoined within 2.5 s of the server letting it go reused the
+  "left" tile together with its removal timer, so a slower link could end up connected with no tile until a
+  reload. It now gets a fresh tile (#449).
+- **The redial no longer waits out the outage's backoff** (up to about 30 s). A rejoin or a restart ask from the
+  other side shows the peer is reachable, so the backoff resets and the redial goes out in about 1 s (#449).
+
+### Fixed — lift: the Convert chip keeps off player buttons that appear late
+
+- A player can hide its top bar until the pointer arrives, so the chip could end up over one of its buttons. The
+  corner is now tested again while the pointer moves over the element. When all four corners hold a control, the
+  chip steps down from the top-right corner, within the top third (#448).
 
 ## 1.66.0 — 2026-12-08
 
