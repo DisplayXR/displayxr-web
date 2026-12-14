@@ -647,8 +647,10 @@ test('native gaussians: the caller aborting mid-wait is an abort, not a timeout'
   await assert.rejects(p, (e) => e.code === 'aborted');
 });
 
-test('native gaussians: the default wait is bounded', () => {
-  assert.ok(NATIVE_GAUSSIANS_TIMEOUT_MS > 0 && NATIVE_GAUSSIANS_TIMEOUT_MS <= 120000);
+test('native gaussians: the default wait is bounded, and covers a cold start plus a slow conversion', () => {
+  // 60 s: the runtime's cap on a cold start; 69 s: a conversion measured on a PC that runs it on the CPU.
+  assert.ok(NATIVE_GAUSSIANS_TIMEOUT_MS >= (60 + 69) * 1000);
+  assert.ok(NATIVE_GAUSSIANS_TIMEOUT_MS <= 180000, "no longer than the browser's own limit for the job");
 });
 
 test('parseNativeCaps: gaussiansState is passed through when the browser reports it, absent otherwise', () => {
