@@ -60,12 +60,13 @@ import {
   rigIsFlyable,
   rigMoveSize,
   moveDurationMs,
-  moveIpdFloor,
+  moveIpdDip,
   smoothstep,
-  ipdDip,
+  moveIpdScale,
   lerp,
   VIEW_FLATTEN_MS,
   VIEW_FADE_MS,
+  VIEW_SNAPSHOT_RELEASE_MS,
   VIEW_CONE_DEG,
   VIEW_SET_TRANSITIONS,
   VIEW_JUMP_STYLES,
@@ -3911,6 +3912,35 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   let viewPending = null;
   /** setView's stereo multiplier on the declared rig's ipd (1 outside a transition). */
   let viewDepthK = 1;
+  /** How long a view-driven declaration keeps the viewer ease from easing the jump it causes
+   * (the runtime's views follow a declaration a frame or more later). */
+  const VIEW_EASE_HOLD_MS = 250;
+  /** A 'fade' jump is running (its token; 0 = none): a move asked for meanwhile plays as a fade (native). */
+  let viewJumping = 0;
+  let viewJumpSeq = 0;
+  /** How far a 'dip' jump has faded the splat out (0 visible … 1 gone): an overtaking fade goes on from it. */
+  let viewDipLevel = 0;
+  /** The jump that owns the snapshot overlay (a detached fade-out stops when another takes it). */
+  let viewSnapOwner = 0;
+
+  /**
+   * An overtaken crossfade's overlay: eased out over VIEW_SNAPSHOT_RELEASE_MS on its own, not taken
+   * down in one frame (a pop), unless another jump takes the snapshot first or the tile goes away.
+   */
+  function releaseSnapshotSoftly(owner, alpha) {
+    let t0 = null;
+    viewer._hooks.push((t) => {
+      if (removed || viewSnapOwner !== owner) return false;
+      if (t0 === null) t0 = t;
+      const a = alpha * (1 - Math.min(1, (t - t0) / VIEW_SNAPSHOT_RELEASE_MS));
+      if (a <= 0 || !viewer.setSnapshotAlpha(a)) {
+        viewer.setSnapshotAlpha(0);
+        viewer.releaseSnapshot();
+        return false;
+      }
+      return true;
+    });
+  }
   /** Views already warned about (the camera-rig comfort cone), per asset. */
   let viewWarned = new Set();
   /** The tile chrome (chevrons + label), or null. */
@@ -5331,10 +5361,8 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
    * (blockFocusModel). Kept on the resolved rig so a resetPose comes back to it.
    */
   function decorateDisplayView(r, block) {
-    // No focus.point in the block: the waterfall's pivot (nearest clump, ...) gives the distance.
-    const rp = r.rest?.position;
-    const fallback = Array.isArray(r.focus) && Array.isArray(rp) ? Math.hypot(r.focus[0] - rp[0], r.focus[1] - rp[1], r.focus[2] - rp[2]) : null;
-    r.placement = block?.rest ? { ...displayViewHeading(block.rest, flipY), dist: viewRestDistance(block) ?? (fallback > 1e-9 ? fallback : null) } : null;
+    // No focus.point: heading only — the fit centre and fit size stand (native's rule).
+    r.placement = block?.rest ? { ...displayViewHeading(block.rest, flipY), dist: viewRestDistance(block) } : null;
     const x = block?.dxr;
     r.displayDxr = x && (x.ipdFactor !== null || x.parallaxFactor !== null) ? { ipdFactor: x.ipdFactor ?? 1, parallaxFactor: x.parallaxFactor ?? 1 } : null;
   }
@@ -5351,7 +5379,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       if (def.type === 'display') decorateDisplayView(def, v.block);
       return def;
     }
-    const { block, inheritedLens } = viewBlockFor(v, def);
+    const { block, inheritedLens } = viewBlockFor(v, def, rigOpts.rig);
     const box = canvas.getBoundingClientRect();
     const r = resolveRig({
       camera: block,
@@ -5371,6 +5399,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
 
   /** Put the viewer on a view at once (the arrival of every transition, and 'cut'). */
   function applyView(r) {
+    viewer.viewerEase?.hold(VIEW_EASE_HOLD_MS); // an arrival or a cut: not a viewer jump to ease
     viewLive = null; // the viewer shows out.rig again, declared the normal way
     rigOverride = null; // a view's rig is the view's, not a sticky setRig choice
     // setRig('display')'s environment and grab pass belong to that override, not to a view.
@@ -5471,6 +5500,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
    * pivot the similarity that brings the rig's virtual display onto it.
    */
   function applyFlightRig(r, lens, k) {
+    viewer.viewerEase?.hold(VIEW_EASE_HOLD_MS); // the flight moves the eyes itself
     viewDepthK = k;
     viewLive = { rig: r, lens };
     lastConvergence = Number.NaN;
@@ -5563,7 +5593,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const p = viewPending;
     viewPending = null;
     if (p) {
-      p.cleanup?.();
+      p.cleanup?.(!resetDepth); // soft: overtaken by another setView, which goes on from here
       p.resolve({ superseded: true });
     }
     if (resetDepth) {
@@ -5607,16 +5637,17 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   /**
    * The move: dxr_rig_transition from `A` (where the viewer is — mid-flight included) to `B` (the
    * view), convert-then-lerp, smoothstep-eased, with the stereo dip on top (its depth scaled with
-   * the size of the move). The stereo multiplier starts where it was (`k0`) and ends at 1.
+   * the size of the move, native's moveIpdScale). The stereo multiplier starts where it was (`k0`)
+   * and ends at 1.
    */
   function flyToView(A, B, ms, size, k0, seq) {
     const info = viewInfo();
-    const floor = moveIpdFloor(size);
+    const dip = moveIpdDip(size);
     return animateView(ms, (u) => {
       const s = smoothstep(u);
       const r = rigTransition(A.rig, B.rig, s, info);
       const lens = { aspect: lerp(A.lens.aspect, B.lens.aspect, s), principal: [lerp(A.lens.principal[0], B.lens.principal[0], s), lerp(A.lens.principal[1], B.lens.principal[1], s)] };
-      applyFlightRig(r, lens, lerp(k0, 1, s) * ipdDip(u, floor));
+      applyFlightRig(r, lens, moveIpdScale(u, k0, dip));
     }, seq);
   }
 
@@ -5627,14 +5658,33 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
    * after. No frame capture (a hidden tab): flatten → cut → restore.
    */
   async function jumpToView(to, ms, seq, pending) {
+    const token = ++viewJumpSeq;
+    viewJumping = token;
+    try {
+      return await jumpToViewInner(to, ms, seq, pending);
+    } finally {
+      if (viewJumping === token) viewJumping = 0;
+    }
+  }
+
+  async function jumpToViewInner(to, ms, seq, pending) {
     const k0 = viewDepthK;
     const entity = current?.entity;
     const dip = jumpStyle === 'dip' && !!fx && !!entity;
-    if (dip) pending.cleanup = () => setFade(entity, null);
+    const dip0 = dip ? viewDipLevel : 0; // an overtaken dip goes on from where it was
+    const dipTo = (level) => {
+      viewDipLevel = level;
+      setFade(entity, level > 0 ? coverageExponent(1 - level) : null);
+    };
+    if (dip) {
+      pending.cleanup = (soft) => {
+        if (!soft) dipTo(0); // soft: the next setView picks the level up (a fade) or clears it
+      };
+    }
     let ok = await animateView(VIEW_FLATTEN_MS, (u) => {
       const s = smoothstep(u);
       setViewDepth(k0 * (1 - s));
-      if (dip) setFade(entity, coverageExponent(1 - s));
+      if (dip) dipTo(lerp(dip0, 1, s));
     }, seq);
     if (!ok) return false;
     let snapped = false;
@@ -5642,11 +5692,15 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       snapped = await viewer.captureFrame();
       if (removed || seq !== viewSeq) return false;
       if (snapped) {
+        const owner = ++viewSnapOwner;
+        let alpha = 1;
         viewer.setSnapshotAlpha(1);
-        pending.cleanup = () => {
+        pending.cleanup = (soft) => {
+          if (soft) return releaseSnapshotSoftly(owner, alpha);
           viewer.setSnapshotAlpha(0);
           viewer.releaseSnapshot();
         };
+        pending.setAlpha = (a) => (alpha = a);
       }
     }
     applyView(to); // declared with viewDepthK = 0: the new view arrives flat
@@ -5654,6 +5708,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       // The fade clock starts on the second tick after the cut, as setSource's does: the first
       // frame of a new pose can be a slow one, and must not eat the crossfade.
       ok = await animateView(ms, (u) => {
+        pending.setAlpha?.(1 - u);
         if (!viewer.setSnapshotAlpha(1 - u)) viewer.setSnapshotAlpha(0);
       }, seq, 2);
       if (!ok) return false; // overtaken: the cancel already took the overlay down
@@ -5664,10 +5719,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     ok = await animateView(VIEW_FLATTEN_MS, (u) => {
       const s = smoothstep(u);
       setViewDepth(s);
-      if (dip) setFade(entity, coverageExponent(s));
+      if (dip) dipTo(1 - s);
     }, seq);
-    if (!ok) return false; // overtaken: the cancel already cleared the coverage fade
-    if (dip) setFade(entity, null);
+    if (!ok) return false; // overtaken: the next setView carries the dip on, or clears it
+    if (dip) dipTo(0);
     pending.cleanup = null;
     return true;
   }
@@ -5727,6 +5782,14 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       const live = out.rig ? stateRig() : null;
       let ok = true;
       if (transition === 'move' && !live) transition = 'cut';
+      // A fade is dipping or lifting: a flight from here would pop the dip (the flat frame, the
+      // overlay). Latest wins, as a fade — the native viewer's rule.
+      if (transition === 'move' && viewJumping) transition = 'fade';
+      // An overtaken dip left the splat partly faded out: only a dip goes on from that.
+      if (viewDipLevel > 0 && !(transition === 'fade' && jumpStyle === 'dip') && current?.entity) {
+        viewDipLevel = 0;
+        setFade(current.entity, null);
+      }
       if (transition === 'move' && !rigIsFlyable(live.rig)) {
         console.info(`[inline3d/splat] setView("${v.id}"): the current rig cannot be interpolated, so this plays as 'fade'.`);
         transition = 'fade';
@@ -5749,7 +5812,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
           ok = await jumpToView(to, o.ms ?? VIEW_FADE_MS, seq, pending);
         } else {
           const size = rigMoveSize(live.rig, target.rig, viewInfo());
-          ok = await flyToView(live, target, o.ms ?? moveDurationMs(size), size, k0, seq);
+          const ms = o.ms ?? moveDurationMs(size);
+          // native's INFO line, word for word in substance (console.debug: hidden unless asked for)
+          console.debug(`[inline3d/splat] viewpoint move: size ${size.toFixed(2)} hop units -> ${(ms / 1000).toFixed(2)} s, depth dips to ${Math.round(moveIpdDip(size) * 100)}%`);
+          ok = await flyToView(live, target, ms, size, k0, seq);
           if (ok) {
             viewDepthK = 1;
             applyView(to); // lands exactly: the flight's last frame IS this state

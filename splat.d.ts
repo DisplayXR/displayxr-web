@@ -1083,8 +1083,8 @@ export interface SplatViewOptions {
    */
   transition?: 'auto' | 'move' | 'fade' | 'cut';
   /**
-   * `'move'`: the flight (default: 800 for a short hop up to 1600 for a big jump, scaled with the
-   * move). `'fade'`: the crossfade between the flattened frames (default 400).
+   * `'move'`: the flight (default: 800 for a short hop, +300 per unit of move size past it, up to
+   * 2000 — the native viewer's timing). `'fade'`: the crossfade between the flattened frames (default 400).
    */
   ms?: number;
 }

@@ -35,8 +35,8 @@ import {
   rigIsFlyable,
   rigMoveSize,
   moveDurationMs,
-  moveIpdFloor,
-  ipdDip,
+  moveIpdDip,
+  moveIpdScale,
   smoothstep,
   htanLerp,
   logLerp,
@@ -45,9 +45,10 @@ import {
   displayViewHeading,
   viewRestDistance,
   displayViewHeight,
-  VIEW_MOVE_IPD_FLOOR,
   VIEW_MOVE_MS,
   VIEW_MOVE_MAX_MS,
+  VIEW_HOP_IPD_DIP,
+  VIEW_BIG_MOVE_IPD_DIP,
 } from '../js/inline3d-splat-viewpoints.js';
 import { viewKeyAction } from '../js/inline3d-splat-playcanvas.js';
 
@@ -248,6 +249,14 @@ test('lens and focus inheritance: absent intrinsics → the default view’s res
   const own = viewBlockFor({ block: { ...v.block, intrinsics: { fx: 1, fy: 1, cx: 0.5, cy: 0.5, width: 1, height: 1 }, focus: { point: [1, 2, 3] } } }, def);
   assert.equal(own.inheritedLens || own.inheritedFocus, false);
   assert.deepEqual(own.block.focus.point, [1, 2, 3]);
+  // a DISPLAY-rig view with no focus inherits none (native's rule): heading only, the fit stands
+  const disp = viewBlockFor({ block: { ...v.block, rig: 'display', focus: null } }, def);
+  assert.equal(disp.inheritedFocus, false);
+  assert.equal(disp.block.focus, null);
+  assert.equal(viewRestDistance(disp.block), null, 'no distance, so no size: the fit is kept');
+  // the caller's rig decides the type (addSplat rig: 'display' on a camera-rig entry)
+  assert.equal(viewBlockFor({ block: { ...v.block, focus: null } }, def, 'display').block.focus, null);
+  assert.ok(viewBlockFor({ block: { ...v.block, rig: 'display', focus: null } }, def, 'camera').inheritedFocus);
 });
 
 test('a block focus point is in its REST CAMERA frame (native GsBlockFocusWorldRub); the raw point at an identity rest', () => {
@@ -375,28 +384,57 @@ test('an overtaken flight restarts from EXACTLY where it was (no snap to the old
   }
 });
 
-test('duration and dip grow with the move: ~0.8 s and barely a dip for a short hop, capped for a big jump', () => {
+test("move size, duration and dip are native's (GsViewMoveSize / GsViewTransition::Prime)", () => {
   const home = camRig([0, 0, 0], [0, 0, 0, 1], 1.48, Math.tan(0.45));
-  // native's photo test file: 8° to the left, about the same focus
+  // native's photo test file: 8° to the left about the same focus — under one hop unit (20°)
   const left = camRig([0.2055, 0, 0.0144], quatFromEulerZXY(-8, 0, 0), 1.48, Math.tan(0.45));
-  const far = camRig([0, 0, 3], quatFromEulerZXY(160, 0, 0), 1.48, Math.tan(0.45));
   const small = rigMoveSize(home, left, INFO);
-  const big = rigMoveSize(home, far, INFO);
-  assert.ok(small > 0 && small < 0.2, String(small));
-  assert.equal(big, 1);
+  assert.ok(small > 0.3 && small < 0.5, String(small));
   assert.equal(rigMoveSize(home, home, INFO), 0);
-  assert.ok(moveDurationMs(small) < 1000 && moveDurationMs(small) >= VIEW_MOVE_MS);
+  // the turn: 20° is one unit, 160° eight (unbounded)
+  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], quatFromEulerZXY(20, 0, 0), 1.48, Math.tan(0.45)), INFO), 1, 1e-9));
+  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], quatFromEulerZXY(160, 0, 0), 1.48, Math.tan(0.45)), INFO), 8, 1e-9));
+  // the travel: half the scene scale (√(d_a·d_b) for camera rigs) is one unit
+  assert.ok(close(rigMoveSize(home, camRig([0.74, 0, 0], [0, 0, 0, 1], 1.48, Math.tan(0.45)), INFO), 1, 1e-9));
+  // the size: one doubling of the convergence distance (or the FOV / the display height) is one unit
+  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], [0, 0, 0, 1], 1.48 * 4, Math.tan(0.45)), INFO), 2, 1e-9));
+  assert.ok(close(rigMoveSize(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), dispRig([0, 0, 0], [0, 0, 0, 1], 0.8), INFO), 1, 1e-9));
+  // a display rig's scene scale is √(vH_a·vH_b): a travel of half of it is one unit
+  assert.ok(close(rigMoveSize(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), dispRig([0.2, 0, 0], [0, 0, 0, 1], 0.4), INFO), 1, 1e-9));
+  assert.ok(close(rigMoveSize(dispRig([0, 0, 0], [0, 0, 0, 1], 0.2), dispRig([1.2, 0, 0], [0, 0, 0, 1], 1.8), INFO), 2 * 1.2 / 0.6, 1e-9));
+  // a camera rig's FOV alone: one doubling of tan(vfov/2) is one unit
+  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], [0, 0, 0, 1], 1.48, 2 * Math.tan(0.45)), INFO), 1, 1e-9));
+  // measured in the TARGET's rig type (from converted)
+  assert.ok(Number.isFinite(rigMoveSize(home, dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), INFO)));
+  // duration: 0.8 s to size 1, +0.3 s per unit, at most 2.0 s
   assert.equal(moveDurationMs(0), VIEW_MOVE_MS);
-  assert.equal(moveDurationMs(big), VIEW_MOVE_MAX_MS);
-  assert.equal(moveDurationMs(5), VIEW_MOVE_MAX_MS, 'capped');
-  assert.ok(moveDurationMs(0.3) < moveDurationMs(0.6), 'monotone');
-  assert.ok(moveIpdFloor(small) > 0.9, 'a short hop barely dips');
-  assert.equal(moveIpdFloor(big), VIEW_MOVE_IPD_FLOOR);
-  assert.equal(moveIpdFloor(0), 1);
-  // zoom alone counts: 4× the convergence distance is a full-size move
-  assert.ok(close(rigMoveSize(home, camRig([0, 0, 0], [0, 0, 0, 1], 1.48 * 4, Math.tan(0.45)), INFO), 1, 1e-12));
-  // a display rig is measured as its camera equivalent
-  assert.ok(rigMoveSize(dispRig([0, 0, 0], [0, 0, 0, 1], 0.4), rigCameraToDisplay(home, INFO), INFO) >= 0);
+  assert.equal(moveDurationMs(small), VIEW_MOVE_MS);
+  assert.equal(moveDurationMs(1), 800);
+  assert.ok(close(moveDurationMs(3), 1400, 1e-9));
+  assert.equal(moveDurationMs(5), VIEW_MOVE_MAX_MS);
+  assert.equal(moveDurationMs(8), 2000, 'capped');
+  // dip: 40 % at a hop, 15 % from size 4, linear between; shallower below a hop, none at size 0
+  assert.equal(moveIpdDip(1), VIEW_HOP_IPD_DIP);
+  assert.ok(close(moveIpdDip(4), VIEW_BIG_MOVE_IPD_DIP, 1e-12));
+  assert.ok(close(moveIpdDip(9), VIEW_BIG_MOVE_IPD_DIP, 1e-12));
+  assert.ok(close(moveIpdDip(2.5), (0.4 + 0.15) / 2, 1e-12));
+  assert.equal(moveIpdDip(0), 1);
+  assert.ok(close(moveIpdDip(0.5), 0.7, 1e-12));
+});
+
+test('moveIpdScale: from the start spread down to the dip at mid-flight, back up to 1 (native IpdScaleAt)', () => {
+  assert.equal(moveIpdScale(0, 1, 0.4), 1);
+  assert.ok(close(moveIpdScale(0.5, 1, 0.4), 0.4, 1e-12));
+  assert.equal(moveIpdScale(1, 1, 0.4), 1);
+  // a retarget starts from the spread in force, no jump
+  assert.ok(close(moveIpdScale(0, 0.55, 0.15), 0.55, 1e-12));
+  assert.ok(close(moveIpdScale(0.5, 0.55, 0.15), 0.15, 1e-12));
+  assert.ok(1 - moveIpdScale(0.001, 1, 0.4) < 1e-4, 'flat at the start');
+  // smoothstep on each half: a quarter of the way it is half way down (and three quarters, half way up)
+  assert.ok(close(moveIpdScale(0.25, 1, 0.4), 0.7, 1e-12));
+  assert.ok(close(moveIpdScale(0.75, 1, 0.4), 0.7, 1e-12));
+  assert.ok(close(moveIpdScale(0.6, 1, 0.4), 0.4 + 0.6 * 0.104, 1e-12));
+  for (let u = 0; u <= 1; u += 0.05) assert.ok(moveIpdScale(u, 1, 0.4) >= 0.4 - 1e-12 && moveIpdScale(u, 1, 0.4) <= 1);
 });
 
 test('rigIsFlyable: finite numbers and positive sizes only', () => {
@@ -420,14 +458,7 @@ test('quatSlerp takes the SHORT way (q and −q are one rotation) and stays unit
   assert.ok(close(quatAngleDeg(a, quatSlerp(a, b, 0.25)), 10, 1e-9), 'constant angular speed');
 });
 
-test('ipdDip: 1 at both ends, the floor at the middle, symmetric, zero slope at the ends', () => {
-  assert.equal(ipdDip(0), 1);
-  assert.ok(close(ipdDip(1), 1, 1e-12));
-  assert.ok(close(ipdDip(0.5), VIEW_MOVE_IPD_FLOOR, 1e-12));
-  assert.ok(close(ipdDip(0.5, 0.9), 0.9, 1e-12));
-  assert.ok(close(ipdDip(0.2), ipdDip(0.8), 1e-12));
-  assert.ok(1 - ipdDip(0.001) < 1e-4, 'flat at the start');
-  for (let u = 0; u <= 1; u += 0.05) assert.ok(ipdDip(u) >= VIEW_MOVE_IPD_FLOOR - 1e-12 && ipdDip(u) <= 1);
+test('smoothstep / htanLerp / logLerp', () => {
   assert.equal(smoothstep(0), 0);
   assert.equal(smoothstep(1), 1);
   assert.equal(smoothstep(0.5), 0.5);

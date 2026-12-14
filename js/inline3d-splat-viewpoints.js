@@ -27,20 +27,30 @@ const DEG = Math.PI / 180;
 
 // ── defaults (none of these was measured on a panel — see the CHANGELOG / PR) ─────────────────
 
-/** A short hop's duration (the smallest move). */
+// The move's timing is the native viewer's (displayxr-demo-gaussiansplat 3dgs_common/gs_viewpoints.h),
+// constant for constant, so both viewers pace a step the same way.
+
+/** A short hop's duration (a move of size ≤ 1, rigMoveSize). */
 export const VIEW_MOVE_MS = 800;
-/** The longest move's duration: the cap a big jump (a turn of 90° or more, a 4× zoom) reaches. */
-export const VIEW_MOVE_MAX_MS = 1600;
+/** Added per unit of move size past a short hop... */
+export const VIEW_MOVE_MS_PER_UNIT = 300;
+/** ...up to this, the longest move. */
+export const VIEW_MOVE_MAX_MS = 2000;
 /** A 'fade' jump's flatten (and restore) phases, each. */
 export const VIEW_FLATTEN_MS = 250;
 /** A 'fade' jump's image crossfade (or dip) between the flatten and the restore. */
 export const VIEW_FADE_MS = 400;
-/** Stereo depth at the middle of the BIGGEST move, as a fraction of what it was (a small hop barely dips). */
-export const VIEW_MOVE_IPD_FLOOR = 0.4;
-/** rigMoveSize's yardsticks: the turn, the travel (in convergence distances) and the zoom that count as a full-size move. */
-export const VIEW_MOVE_FULL_DEG = 90;
-export const VIEW_MOVE_FULL_TRAVEL = 1.5;
-export const VIEW_MOVE_FULL_ZOOM = 4;
+/** An overtaken crossfade's overlay eases out over this, rather than vanishing in one frame. */
+export const VIEW_SNAPSHOT_RELEASE_MS = 150;
+/** Stereo spread (ipd multiplier) mid-flight for a short hop (size 1)... */
+export const VIEW_HOP_IPD_DIP = 0.4;
+/** ...and for a big move (size ≥ VIEW_BIG_MOVE_SIZE); linear in between, shallower below size 1. */
+export const VIEW_BIG_MOVE_IPD_DIP = 0.15;
+export const VIEW_BIG_MOVE_SIZE = 4;
+/** One unit of move size: this turn (degrees), this travel (× the scene scale), or one doubling of size. */
+export const VIEW_HOP_DEG = 20;
+export const VIEW_HOP_TRAVEL = 0.5;
+export const VIEW_HOP_SIZE_LOG2 = 1;
 /** The camera rig's comfort cone about the capture pivot (the orbit's 15°). */
 export const VIEW_CONE_DEG = 15;
 /** setView's `transition` values. */
@@ -71,14 +81,13 @@ export function smoothstep(t) {
 }
 
 /**
- * The mid-flight stereo dip: 1 at both ends, `floor` at the middle, zero slope at the ends (so the
- * depth leaves and comes back without a kink). Multiplies the interpolated ipd factor. `u` is the
- * RAW time fraction, not the eased one, so the dip is symmetric in time.
+ * The stereo spread multiplier at raw time fraction `u` of a move (native
+ * GsViewTransition::IpdScaleAt): eases from `start` (the spread when the move began — a retarget
+ * keeps it continuous) down to `dip` by the middle, then back up to 1, smoothstep on each half.
  */
-export function ipdDip(u, floor = VIEW_MOVE_IPD_FLOOR) {
+export function moveIpdScale(u, start, dip) {
   const x = u <= 0 ? 0 : u >= 1 ? 1 : u;
-  const s = Math.sin(Math.PI * x);
-  return 1 - (1 - floor) * s * s;
+  return x < 0.5 ? lerp(start, dip, smoothstep(2 * x)) : lerp(dip, 1, smoothstep(2 * x - 1));
 }
 
 // ── quaternions (xyzw) ─────────────────────────────────────────────────────────────────
@@ -241,37 +250,52 @@ export function rigIsFlyable(r) {
 }
 
 /**
- * How big a move is, 0 (none) … 1 (full size), measured on both rigs as CAMERA rigs (the common
- * superset): the largest of the turn (÷ VIEW_MOVE_FULL_DEG), the travel in mean convergence
- * distances (÷ VIEW_MOVE_FULL_TRAVEL) and the zoom (the convergence-distance ratio, log, against
- * VIEW_MOVE_FULL_ZOOM). Drives the duration and the dip — not part of dxr_rig_transition.
+ * How big a move is, in hop units (native GsViewMoveSize): `from` converted into `to`'s rig type,
+ * then the largest of the turn (÷ VIEW_HOP_DEG), the travel (÷ VIEW_HOP_TRAVEL of the scene scale —
+ * the geometric mean of the two virtual display heights, or of the two convergence distances) and
+ * the size change (|log2| of the height ratio; of the FOV or convergence ratio for a camera rig).
+ * Unbounded; drives the duration and the dip — not part of dxr_rig_transition.
  */
 export function rigMoveSize(from, to, info) {
-  const a = rigAs(from, 'camera', info);
-  const b = rigAs(to, 'camera', info);
-  const turn = quatAngleDeg(a.pose.orientation, b.pose.orientation) / VIEW_MOVE_FULL_DEG;
-  const da = a.invConvergence > 1e-9 ? 1 / a.invConvergence : Infinity;
-  const db = b.invConvergence > 1e-9 ? 1 / b.invConvergence : Infinity;
+  const a = rigAs(from, to.type, info);
+  const b = to;
+  const turn = quatAngleDeg(a.pose.orientation, b.pose.orientation) / VIEW_HOP_DEG;
+  let scale;
+  let sizeLog2;
+  if (b.type === 'display') {
+    const va = Math.max(1e-6, a.virtualDisplayHeight);
+    const vb = Math.max(1e-6, b.virtualDisplayHeight);
+    scale = Math.sqrt(va * vb);
+    sizeLog2 = Math.abs(Math.log2(vb / va));
+  } else {
+    const da = a.invConvergence > 1e-6 ? 1 / a.invConvergence : 1e6;
+    const db = b.invConvergence > 1e-6 ? 1 / b.invConvergence : 1e6;
+    scale = Math.min(1e5, Math.sqrt(da * db));
+    const ha = Math.max(1e-6, a.halfTanVfov);
+    const hb = Math.max(1e-6, b.halfTanVfov);
+    sizeLog2 = Math.max(Math.abs(Math.log2(hb / ha)), Math.abs(Math.log2(db / da)));
+  }
   const pa = a.pose.position;
   const pb = b.pose.position;
-  const dist = Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
-  const mean = Number.isFinite(da) && Number.isFinite(db) ? (da + db) / 2 : Number.isFinite(da) ? da : db;
-  const travel = Number.isFinite(mean) && mean > 0 ? dist / mean / VIEW_MOVE_FULL_TRAVEL : 0;
-  const zoom = Number.isFinite(da) && Number.isFinite(db) ? Math.abs(Math.log(da / db)) / Math.log(VIEW_MOVE_FULL_ZOOM) : 1;
-  const m = Math.max(turn, travel, zoom);
-  return Number.isFinite(m) ? Math.min(1, Math.max(0, m)) : 1;
+  const travel = Math.hypot(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]) / Math.max(1e-6, scale) / VIEW_HOP_TRAVEL;
+  const m = Math.max(turn, travel, sizeLog2 / VIEW_HOP_SIZE_LOG2);
+  return Number.isFinite(m) ? Math.max(0, m) : VIEW_BIG_MOVE_SIZE;
 }
 
-/** The move's duration for a size from rigMoveSize: VIEW_MOVE_MS … VIEW_MOVE_MAX_MS, linear. */
+/** The move's duration (ms) for a size from rigMoveSize: VIEW_MOVE_MS up to size 1, then +VIEW_MOVE_MS_PER_UNIT per unit, capped. */
 export function moveDurationMs(size) {
-  const m = Math.min(1, Math.max(0, size || 0));
-  return VIEW_MOVE_MS + (VIEW_MOVE_MAX_MS - VIEW_MOVE_MS) * m;
+  const extra = Math.max(0, (size || 0) - 1);
+  return Math.min(VIEW_MOVE_MAX_MS, VIEW_MOVE_MS + VIEW_MOVE_MS_PER_UNIT * extra);
 }
 
-/** The dip's depth at mid-flight for a size: 1 (none) … VIEW_MOVE_IPD_FLOOR (the biggest move). */
-export function moveIpdFloor(size) {
-  const m = Math.min(1, Math.max(0, size || 0));
-  return 1 - (1 - VIEW_MOVE_IPD_FLOOR) * m;
+/**
+ * The mid-flight spread for a size: VIEW_HOP_IPD_DIP at size 1, VIEW_BIG_MOVE_IPD_DIP from
+ * VIEW_BIG_MOVE_SIZE, linear between; below size 1 it shrinks toward 1 (no dip for an identical view).
+ */
+export function moveIpdDip(size) {
+  const m = Math.max(0, size || 0);
+  if (m < 1) return lerp(1, VIEW_HOP_IPD_DIP, m);
+  return lerp(VIEW_HOP_IPD_DIP, VIEW_BIG_MOVE_IPD_DIP, Math.min(1, (m - 1) / (VIEW_BIG_MOVE_SIZE - 1)));
 }
 
 // ── display rig: a view's rest as an orbit orientation ─────────────────────────────────────
@@ -414,24 +438,28 @@ export function publicViews(list) {
  * left out inherited from the DEFAULT view as resolved — never re-estimated from the cloud (so no
  * view costs a cloud pass):
  *   - no `intrinsics` → the default view's resolved lens (block, caller, estimated or fallback);
- *   - no `focus.point` → straight ahead of the entry's `rest` at the default view's convergence
- *     distance (`[0, 0, d]`: a block's focus point is in its rest camera's frame — blockFocusModel).
+ *   - no `focus.point` on a CAMERA-rig view → straight ahead of the entry's `rest` at the default
+ *     view's convergence distance (`[0, 0, d]`: a block's focus point is in its rest camera's
+ *     frame — blockFocusModel).
+ *   - no `focus.point` on a DISPLAY-rig view → nothing inherited: the view keeps today's framing
+ *     (the fit centre as pivot, the fit size) and takes only the heading of `rest`. Guessing a
+ *     distance would size the view from it (native agrees: it zoomed a "Front" view into the subject).
  * Returns `{ block, inheritedLens, inheritedFocus }`.
  */
-export function viewBlockFor(view, defaultRig) {
+export function viewBlockFor(view, defaultRig, callerRig = null) {
   const b = view.block;
   const inheritedLens = !b.intrinsics;
-  const inheritedFocus = !b.focus;
+  const inheritedFocus = !b.focus && viewRigType(b, callerRig) === 'camera';
   const block = {
     ...b,
     intrinsics: b.intrinsics || defaultRig.intrinsics,
-    focus: b.focus || {
+    focus: b.focus || (!inheritedFocus ? null : {
       point: [0, 0, defaultRig.convergence],
       subject_m: null,
       near_m: null,
       far_m: null,
       source: 'view-default-distance',
-    },
+    }),
   };
   return { block, inheritedLens, inheritedFocus };
 }

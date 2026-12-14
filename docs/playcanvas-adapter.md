@@ -380,8 +380,10 @@ predates it ignores the key, and a file without it behaves exactly as before.
   › (a block at all ? camera : display). A view that states no rig is read exactly like a camera
   block that states none.
 - **Lens and focus**: an entry with no `intrinsics` takes the DEFAULT view's resolved lens
-  (`handle.rig.intrinsics` at load, whatever its source). With no `focus.point`, the focus is
-  straight ahead of the entry's `rest` at the default view's convergence distance (`[0, 0, d]`).
+  (`handle.rig.intrinsics` at load, whatever its source). With no `focus.point`, a **camera**-rig
+  view looks straight ahead of its `rest` at the default view's convergence distance
+  (`[0, 0, d]`); a **display**-rig view inherits no distance: it keeps today's framing (the fit
+  centre as pivot, the fit size) and takes only the heading of its `rest` — as the native viewer does.
   Neither is re-estimated from the cloud, so a view costs no cloud pass.
 - **A display-rig view** is subject-centric — the subject turns about the pivot in front of the
   fixed display-rig eye — and is placed by the definition both viewers share:
@@ -420,7 +422,11 @@ const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superse
 - `setView(idOrIndex, { transition?, ms? })` resolves on arrival, after `onViewChange`. Latest wins:
   a newer call, or `setRig` / `setSource` / `setVideo` / `remove`, overtakes it and it resolves
   `{ superseded: true }`. A newer `setView` flies on **from wherever the viewer is** — mid-flight
-  included, never snapping to the overtaken target. An unknown id rejects.
+  included, never snapping to the overtaken target. While a `'fade'` is running, a newer step plays
+  as a `'fade'` too, carrying on from the dip or the crossfade in progress (a flight from a flat or
+  half-faded frame would pop) — the native viewer's rule. A view change is the page's own move, so
+  the viewer ease (`viewerEase`) does not glide the eyes across the rig switch it causes. An
+  unknown id rejects.
 - The pose resets to the view's rest, as `setRig` does. `setRig` sets `handle.view` to `null`;
   `setSource` brings the new asset's list (or none), current on its default view.
 - `controls:'page'` throws: the page owns the camera. `handle.views` still lists the viewpoints for
@@ -433,7 +439,7 @@ const r = await h.setView('home', { transition: 'move', ms: 600 }); // { superse
 | `transition` | What happens |
 |---|---|
 | `'auto'` (default) | The view's advisory `transition` when the file gives one, else `'move'`. |
-| `'move'` | A smooth flight of the rig's pose and parameters, from wherever the viewer is to the view — between ANY two views: camera ↔ camera, display ↔ display, display ↔ camera, a big jump as much as a short hop. It is a port of displayxr-common's `dxr_rig_transition`: the rig it comes from is first converted, exactly, into the target's rig type (`dxr_view_rig_display_to_camera` / `_camera_to_display`; the converted rig renders identically, so the start is seamless), then position is lerped, orientation slerped the short way, convergence lerped in diopters, the vertical FOV in angle, the virtual display height and perspective log-linear, ipd and parallax linear. Smoothstep-eased. **Its length and its stereo dip grow with the move**: from ~800 ms with almost no dip for a short hop, up to a cap of 1600 ms with the depth eased down to 40 % mid-flight for a big one (a turn of 90° or more, a travel of 1.5 convergence distances, or a 4× zoom). `ms` overrides the length. A display-typed in-between frame is shown as a display rig, a camera-typed one as a camera rig; an orbit or zoom the viewer had made is part of where the flight starts. |
+| `'move'` | A smooth flight of the rig's pose and parameters, from wherever the viewer is to the view — between ANY two views: camera ↔ camera, display ↔ display, display ↔ camera, a big jump as much as a short hop. It is a port of displayxr-common's `dxr_rig_transition`: the rig it comes from is first converted, exactly, into the target's rig type (`dxr_view_rig_display_to_camera` / `_camera_to_display`; the converted rig renders identically, so the start is seamless), then position is lerped, orientation slerped the short way, convergence lerped in diopters, the vertical FOV in angle, the virtual display height and perspective log-linear, ipd and parallax linear. Smoothstep-eased. **Its length and its stereo dip grow with the move, on the native viewer's numbers** (`gs_viewpoints.h`): the move's size, in hop units, is the largest of the turn ÷ 20°, the travel ÷ half the scene scale (the geometric mean of the two virtual display heights, or of the two convergence distances), and the size change in doublings (display height, or FOV / convergence) — measured with the start converted into the target's rig type. Length: 800 ms up to size 1, +300 ms per unit past it, at most 2000 ms. Stereo spread mid-flight: 40 % at size 1, 15 % from size 4, linear between, shallower below size 1 (none for a step to an identical view); it eases down from the spread in force and back to full, smoothstep on each half. `ms` overrides the length. A `console.debug` line gives each move's size, length and dip, as native's log does. A display-typed in-between frame is shown as a display rig, a camera-typed one as a camera rig; an orbit or zoom the viewer had made is part of where the flight starts. |
 | `'fade'` | Only when asked for (the page's option or the file's hint), or as the fallback — logged on the console — when a rig cannot be interpolated (non-finite or degenerate numbers). Flatten (ipd → 0 over ~250 ms), then the look `viewpointJump` picks, then depth back over ~250 ms. `'crossfade'` (default): the flat old frame is captured (`captureFrame`, both eyes) and lerped into the flat new one through setSource's FRAME_SNAPSHOT overlay (`ms`, default 400). `'dip'`: the splat fades out to the tile's backdrop (its clear colour, or the page behind a transparent tile) and back in. Never black, never the 2D lens mode. With no frame to capture (a hidden tab): flatten → cut → restore. |
 | `'cut'` | At once — only when asked for. |
 
@@ -451,7 +457,7 @@ chrome) has focus: PageDown / `]` next, PageUp / `[` previous, Home the default 
 listener, no chords, no auto-cycling. The canvas gets `tabindex="0"` if it has none.
 
 **Not yet**: the thumbnail strip (the parser carries `thumbnail`); a dip tinted from the scene's own
-colours. The timings and the dip (0.8–1.6 s, down to 40 %, crossfade vs dip) have not been checked
+colours. The timings and the dip (0.8–2.0 s, down to 40 % / 15 %, crossfade vs dip) have not been checked
 on a 3D panel.
 
 ## `setStereo` — live stereo strength, no cut

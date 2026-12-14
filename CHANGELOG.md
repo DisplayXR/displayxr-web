@@ -17,8 +17,9 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   no `views` reads exactly as before. A bad entry, a duplicate id or a second `ref` is dropped on
   its own with a warning; a `ref` whose camera block is refused is dropped, never filled in. A
   view's rig follows the waterfall's order unchanged (caller › entry › block present › display);
-  with no `intrinsics` it takes the default view's resolved lens, with no `focus.point` it looks
-  straight ahead at the default view's convergence distance. No cloud pass per view. A display-rig
+  with no `intrinsics` it takes the default view's resolved lens, with no `focus.point` a camera-rig view looks
+  straight ahead at the default view's convergence distance, while a display-rig view keeps the fit
+  centre and fit size and takes only its heading. No cloud pass per view. A display-rig
   view is placed by the definition the native viewer shares: pivot = the focus point, orbit = the
   absolute heading of its `rest` (roll dropped), size = virtual display height
   `|focus.point| · H / N` from the browser's display info (the virtual eye stands at `rest`); its
@@ -35,9 +36,13 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   the rig's pose and parameters between ANY two views — display ↔ camera and big jumps included —
   ported from displayxr-common's `dxr_rig_transition` (exact convert-then-lerp: position linear,
   orientation slerped, convergence in diopters, FOV in angle, ipd / parallax linear; no comfort
-  clamp). Smoothstep-eased; its length (800 ms for a short hop up to a 1600 ms cap) and its
-  mid-flight stereo dip (barely any for a hop, down to 40 % for a big move) scale with the size of
-  the move. A newer `setView` flies on from wherever the viewer is, mid-flight included. `'fade'`
+  clamp). Smoothstep-eased; its length (800 ms for a short hop, +300 ms per unit of move size,
+  at most 2000 ms) and its mid-flight stereo dip (40 % for a hop, down to 15 % for a big move)
+  scale with the size of the move — the native viewer's numbers and size metric, so both viewers
+  pace a step alike. Not yet checked on a panel. A newer `setView` flies on from wherever the viewer is, mid-flight included; during a
+  `'fade'` it plays as a fade, carrying on from the dip or crossfade in progress (native's rule).
+  The viewer ease no longer glides the eyes across a rig switch the page itself declared (new
+  `ViewerEase.hold()`), which had dragged a camera ↔ display fade through an in-between view. `'fade'`
   (flatten, then crossfade the flat frames or — new option **`viewpointJump: 'dip'`** — fade to
   the tile's backdrop, then restore depth) and `'cut'` play only when asked for, or `'fade'` as a
   logged fallback when a rig cannot be interpolated. A camera-rig view far outside the capture's
