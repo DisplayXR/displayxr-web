@@ -97,6 +97,7 @@ import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEA
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
 import { openMic } from './camera/capture.js';
 import { openCamera, addCameraView, isStereoCamera } from './inline3d-camera.js';
+import { FORMAT_SETTLE_MS, frameFormat, isPairOfEye, pairAspect } from './camera/pair-format.js';
 import { drawQr } from './call/qr.js';
 import * as qrMod from './call/qr.js';
 import * as sdp from './call/sdp.js';
@@ -338,7 +339,8 @@ class Call {
     if (cam && cam !== prev?.cam) {
       // The camera ending under us (revoked, unplugged, taken): audio-only + "Retry camera".
       this._camEndedOff?.();
-      this._camEndedOff = cam.on('ended', () => {
+      const offFormat = cam.on('format', () => this._cameraFormat(cam));
+      const offEnded = cam.on('ended', () => {
         if (this.local?.cam !== cam) return;
         this.local.videoTrack = null;
         this.camStatus = 'none';
@@ -347,12 +349,35 @@ class Call {
         this._refreshSelf();
         this._refreshBar();
       });
+      this._camEndedOff = () => {
+        offFormat?.();
+        offEnded?.();
+      };
     }
     this.log('camera', { format: this.local.format, width: this.local.width, height: this.local.height, label: this.local.label, skipped: this.local.skipped.length });
     if (prev && prev.owned && prev.cam && prev.cam !== cam) prev.cam.close();
     this._refreshSelf();
     this._refreshLobby();
     return this.local;
+  }
+
+  /**
+   * The camera delivers another shape on the same track: the device was turned, so a pair became one
+   * upright eye or the pair came back (camera/pair-format.js), or it was opened that way. Everyone is
+   * told with a new `hello`, as for a new camera; the self view has already followed.
+   */
+  _cameraFormat(cam) {
+    const l = this.local;
+    if (!l || l.cam !== cam) return;
+    const changed = l.format !== cam.format;
+    Object.assign(l, { format: cam.format, width: cam.width, height: cam.height, calibration: cam.calibration });
+    if (changed) {
+      this._resetConvSend();
+      this.log('send-format', { format: l.format, width: l.width, height: l.height });
+      this.transport?.setSendFormat(l.format);
+    }
+    this.transport?.broadcast(this.hello());
+    this._refreshLobby();
   }
 
   hello() {
@@ -869,7 +894,7 @@ class Call {
       this.self?.view?._feedConvergence(false); // the self view measures for itself again
       return;
     }
-    if (this._convMeter.busy) return;
+    if (this._convMeter.busy || this.local.cam?._steady === false) return;
     const v = this.local.video;
     const gen = this._convGen;
     this._convMeter
@@ -1842,7 +1867,9 @@ class Tile {
     this.audio = kind === 'content' ? null : Object.assign(document.createElement('audio'), { autoplay: true });
     this.video.addEventListener('playing', () => this._maybeRoute());
     this.video.addEventListener('loadeddata', () => this._maybeRoute());
-    this.video.addEventListener('resize', () => this._maybeRoute());
+    this.video.addEventListener('resize', () => this._onFrameSize());
+    this._pair = null; // the pair's aspect, from a side-by-side hello (or its first frame)
+    this.formatTimer = 0;
     this.canvas = el('canvas');
     this.cover = el('div', { class: 'dxr-call-cover dxr-call-hidden' });
     this.badge = el('div', { class: 'dxr-call-badge', part: 'badge' });
@@ -1993,8 +2020,11 @@ class Tile {
     this.hello = h;
     this.conv.hello = h;
     if ((h.name || null) !== prevName) this.call.emit('name', { id: this.id, name: h.name || null });
-    const changed = this.format !== h.format;
-    this.format = h.format;
+    if (h.format === 'sbs') this._pair = pairAspect(h.width, h.height);
+    const was = this.format;
+    this.format = this._effectiveFormat();
+    const changed = this.format !== was;
+    clearTimeout(this.formatTimer);
     this.call.log('hello', { peer: this.id, format: h.format, width: h.width, height: h.height, rectified: h.rectified });
     if (changed) this._maybeRoute();
     else this._renderBadge();
@@ -2081,9 +2111,55 @@ class Tile {
     if (this.remote.muted) this.badge.insertAdjacentHTML('beforeend', ICONS.mutedSmall);
   }
 
+  /**
+   * What the decoded frames hold: the hello's format, corrected by the frame's own shape. A sender
+   * turned to where its lenses are one above the other sends one upright eye on the same track; its
+   * new hello and its new frames arrive in either order, and an SDK before 1.69 sends no new hello.
+   */
+  _effectiveFormat() {
+    if (!this.hello) return this.format;
+    const { videoWidth: W, videoHeight: H } = this.video;
+    if (this.hello.format === 'sbs') return frameFormat('sbs', this._pair, W, H) || 'sbs';
+    return isPairOfEye(this.hello.width, this.hello.height, W, H) ? 'sbs' : 'mono';
+  }
+
+  /**
+   * False while the frame is not what `format` says (the sender is being turned): nothing is drawn,
+   * so the last good picture stays instead of half of one eye. Shared content is never judged.
+   */
+  _steady() {
+    return this.kind === 'content' || !this.hello || this._effectiveFormat() === this.format;
+  }
+
+  /** Take the format the frames hold now. */
+  _followFrame() {
+    clearTimeout(this.formatTimer);
+    this.formatTimer = 0;
+    if (this.destroyed) return;
+    const f = this._effectiveFormat();
+    if (this.hello && f !== this.format) {
+      this.format = f;
+      this.call.log('frame-format', { peer: this.id, format: f, width: this.video.videoWidth, height: this.video.videoHeight });
+    }
+    this._maybeRoute();
+  }
+
+  /** The decoded size changed. A new format must hold for FORMAT_SETTLE_MS once a route is up. */
+  _onFrameSize() {
+    // A lifted tile shows the video itself, which cannot be held: follow at once.
+    if (this.route && !this.lifted && !this._steady()) {
+      clearTimeout(this.formatTimer);
+      this.formatTimer = setTimeout(() => this._followFrame(), FORMAT_SETTLE_MS);
+      return;
+    }
+    this._followFrame();
+  }
+
   /** Route once the stream plays AND the format is known (hello or its timeout). */
   _maybeRoute() {
     if (!this.format || (this.video.readyState || 0) < 2 || !this.video.videoWidth) return;
+    // The first frame of a sender that joined already turned: never register it as a pair.
+    if (!this.route && this.kind !== 'content') this.format = this._effectiveFormat();
     this.reroute(false);
   }
 
@@ -2289,6 +2365,7 @@ class Tile {
     // Hidden (display:none) or collapsed: nothing to see, so no copy, no measurement. Known from the
     // ResizeObserver; without one (or before it reports) the tile paints as before.
     if (this._box && (!this._box.w || !this._box.h)) return;
+    if (!this._steady()) return;
     if (this.route !== 'woven-sbs') this.cursor?.idle(); // only a woven pair has depth to measure
     if (this.route === 'woven-sbs') this._paintConv();
     else if (this.route === 'lifted') {
@@ -2412,6 +2489,7 @@ class Tile {
     this.cursor?.dispose();
     this.cursor = null;
     clearTimeout(this.helloTimer);
+    clearTimeout(this.formatTimer);
     clearTimeout(this.layerTimer);
     clearTimeout(this.leaveTimer);
     clearTimeout(this.liftTimer);

@@ -7,6 +7,16 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `./call`, `./camera` (preview tier): a 3D camera turned on its side showed a double image
+
+- A tablet or phone turned so that its two lenses are one above the other delivers one upright eye
+  on the same track, and the SDK still cut it into two halves. The self view and the call now follow
+  the frame's shape: one eye is shown and sent as mono, and the pair comes back when the device is
+  turned back. This also holds for a camera opened while turned.
+- The sender announces the change with a new `hello`. A receiver also checks the frames themselves,
+  so it shows a turned sender correctly when that sender runs an older SDK.
+- `camera.format`, `stereo`, `width` and `height` follow. New: `camera.on('format', cb)`.
+
 ## 1.68.0 — 2026-12-15
 
 ### Added — `./lift` (preview tier): the chip says why 3D did not start
