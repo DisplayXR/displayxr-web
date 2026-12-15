@@ -20,6 +20,7 @@ import { turnPolicy } from './turn-budget.mjs';
  * @property {string|null} key           the key id (billing identity), null for anonymous
  * @property {string} ipSubject          salted IP hash subject (`ip:…`)
  * @property {{ mint: boolean, ttl: number, status: string, reason?: string }} turn
+ * @property {{ turnTtl: number, mintsPerHour: number }} [turnLimits]  this session's own limits, for renewTurn()
  * @property {number} roomTtlS           room lifetime for a room this session opens
  * @property {{ subject: string, roomKey: string }[]} leases  what to release on close
  */
@@ -34,6 +35,19 @@ import { turnPolicy } from './turn-budget.mjs';
  * @param {string} [o.salt]
  */
 export function createGate({ limits, keys, budget, meters, blocklist = null, salt = '' }) {
+  /** May this session get relay credentials NOW, and for how long? Counts one mint when it may. */
+  const decideTurn = async (tier, ipSubject, lim) => {
+    const snap = await budget.snapshot();
+    const pol = turnPolicy(snap, tier, lim, budget.cfg);
+    if (pol.mint) {
+      // Mint rate per IP per hour (RFC §5b): over it, the session goes on without a relay.
+      const m = await meters.exec(ipSubject, { op: 'hit', name: `mints.${tier}`, windowMs: HOUR_MS, limit: pol.mintsPerHour });
+      if (!m.ok) return { mint: false, ttl: 0, status: pol.status, reason: 'rate' };
+    }
+    const turn = { mint: pol.mint, ttl: pol.ttl, status: pol.status };
+    if (pol.reason) turn.reason = pol.reason;
+    return turn;
+  };
   const refuse = (code, message, retryMs = 0) => ({ ok: false, code, message, closeCode: CLOSE_CODES[code] || 4000, retryMs });
 
   return {
@@ -68,17 +82,20 @@ export function createGate({ limits, keys, budget, meters, blocklist = null, sal
       }
 
       if (wantTurn) {
-        const snap = await budget.snapshot();
-        const pol = turnPolicy(snap, tier, lim, budget.cfg);
-        session.turn = { mint: pol.mint, ttl: pol.ttl, status: pol.status };
-        if (pol.reason) session.turn.reason = pol.reason;
-        if (pol.mint) {
-          // Mint rate per IP per hour (RFC §5b): over it, the session still joins — STUN-only.
-          const m = await meters.exec(ipSubject, { op: 'hit', name: `mints.${tier}`, windowMs: HOUR_MS, limit: pol.mintsPerHour });
-          if (!m.ok) session.turn = { mint: false, ttl: 0, status: pol.status, reason: 'rate' };
-        }
+        session.turn = await decideTurn(tier, ipSubject, lim);
+        session.turnLimits = { turnTtl: lim.turnTtl, mintsPerHour: lim.mintsPerHour }; // for renewTurn
       }
       return { ok: true, session };
+    },
+
+    /**
+     * A joined session asks for fresh relay credentials (`{t:'turn'}`): the same decision as at
+     * connect, taken again — the budget may have moved, and it counts against the same mint rate.
+     */
+    async renewTurn(session) {
+      const s = session || {};
+      const tier = s.tier === 'key' ? 'key' : 'anon';
+      return decideTurn(tier, s.ipSubject || (await subjectForIp('', salt)), s.turnLimits || limitsFor(tier, null, limits));
     },
 
     /** Give every lease of a session back (socket closed). Safe to call twice. */

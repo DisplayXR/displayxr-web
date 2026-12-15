@@ -17,6 +17,15 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   so it shows a turned sender correctly when that sender runs an older SDK.
 - `camera.format`, `stereo`, `width` and `height` follow. New: `camera.on('format', cb)`.
 
+### Fixed — `./call`: a relayed call ended when its relay credentials expired
+
+- The TURN credentials of a join were used for the whole call, and the hosted server's last 10 minutes
+  without a key (an hour with one). A call through a relay now asks for fresh ones before that and
+  moves to a new relay without a gap; a reconnect after an outage also uses fresh ones. Direct calls
+  ask for nothing. Your own `iceServers` are never replaced.
+- Protocol `dxr-signal/1`: new message `turn`. It needs the updated server; against an older one the
+  call behaves as before. Custom adapters can offer the same with `renewIceServers()`.
+
 ## 1.68.0 — 2026-12-15
 
 ### Added — `./lift` (preview tier): the chip says why 3D did not start

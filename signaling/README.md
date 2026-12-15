@@ -76,6 +76,7 @@ Every message is one JSON object with a `t` field.
 |---|---|---|
 | `join` | `v: 1`, `room`, `id`, `max?` | Join `room` (16–64 base64url chars; generated rooms are 22 chars = 128 random bits) as peer `id` (8–32 base64url chars, chosen by the client, stable across reconnects). `max` = the room size the first joiner asks for, clamped to the server's cap. One join per connection. |
 | `signal` | `to`, `data` | Relay `data` (an opaque object: offer / answer / candidate / restart / bye) to peer `to` in the same room. |
+| `turn` | — | Ask for fresh relay credentials (a joined peer only). Answered with `turn`. Takes the same budget decision and counts against the same mint rate as a join. A server from before this message answers `error` `bad-message` and keeps the socket open. |
 | `leave` | — | Leave; the server closes the socket. Closing the socket is equivalent. |
 | `ping` | — | Keep-alive: the client sends one every 20 s to the hosted server, every 5 s to any other URL, and reconnects if nothing arrives for 2.5 intervals. |
 
@@ -96,6 +97,7 @@ the outcome of its join (`welcome`, `full`, or `error`).
 | `peer-joined` | `id` | Someone joined after you — i.e. someone who is **not** in your `welcome.peers`. Each pair hears of the other exactly once: through one side's roster or the other side's `peer-joined`, never both. |
 | `peer-left` | `id` | Someone left (or their socket dropped). |
 | `signal` | `from`, `data` | Relayed from `from`. |
+| `turn` | `turn`, `iceServers?` | Reply to `turn`: the same two fields as in `welcome`. |
 | `pong` | — | Reply to `ping`. |
 | `error` | `code`, `message`, `retryMs?` | See the table below. |
 
@@ -115,7 +117,8 @@ A refused connect is still a real WebSocket for a moment: the server accepts it,
 
 Informational — the server does not look inside. `{ kind: 'offer' | 'answer', sdp, gen }`,
 `{ kind: 'candidate', candidate, gen }`, `{ kind: 'restart', gen }` (the answerer asks the offerer
-to rebuild), `{ kind: 'bye', gen }`. Of each pair, the lexically smaller peer id is the offerer;
+to rebuild), `{ kind: 'ice', gen }` (the answerer has fresh relay credentials and asks the offerer for an ICE
+restart), `{ kind: 'bye', gen }`. Of each pair, the lexically smaller peer id is the offerer;
 `gen` is the connection generation, so a late candidate from a rebuilt connection is dropped.
 
 ### Reconnects
@@ -125,6 +128,12 @@ If the signalling socket drops mid-call, the client reconnects with backoff and 
 still up survives a `peer-left` from the server, and a pair that was also cut is rebuilt once
 both sides are back. A `rate-limited` / `quota` refusal on a reconnect is retried no sooner than
 its `retryMs`; `bad-key`, `origin-not-allowed`, `blocked` and `expired` end the session.
+
+### Relay credentials expire
+
+A relay allocation lives no longer than the credentials it was made with. A client whose media runs
+through its relay therefore sends `turn` up to two minutes before `turn.ttl` is over, and the pair does an ICE
+restart with the new credentials while the old path still carries the media. A direct pair does not ask.
 
 ## Access: anonymous tier and publishable keys (RFC 0003 §5a)
 
