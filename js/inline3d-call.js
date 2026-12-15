@@ -92,6 +92,7 @@
 // restores it.
 
 import { sharedInline3D } from './inline3d.js';
+import { drawSamePicture } from './inline3d-same-picture.js';
 import * as wire from './call/wire.js';
 import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEARTBEAT_MS, CONV_FRESH_MS, APP_MAX_PER_SEC, APP_RECV_MAX_PER_SEC, newPeerId, parseInviteLink, normalizeHint, normalizeState, normalizeConv, makeConv, makeAppMessage, normalizeApp, windowGate, selectedPath, outboundVideoQuality, sanitizeName, rateGate, createConvergence, eyeOutputSize, backoffMs } from './call/wire.js';
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
@@ -2325,11 +2326,10 @@ class Tile {
     }
     const shift = this.conv.step(eyeW);
     const g = c.getContext('2d');
-    const rects = [];
-    for (const eye of [0, 1]) {
-      const r = (rects[eye] = wire.eyeCropRect(eyeW, H, A, shift, eye));
-      g.drawImage(v, eye * eyeW + r.sx, r.sy, r.sw, r.sh, eye * outW, 0, outW, outH);
-    }
+    const rects = [0, 1].map((eye) => wire.eyeCropRect(eyeW, H, A, shift, eye));
+    drawSamePicture(v, () => {
+      rects.forEach((r, eye) => g.drawImage(v, eye * eyeW + r.sx, r.sy, r.sw, r.sh, eye * outW, 0, outW, outH));
+    });
     if (this.cursor) this.cursor.draw(g, this.luma, { rL: rects[0], rR: rects[1], outW, outH, handle: this.handle }, performance.now() / 1000);
   }
 
