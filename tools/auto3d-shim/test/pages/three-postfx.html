@@ -30,16 +30,22 @@
      ?overlay=1 after the scene, two more scenes of one child each (points behind the camera: nothing
              in view) are drawn with the page camera into canvas-shaped targets of their own, and
              composited. Three seeds per frame, the last one blank: sandworm's frame on the panel.
-     ?rtScale=  the scene target's size as a fraction of the canvas (0.25: too small to be a seed). -->
+     ?rtScale=  the scene target's size as a fraction of the canvas (0.25: too small to be a seed).
+     ?late=1 the scene straight to the screen for the first 150 frames (converted by then), then
+             through the chain, to frame 240: swingverse.app, whose effects start with the game.
+     ?freed=1 the chain's targets at half size for the first 150 frames, then resized to the canvas's
+             (RenderTarget.setSize frees them), and nothing drawn for the next 12 animation frames: the
+             shim's replay falls in the gap. Then drawn to frame 240. -->
 <html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>three post-processing (test)</title>
 <style>html,body{margin:0;height:100%;overflow:hidden;background:#20242c}canvas{display:block}</style>
 <script type="importmap">{ "imports": { "three": "/deps/three/three.module.js" } }</script>
 </head><body>
 <script type="module">
 import * as THREE from 'three';
-const FREEZE = 60;
 const q = new URLSearchParams(location.search);
-const VIEW = q.get('view'), DIRECT = q.get('chain') === '0', RT_SCALE = +(q.get('rtScale') || 1), MIRROR = q.get('mirror') === '1', OVERLAY = q.get('overlay') === '1';
+const LATE = q.get('late') === '1', FREED = q.get('freed') === '1', SWITCH = 150;
+const FREEZE = LATE || FREED ? 240 : 60;
+const VIEW = q.get('view'), DIRECT = q.get('chain') === '0', RT_SCALE = FREED ? 0.5 : +(q.get('rtScale') || 1), MIRROR = q.get('mirror') === '1', OVERLAY = q.get('overlay') === '1';
 window.__expectedConvergence = 8;
 const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
 renderer.setPixelRatio(window.devicePixelRatio);
@@ -181,15 +187,17 @@ addEventListener('resize', () => {
   frameView();
   renderer.setSize(innerWidth, innerHeight);
 });
-let n = 0, t = 0;
+let n = 0, t = 0, gap = 0;
 function frame() {
   if (n >= FREEZE) { window.__frozen = true; return; } // stops drawing: render-on-demand from here
   requestAnimationFrame(frame);
+  if (gap > 0) { gap--; return; }
+  if (FREED && n === SWITCH && rtScene.width !== size.x) { rtScene.setSize(size.x, size.y); gap = 12; return; }
   n++; t += 1 / 60;
   turntable.rotation.y = t * Math.PI / 2;
   const c = renderer.domElement;
   if (c.width !== Math.floor(innerWidth * devicePixelRatio)) renderer.setSize(innerWidth, innerHeight, false);
-  if (DIRECT) { // no chain: the scene straight to the screen, then the HUD
+  if (DIRECT || (LATE && n <= SWITCH)) { // no chain: the scene straight to the screen, then the HUD
     renderer.setRenderTarget(null); renderer.clear(); renderer.render(scene, camera);
     renderer.render(hudScene, hudCam);
     window.__pageFrames = n;

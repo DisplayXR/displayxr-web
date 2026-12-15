@@ -380,7 +380,7 @@ function dxrThree(core) {
       monoOps: null, monoCur: null, monoOpen: false, idleOps: null, // the page's last MONO frame (draws before / between conversions)
       // Post-processing (see "post-processing chains" below): set once the page is seen drawing its
       // scene into a render target and then a full-screen pass to the screen.
-      postfx: false, seedTask: null, twins: new Map(), texTwin: new Map(), chainStereo: false,
+      postfx: false, seedTask: null, lateSeed: null, twins: new Map(), texTwin: new Map(), chainStereo: false,
       // The scene pass's view offset (see "the page camera's view window" below): viewOk once frames end
       // with it still set and viewTrend calls it framing; viewJitter once a frame cleared it, or it
       // dithered from frame to frame (TAA / SSAA).
@@ -589,7 +589,15 @@ function dxrThree(core) {
           }
           if (st.twins.has(target) || taintedSwaps(st, scene)) return renderIntoChain(st, scene, camera, target, false);
         }
-        return st.call('render', scene, camera); // shadow / picking / other targets: untouched, mono
+        // Shadow / picking / other targets: untouched, mono. The scene by the page camera is noted, though:
+        // it may be the first pass of a chain the page has just switched on (lateChain).
+        if (!st.postfx && !(st.common && st.gpuChain) && isSeed(st, target, camera)) {
+          const before = drawnSoFar(st);
+          const out = st.call('render', scene, camera);
+          noteLateSeed(st, scene, camera, target, drawnSince(st, before));
+          return out;
+        }
+        return st.call('render', scene, camera);
       }
       st.frame.drew = true;
       if (st.gpuChain && st.chainQuads.has(scene)) {
@@ -618,7 +626,7 @@ function dxrThree(core) {
         const why = gpuChainWhy(st);
         if (why) { gpuPostfx(st, why); core.stand(st, why); }
         else { st.gpuChain = true; st.chainQuads.add(scene); st.chainOp = [scene, camera]; }
-      }
+      } else if (!stereo && st.lateSeed && !st.postfx && !st.frame.main) lateChain(st, scene, camera);
       return out;
     });
     // WebGPURenderer: renderAsync() (deprecated in r181, still common on r178-r180 pages) renders through
@@ -1164,6 +1172,7 @@ function dxrThree(core) {
   // Redraw the page's last screen draws (render-on-demand pages, or a resize that just cleared the
   // store). Stereo draws re-run with THIS frame's eyes, so an idle page still looks around.
   function replay(st, ops) {
+    if (opsFreed(st, ops)) { st.lastOps = null; return; } // its sources are gone: the page's next draw is the repaint
     const prevRT = st.call('getRenderTarget');
     if (prevRT !== null) st.call('setRenderTarget', null);
     let drew = false;
@@ -1258,6 +1267,26 @@ function dxrThree(core) {
       clearTimeout(st.viewWait);
       st.viewWait = setTimeout(() => { if (!st.viewOk && !st.viewJitter) viewReady(st, sd); }, 1000);
     });
+  }
+  // A CHAIN SWITCHED ON WHILE CONVERTED (v0.9.9). A page may draw its scene straight to the screen at
+  // first (a title screen, a loading view) and go through a chain of targets later: swingverse.app turns
+  // its post effects on once the game starts. A page converted before that had no postfx, so the scene
+  // went into the target once, by the page camera, and the chain's screen pass was drawn flat for good.
+  // So while converted too: a frame whose scene went into a target, never to the screen, and that ends in
+  // a full-screen pass, is a chain, and its next frame is split. The frame that shows it is drawn flat.
+  // Cleared with the task, like a seed (markSeed): a page draws its frame in one task.
+  function noteLateSeed(st, scene, camera, rt, drawn) {
+    const prev = st.lateSeed;
+    const main = !prev || drawn > prev.main.drawn ? { scene, camera, rt, drawn } : prev.main;
+    st.lateSeed = { n: prev ? prev.n + 1 : 1, main };
+    if (!prev) queueMicrotask(() => { st.lateSeed = null; });
+  }
+  function lateChain(st, pass, passCam) {
+    if (st.common && st.ntHook !== true) { gpuPostfx(st, WHY_GPU_TOPCHAIN); core.stand(st, WHY_GPU_TOPCHAIN); return; }
+    if (st.mirrorX === undefined) probeMirror(st, st.lateSeed, pass, passCam);
+    if (st.mirrorX === undefined) return; // not known yet (a blank frame): flat until it is
+    st.postfx = true;
+    info(`${desc(st.canvas)}: the page switched its post chain on while converted; split per eye from the next frame on`);
   }
   function viewReady(st, sd) {
     st.viewOk = true;
@@ -1544,6 +1573,31 @@ function dxrThree(core) {
       return s;
     };
     st.ntHook = true;
+  }
+  // Does a full-screen pass among these recorded draws sample a render target the page has freed since?
+  // A page that resizes its targets between two of its frames disposes them (RenderTarget.setSize), and a
+  // replay in that gap would draw from nothing. It would also do harm (v0.9.9, swingverse.app went
+  // black): three uploads a DepthTexture a material samples, so the replay brought the freed one back at
+  // its OLD size, and the page's next draw into the resized target found it there: an incomplete
+  // framebuffer, the scene black for good. WebGLRenderer: `properties` holds an entry per live texture.
+  // replayFreed: true (test only) replays regardless.
+  function opsFreed(st, ops) {
+    const props = st.r.properties;
+    if (st.common || !props || typeof props.has !== 'function' || core.T.replayFreed === true) return false;
+    const gone = (x) => !!x && x.isTexture && (x.isRenderTargetTexture || x.isDepthTexture) && !props.has(x);
+    for (const op of ops) {
+      if (op[0] !== 'render' || op[3]) continue; // the scene by the page camera: not a pass over targets
+      const mats = passMaterials(op[1]);
+      if (!mats) continue;
+      for (const m of mats) {
+        for (const k in m.uniforms || {}) {
+          const v = m.uniforms[k] && m.uniforms[k].value;
+          if (Array.isArray(v) ? v.some(gone) : gone(v)) return true;
+        }
+        for (const k of TEX_PROPS) if (gone(m[k])) return true;
+      }
+    }
+    return false;
   }
   // [holder, key, chain texture, its twin] for every chain texture the object's materials sample,
   // or null when there is none.
