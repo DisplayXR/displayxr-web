@@ -37,6 +37,7 @@
 
 import { openCamera as openDevice } from './camera/capture.js';
 import { eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
+import { drawSamePicture } from './inline3d-same-picture.js';
 import { createConvergence } from './camera/converge.js';
 import { lumaFromRgba, createDisparityTrack, createFocusTracker } from './camera/disparity.js';
 import { resolvePairCursorOption } from './inline3d-cursor-option.js';
@@ -839,23 +840,25 @@ class CameraView {
     if ((this.autoConverge && !this._convFeed) || hover) this._sample(v, hover);
     const shift = this.conv.step(eyeW);
     const g = c.getContext('2d');
-    if (this.mirror) {
-      for (const op of mirrorSwapOps(W, H)) {
-        const eye = op.src === 'L' ? 0 : 1;
-        const r = eyeCropRect(eyeW, H, A, shift, eye);
-        const dx = op.dx === 0 ? 0 : outW;
-        g.save();
-        g.translate(dx + outW, 0);
-        g.scale(-1, 1);
-        g.drawImage(v, op.sx + r.sx, r.sy, r.sw, r.sh, 0, 0, outW, outH);
-        g.restore();
+    drawSamePicture(v, () => {
+      if (this.mirror) {
+        for (const op of mirrorSwapOps(W, H)) {
+          const eye = op.src === 'L' ? 0 : 1;
+          const r = eyeCropRect(eyeW, H, A, shift, eye);
+          const dx = op.dx === 0 ? 0 : outW;
+          g.save();
+          g.translate(dx + outW, 0);
+          g.scale(-1, 1);
+          g.drawImage(v, op.sx + r.sx, r.sy, r.sw, r.sh, 0, 0, outW, outH);
+          g.restore();
+        }
+      } else {
+        for (const eye of [0, 1]) {
+          const r = eyeCropRect(eyeW, H, A, shift, eye);
+          g.drawImage(v, eye * eyeW + r.sx, r.sy, r.sw, r.sh, eye * outW, 0, outW, outH);
+        }
       }
-    } else {
-      for (const eye of [0, 1]) {
-        const r = eyeCropRect(eyeW, H, A, shift, eye);
-        g.drawImage(v, eye * eyeW + r.sx, r.sy, r.sw, r.sh, eye * outW, 0, outW, outH);
-      }
-    }
+    });
     if (this.cursor) {
       const geo = { rL: eyeCropRect(eyeW, H, A, shift, 0), rR: eyeCropRect(eyeW, H, A, shift, 1), outW, outH, mirror: this.mirror, handle: this.handle };
       this.cursor.draw(g, this._luma, geo, performance.now() / 1000);

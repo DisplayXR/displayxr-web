@@ -32,6 +32,7 @@
 import { undock, undockAvailable, undockUrl, tileScreenRect, setUndockLayerResolver } from './inline3d-undock.js';
 export { undock, undockAvailable, undockUrl, tileScreenRect };
 import { setSessionViewerEase } from './inline3d-viewer-ease.js';
+import { drawSamePicture } from './inline3d-same-picture.js';
 import { createFrameClock } from './inline3d-frame-clock.js';
 // The tracking-acquisition ease, for pages that render their own addScene from the views.
 export { ViewerEase, resolveViewerEaseOption, frameTrackingState, VIEWER_EASE_DEFAULT_MS } from './inline3d-viewer-ease.js';
@@ -3614,6 +3615,8 @@ class Inline3D {
       return;
     }
     const halfDst = c.width / 2;
+    // The eyes are drawn one by one below: from a <video>, both from the same picture.
+    const video = win.kind === 'video' ? src : null;
     // How much of the source's baked disparity to show: the eased 2D<->3D ramp (the mode) and
     // the runtime's tracking state (_trackBakedStereo), whichever is flatter. Below 1 the RIGHT half becomes
     // the left eye with the right eye blended over it, so 0 is the left eye in both halves —
@@ -3621,16 +3624,22 @@ class Inline3D {
     // as a squeezed pair). See _trackBakedStereo.
     const stereo = Math.min(this._stereoFactor, this._bakedStereo);
     if (stereo < 1) {
-      drawEye(ctx, src, 0, 0, srcW / 2, srcH, 0, 0, halfDst, c.height, radius, feather); // L
-      drawEyeBlend(ctx, src, srcW / 2, srcH, halfDst, c.height, stereo, radius, feather); // L+R
+      drawSamePicture(video, (again) => {
+        if (again) ctx.clearRect(0, 0, c.width, c.height);
+        drawEye(ctx, src, 0, 0, srcW / 2, srcH, 0, 0, halfDst, c.height, radius, feather); // L
+        drawEyeBlend(ctx, src, srcW / 2, srcH, halfDst, c.height, stereo, radius, feather); // L+R
+      });
       return;
     }
     // A single stretched draw maps SBS source → SBS buffer (left→left, right→right); the
     // per-eye path is only needed to bake decoration (rounded corners / edge feather), which
     // MUST be applied to each eye separately — see drawEye/featherEye.
     if (radius > 0 || feather > 0) {
-      drawEye(ctx, src, 0, 0, srcW / 2, srcH, 0, 0, halfDst, c.height, radius, feather); // L
-      drawEye(ctx, src, srcW / 2, 0, srcW / 2, srcH, halfDst, 0, halfDst, c.height, radius, feather); // R
+      drawSamePicture(video, (again) => {
+        if (again) ctx.clearRect(0, 0, c.width, c.height);
+        drawEye(ctx, src, 0, 0, srcW / 2, srcH, 0, 0, halfDst, c.height, radius, feather); // L
+        drawEye(ctx, src, srcW / 2, 0, srcW / 2, srcH, halfDst, 0, halfDst, c.height, radius, feather); // R
+      });
     } else {
       ctx.drawImage(src, 0, 0, srcW, srcH, 0, 0, c.width, c.height);
     }
