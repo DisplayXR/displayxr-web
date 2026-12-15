@@ -21,7 +21,9 @@
 //   three-webgpu-chain-ctl  control: no page-camera swap -> both halves the same picture.
 //   three-webgpu-chain-size-ctl  control: no eye-sized answer -> store-sized chain targets.
 //   three-webgpu-chain-temporal  a temporal node (AfterImageNode) in the chain: flat with the reason.
-//   three-webgpu-topchain(-live)  the page's own top-level chain (?top=1, target -> TSL quad): converts (v0.9.8).
+//   three-webgpu-topchain(-live|-compiled)  the page's own top-level chain (?top=1, target -> TSL quad): converts (v0.9.8),
+//                           also with its materials built by compileAsync() before its first render().
+//   three-webgpu-topchain-raw(-ctl)  the same on the direct path; control: no eye-1 clear fix -> eye 0 wiped.
 //   three-webgpu-topchain-nohook  no node bindings to read (gpuNodeTex off): flat with the reason.
 //   p-three-webgpu          product mode: the real WebGPURenderer page reports live.
 import { toClip, near, magenta, RECORD_IN_COVER } from './webgpu.mjs';
@@ -270,7 +272,7 @@ export default function cases({ P, NEW, productShim }) {
         t('never live, no layer, the canvas keeps its mono store', !R.some((x) => x.status === 'live') && X.layers === 0 && X.canvasW === X.innerW, 'layers ' + X.layers + ', canvas.width ' + X.canvasW + ', innerWidth ' + X.innerW);
       },
     },
-    ...[['', 'render on demand after 60 frames: idle frames replay the chain per eye', ''], ['-live', 'the page draws every frame', '&live=1']].map(([k, what, qs]) => ({
+    ...[['', 'render on demand after 60 frames: idle frames replay the chain per eye', ''], ['-live', 'the page draws every frame', '&live=1'], ['-compiled', 'its materials built by compileAsync() before its first render()', '&compile=1'], ['-raw', 'NoToneMapping + linear output (the direct path: both eyes survive the screen quad\'s clears)', '&raw=1']].map(([k, what, qs]) => ({
       // v0.9.8: the page's OWN chain of top-level render() calls on a WebGPURenderer (tokyo-platform's
       // shape): the scene into a target, then a TSL quad to the screen whose texture node is made inside
       // an Fn body. It takes the WebGL chain path: the scene drawn per eye into the target and its twin,
@@ -278,15 +280,38 @@ export default function cases({ P, NEW, productShim }) {
       // The generic checks (right = left shifted 0.1 x eye) pass only when the right eye's quad samples
       // the right eye's scene. Through v0.9.7: flat with WHY_GPU_TOPCHAIN (still so in -topchain-nohook).
       id: 'three-webgpu-topchain' + k, name: 'three.js WebGPURenderer + the page\'s own top-level chain (target -> TSL quad, texture node made in an Fn), ' + what + ': converts, the quad per eye', webgpu: true,
-      url: P + 'three-webgpu-postfx.html?top=1' + qs, shim: NEW, expect: 'convert', fovDeg: 40, ready: k ? 'true' : 'window.__frozen',
+      url: P + 'three-webgpu-postfx.html?top=1' + qs, shim: NEW, expect: 'convert', fovDeg: 40, ready: k === '-live' ? 'true' : 'window.__frozen',
       alsoCheck(r, t, h, R) {
         t('the page\'s own chain (not a RenderPipeline): topChain, the node texture hook in, one twin target', R.topChain === true && R.gpuChain !== true && R.nodeTexHook === true && R.twins === 1,
           'topChain ' + R.topChain + ', gpuChain ' + R.gpuChain + ', nodeTexHook ' + R.nodeTexHook + ', twins ' + R.twins);
+        const cp = k === '-raw' ? 'direct' : 'fb';
+        t('clear path \'' + cp + '\'', R.clearPath === cp, 'clearPath ' + R.clearPath);
         t('never flat with the top-level chain reason', !/top-level render\(\) calls/.test(R.flatReason || '') && !/top-level render\(\) calls/.test(r.hud || ''), 'flatReason "' + (R.flatReason || '') + '"');
         t('no WebGPU validation error, no page error', !r.log.some((l) => /validation|GPUValidationError|Invalid|pageerror/i.test(l)), r.log.filter((l) => /validation|Invalid|pageerror/i.test(l)).slice(0, 2).join(' | ') || 'none');
         t('one layer', r.fake.layers === 1, 'layers ' + r.fake.layers);
       },
     })),
+    {
+      // Control: the direct path WITHOUT the eye-1 clear fix (gpuClearFix: false). The screen quad of the
+      // right eye clears the whole canvas first, so the left eye is wiped. renderPostScreen's eyeBegin is
+      // what keeps it (v0.9.8; through v0.9.7 this chain never reached renderPostScreen on WebGPU).
+      id: 'three-webgpu-topchain-raw-ctl', name: 'control: the page\'s own top-level chain on the direct path WITHOUT the eye-1 clear fix: eye 1\'s clear wipes eye 0', webgpu: true,
+      url: P + 'three-webgpu-postfx.html?top=1&raw=1&live=1', shim: NEW, cfg: { gpuClearFix: false },
+      async run(page) {
+        await page.waitForFunction(settled(60), { timeout: 60000, polling: 200 });
+        const g = await page.evaluate(() => window.__grabFrame());
+        const px = Buffer.from(g.b64, 'base64'), ew = g.w / 2;
+        const bg = [0, 1, 2, 3].map((k) => px[k]);
+        let lc = 0, rc = 0;
+        for (let y = 0; y < g.h; y += 4) for (let x = 0; x < g.w; x += 4) { const i = (y * g.w + x) * 4; if (bg.some((v, k) => Math.abs(px[i + k] - v) > 2)) { if (x < ew) lc++; else rc++; } }
+        const st = await page.evaluate(() => window.__dxrAuto3D.state().renderers.find((x) => x.active));
+        return { lc, rc, clearPath: st && st.clearPath, top: st && st.topChain };
+      },
+      check(r, t) {
+        t('converted on the top-level chain, direct path', r.ok && r.top === true && r.clearPath === 'direct', r.error || 'topChain ' + r.top + ', clearPath ' + r.clearPath);
+        t('left eye wiped (clear colour only), right eye drawn', r.ok && r.lc === 0 && r.rc > 1000, 'scene samples (not the clear colour): left ' + r.lc + ', right ' + r.rc);
+      },
+    },
     {
       // Without the node bindings (gpuNodeTex: false, as if three had no Nodes.getForRender to wrap) the
       // screen quad could never be found, and a live canvas would draw every frame flat. The chain stays

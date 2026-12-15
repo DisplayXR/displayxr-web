@@ -464,7 +464,7 @@ Tests: `chip-window-2d`, `chip-mode-event-not-flat`.
 | `WebGPURenderer` r178+ (harness-verified through r187), WebGPU backend or the WebGL2 fallback (`forceWebGL`, or no adapter) | **3D** since v0.6.1 (see [three.js WebGPURenderer](#threejs-webgpurenderer-v061)); before, 2D with `WebGPURenderer — the prototype drives WebGL renderers only` (v0.5.7) |
 | `WebGPURenderer` + three's `RenderPipeline` / `PostProcessing` (TSL `pass(scene, camera)` node chains: bloom, blur, RTT, …) | **3D** since v0.8.2, the whole chain run once per eye (see [three.js RenderPipeline](#threejs-renderpipeline--postprocessing-v082)). Harness cases `three-webgpu-chain*`, `three-webgpu-postfx`; live: `bruno-simon.com`, threejs.org `webgpu_postprocessing_bloom`. **Not yet seen on the panel**. Before, 2D with `WebGPU PostProcessing — not split yet …` |
 | the same, with a node that carries a history from frame to frame (`TRAANode`, `TAAUNode`, `AfterImageNode`, `RecurrentDenoiseNode`, `TemporalReprojectNode`) or makes its own stereo pair (`StereoPassNode`, `AnaglyphPassNode`, `ParallaxBarrierPassNode`, `StereoCompositePassNode`) | **2D**, reported `flat` with `WebGPU RenderPipeline with a node of type … — not split (…)`. Harness case `three-webgpu-chain-temporal` |
-| `WebGPURenderer` + the page's own chain of top-level `render()` calls into targets, then a quad to the screen (a TSL node material: `norio.github.io/tokyo-platform`) | **3D** since v0.9.8, the WebGL chain path with the quad's texture nodes swapped per eye (see [the page's own top-level chain](#the-pages-own-top-level-chain-on-webgpurenderer-v098)). Harness cases `three-webgpu-topchain`, `-live`, `-topchain-nohook`. Before, 2D with `WebGPU post chain drawn as top-level render() calls into targets — not split …` |
+| `WebGPURenderer` + the page's own chain of top-level `render()` calls into targets, then a quad to the screen (a TSL node material: `norio.github.io/tokyo-platform`) | **3D** since v0.9.8, the WebGL chain path with the quad's texture nodes swapped per eye (see [the page's own top-level chain](#the-pages-own-top-level-chain-on-webgpurenderer-v098)). Harness cases `three-webgpu-topchain`, `-live`, `-compiled`, `-raw`, controls `-raw-ctl`, `-nohook`. Before, 2D with `WebGPU post chain drawn as top-level render() calls into targets — not split …` |
 | `WebGPURenderer` newer than the last verified revision (`GPU_VERIFIED`, r187) | **3D** since v0.7.3, with one console note (`WebGPURenderer r188 is newer than the last verified r187; converting …`), as long as every hook the driver uses is present. Through v0.7.2 a revision ceiling (r186) left every newer release 2D, which is how threejs.org's `webgpu_loader_gltf` went 2D when the examples moved to r187. Harness case `three-webgpu-newer` |
 | `WebGPURenderer` from a build that dropped three's module-level `register` event (tree-shaken side effects: lepoly.com, r187 through Vite / Rolldown), so no revision is ever known | **3D** since v0.9.2 (v0.8.3 behind `gpuUnannounced`, off: one eye came out blank; fixed by a frame-buffer target per eye, `gpuEyeFb`): the renderer still announces itself from its constructor, which three does from r178 on only, so it is gated on the hooks alone, with one console note (`WebGPURenderer r? (revision not announced): …; converting`). Harness case `three-webgpu-norev` (the test page's `?norev=1` drops the event). Before: 2D, `WebGPURenderer r? — the driver needs r178 or later` |
 | `WebGPURenderer` below r178 (never announced in practice), or one missing a hook the driver uses (the common `Renderer` API, `hasInitialized()` / `_initialized`, `needsFrameBufferTarget` / `_getFrameBufferTarget()`) | **2D**, reported `flat` with the reason, naming what is missing (`WebGPURenderer r190 without what the driver uses: …`). Nothing on the renderer or its canvas is touched. Harness cases `p-webgpu`, `p-webgpu-api` |
@@ -2622,9 +2622,11 @@ map properties. A node material keeps its textures in texture nodes, and a TSL p
 - `renderPostScreen` applies the WebGPU clear path per eye (`eyeBegin` / `eyeEnd`, as `renderStereo` does): on the
   direct path a whole-attachment clear ignores the scissor, and eye 1's clear would wipe eye 0.
 
-**On the panel** (Browser 1.14.6, the change loaded as an unpacked dev build, 2026-12-15): tokyo-platform goes live
-at 14 s and stays 3D while walking and through its time travel (2026 → 2053 → 2126); flat 5, all before go-live.
-72 fps in 3D against 164 in 2D (RTX 4090 Laptop). The JS heap stays level (50.9 → 52.3 MB over 20 s).
+**On the panel** (Browser 1.14.6, this build loaded as an unpacked dev build, 2026-12-15): tokyo-platform goes live
+and stays 3D while walking and through its time travel to 2126 and back; flat 5, all before go-live, none after the
+eyes arrived. 124 fps in 3D against 240 in 2D (RTX 4090 Laptop; an earlier run of the same path measured 72 against
+164). The JS heap stays level (49.1 → 49.8 MB over 20 s in 3D). It draws on three's direct path (no frame-buffer
+target), so the per-eye clear in `renderPostScreen` is what keeps its left eye.
 
 **What stays one picture for both eyes.** Values the page computes on the CPU from its camera stay the page
 camera's, as on WebGL. On tokyo-platform: its motion blur stays consistent (it reconstructs a pixel's position with
@@ -2637,9 +2639,11 @@ chain that flips its picture left-right would come out pseudoscopic.
 
 **Tests.** `test/pages/three-webgpu-postfx.html?top=1`: the scene into a half-float target, then a
 `MeshBasicNodeMaterial` quad whose `colorNode` is an `Fn` that makes its `texture(rt.texture)` node inside its body.
-`three-webgpu-topchain` (render on demand: idle frames replayed) and `-live` convert, right = left shifted by the
-fake's parallax. `-topchain-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no `getForRender` to
-wrap) stays flat with the v0.9.7 reason and converts nothing.
+`three-webgpu-topchain` (render on demand: idle frames replayed), `-live`, `-compiled` (`?compile=1`: the materials
+built by `compileAsync()` before the page's first `render()`) and `-raw` (`?raw=1`: three's direct path) convert,
+right = left shifted by the fake's parallax. Controls: `-raw-ctl` (`gpuClearFix: false`: the right eye's quad clears
+the whole canvas and wipes the left eye) and `-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no
+`getForRender` to wrap: flat with the v0.9.7 reason, nothing converted).
 
 ### Keeping up with three.js (v0.7.3)
 

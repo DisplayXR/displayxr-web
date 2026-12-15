@@ -20,6 +20,10 @@
                     render(quadScene, orthoCamera), the quad a MeshBasicNodeMaterial whose colorNode is a TSL
                     Fn that makes its texture(rt.texture) node INSIDE its body (no walk of the node graph
                     reaches it), blurred by the same 4 taps. rt follows getDrawingBufferSize().
+       ?raw=1       NoToneMapping + output = the working colour space: three's direct path (no frame-buffer target),
+                    on which a clear covers the whole canvas (with ?top=1: the screen quad's per-eye clears).
+       ?compile=1   with ?top=1: renderer.init() + compileAsync() of the quad and of the scene before the loop
+                    starts, so the quad's material is built before the page's first render() call.
      Test hooks: window.__grabFrame() renders one frame NOW and reads the canvas back in that task (a
      WebGPU canvas reads back empty once presented). window.__backend: the backend after init.
      window.__chainSizes(): the pass's and the RTT's render target sizes as last drawn. -->
@@ -39,6 +43,7 @@ const renderer = new THREE.WebGPURenderer({ antialias: false, forceWebGL: webgl 
 renderer.setPixelRatio(q.has('pr') ? +q.get('pr') : window.devicePixelRatio);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+if (q.has('raw')) { renderer.toneMapping = THREE.NoToneMapping; renderer.outputColorSpace = THREE.LinearSRGBColorSpace; }
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -90,6 +95,7 @@ if (top) {
     renderer.render(quadScene, quadCam);
   };
   window.__chainSizes = () => ({ pass: [rt.width, rt.height], rtt: [rt.width, rt.height] });
+  window.__precompile = async () => { await renderer.compileAsync(quadScene, quadCam); await renderer.compileAsync(scene, camera); };
 } else {
 // The chain: the scene pass, into an RTT, blurred by 4 taps onto the screen.
 const scenePass = pass(scene, camera);
@@ -127,6 +133,7 @@ window.__grabFrame = () => new Promise((res) => requestAnimationFrame(() => {
 }));
 
 let n = 0;
+if (top && q.has('compile')) { await renderer.init(); await window.__precompile(); }
 renderer.setAnimationLoop(() => {
   window.__backend = renderer.backend.isWebGPUBackend ? 'webgpu' : renderer.backend.isWebGLBackend ? 'webgl2' : '?';
   if (!live && n >= 60) { renderer.setAnimationLoop(null); window.__frozen = true; return; }
