@@ -122,6 +122,26 @@ export default function cases({ P, NEW }) {
         t('ends flat with the jitter reason, not live', S && !S.active && /jitters camera\.setViewOffset/.test(S.flatReason || ''), `active ${S && S.active}, flatReason "${S && S.flatReason}"`);
       },
     },
+    // v0.9.9 (swingverse.app): the page switches its chain on once converted, and resizes its targets.
+    chain('e-postfx-late', 'the scene straight to the screen, then through a post chain from frame 151, converted by then: split per eye from there on', '?late=1', {
+      timeoutMs: 30000,
+      alsoCheck(r, t, h, R) {
+        t('console: the chain was found while converted', r.log.some((l) => /switched its post chain on while converted/.test(l)), '');
+        // ("flat" counts the HUD pass of every frame.) Not split, 3D stops at the switch, ~150.
+        t('the chain\'s frames are 3D too', R.stats.stereo >= 200, `3D ${R.stats.stereo} of 240 page frames`);
+      },
+    }),
+    chain('e-postfx-freed', 'post chain whose targets are resized (freed) between two frames, a replay falling in the gap: not replayed, the next frame is whole', '?freed=1', { timeoutMs: 30000 }),
+    {
+      id: 'e-postfx-freed-ctl', name: 'CONTROL: the same page with the freed targets replayed (replayFreed: true): three brings the depth texture back at its old size, the left eye is black',
+      url: P + 'three-postfx.html?freed=1', shim: NEW, cfg: { convTarget: false, replayFreed: true }, expect: 'convert', ready: 'window.__frozen', timeoutMs: 30000,
+      check(r, t, h) {
+        const { px, w, h: H } = r.pixels, half = w / 2, lum = [0, 0];
+        // Below the HUD badge: the middle half of the picture's height.
+        for (let y = H >> 2; y < (3 * H) >> 2; y += 4) for (let x = 0; x < w; x += 4) { const i = (y * w + x) * 4; lum[x < half ? 0 : 1] += px[i] + px[i + 1] + px[i + 2]; }
+        t('the left eye lost its scene, the right eye (our twin) kept it', lum[1] > 0 && lum[0] < 0.1 * lum[1], `left ${lum[0]}, right ${lum[1]}`);
+      },
+    },
     {
       id: 'e-postfx-miss', name: 'post chain whose scene target is a quarter of the canvas: stays 2D, and the console says why the seed was not taken',
       url: P + 'three-postfx.html?rtScale=0.25', shim: NEW, cfg: { convTarget: false }, expect: 'idle2d', ready: 'window.__frozen',

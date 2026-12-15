@@ -2645,6 +2645,29 @@ right = left shifted by the fake's parallax. Controls: `-raw-ctl` (`gpuClearFix:
 the whole canvas and wipes the left eye) and `-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no
 `getForRender` to wrap: flat with the v0.9.7 reason, nothing converted).
 
+### A chain that starts, or is resized, while converted (v0.9.9)
+
+`swingverse.app` went black in 3D on an M1 Pro (Chrome, Metal): the city gone, only the page's own DOM left, and the
+HUD said 3D while nearly every frame was flat (10 in 3D, 3259 flat). It is a `WebGLRenderer` page. Two faults, both ours:
+
+- **The chain came later than the conversion.** The page draws its title view straight to the screen and turns its
+  post effects on when the game starts. A canvas converted in between had no chain, and was never asked again. Now
+  a converted canvas whose frame puts the scene into a target, never on the screen, and ends in a full-screen pass
+  is split from its next frame on (`noteLateSeed`, `lateChain`; the mirror probe decides first, as before a
+  conversion). On a box where the chain was already running at conversion the page always worked (the panel, v0.9.7).
+- **The replay brought back a freed depth texture.** The page resizes its targets between two frames, which frees
+  them. The shim's replay fell in that gap and drew the page's last full-screen pass, which samples the scene's
+  `DepthTexture`. three uploads a depth texture a material samples, so it came back at its old 320x180 size; the
+  page's next draw into its 1280x720 target found it there: `Framebuffer is incomplete: Attachments are not all the
+  same size`, black from then on. `opsFreed` now skips a replay whose passes sample a freed target
+  (`renderer.properties` has no entry for it). The page's own next frame is the repaint.
+
+Not the cause: the small target in the same frame (448x252, under half the canvas) is a helper pass, not the scene.
+With both fixes, the same run: 2628 frames in 3D, 17 flat, both eyes whole. **Not yet seen on the panel.**
+
+Harness cases `e-postfx-late` (`three-postfx.html?late=1`), `e-postfx-freed` (`?freed=1`) and its control
+`e-postfx-freed-ctl` (`replayFreed: true`, test only: the left eye is black).
+
 ### Keeping up with three.js (v0.7.3)
 
 three ships about once a month, and threejs.org's examples move to each release the day it ships.
