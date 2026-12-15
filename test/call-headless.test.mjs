@@ -416,6 +416,29 @@ test("tileAspect 'fill': no aspect-ratio on the stage; the crop follows the stag
   d.call.leave();
 });
 
+test('a woven tile draws both eyes from one picture, also when a new one arrives in between', async () => {
+  const { liveVideo, recordingCtx, halves } = await import('./same-picture-util.mjs');
+  const { wall, added } = fwWall();
+  const { call, recv } = await headless(wall);
+  try {
+    recv(makeHello({ format: 'sbs', width: 1280, height: 480 }));
+    playRemote();
+    const live = liveVideo();
+    const g = recordingCtx(null);
+    g.drawImage = (src, ...a) => g.draws.push({ pic: live._drawn(), dx: a[4], at: 0 });
+    added[0].src.getContext = () => g;
+    for (const e of doc.created) if (e.tagName === 'VIDEO') e._frame = live._frame;
+    live.changeAfter([1]);
+    rafCb(performance.now());
+    const [l, r] = halves(g);
+    assert.equal(g.draws.length, 4);
+    assert.equal(l, r);
+  } finally {
+    call.leave();
+    delete globalThis.VideoFrame;
+  }
+});
+
 test('setAudioOutput applies to existing tiles and to tiles that join later; a refusal resolves false', async () => {
   const sig = signalingWith();
   const { call } = await headless({ supported: false }, {}, sig);

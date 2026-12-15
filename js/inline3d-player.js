@@ -45,6 +45,8 @@
 // SBS pair was considered and rejected for v1: it would mean re-encoding the source through a
 // canvas-captured MediaStream into a second hidden `<video>`, which is out of scope here.
 
+import { drawSamePicture } from './inline3d-same-picture.js';
+
 /** @typedef {'sbs'|'mono'} PlayerFormat */
 
 // 'tb' (top/bottom: left eye on top) matches ./splat setVideo's format vocabulary.
@@ -1895,9 +1897,11 @@ function createFitter(upstream, tile, fit, layout = 'sbs', band = null) {
       const eyeW = Math.max(1, Math.round(eyeH * (tw / th)));
       if (el.width !== eyeW * 2) el.width = eyeW * 2;
       if (el.height !== eyeH) el.height = eyeH;
-      ctx.clearRect(0, 0, el.width, el.height);
-      drawFittedEye(ctx, src, vw, vh, layout, 0, 0, 0, eyeW, eyeH, fit, band); // left eye
-      drawFittedEye(ctx, src, vw, vh, layout, 1, eyeW, 0, eyeW, eyeH, fit, band); // right eye
+      drawSamePicture(src, () => {
+        ctx.clearRect(0, 0, el.width, el.height);
+        drawFittedEye(ctx, src, vw, vh, layout, 0, 0, 0, eyeW, eyeH, fit, band); // left eye
+        drawFittedEye(ctx, src, vw, vh, layout, 1, eyeW, 0, eyeW, eyeH, fit, band); // right eye
+      });
       el.readyState = 4;
     },
   };

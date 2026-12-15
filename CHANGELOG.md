@@ -17,6 +17,15 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   so it shows a turned sender correctly when that sender runs an older SDK.
 - `camera.format`, `stereo`, `width` and `height` follow. New: `camera.on('format', cb)`.
 
+### Fixed — a live side-by-side video could show two different pictures in the two eyes
+
+- A tile that draws each eye separately took the left and the right half from the `<video>` one after
+  the other, and the browser can replace the picture in between: wrong depth on moving things, or a
+  flicker, mostly on a busy device. Both eyes now come from the same picture. Affected: the tiles and
+  self view of `./call`, `addCameraView()`, `addVideo()` with `cornerRadius` or `feather` or during a
+  2D/3D transition, and `./player` with `fit` or a letterbox band. Needs WebCodecs (`VideoFrame`);
+  without it nothing changes.
+
 ### Fixed — `./call`: a relayed call ended when its relay credentials expired
 
 - The TURN credentials of a join were used for the whole call, and the hosted server's last 10 minutes
