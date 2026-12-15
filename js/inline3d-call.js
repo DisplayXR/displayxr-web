@@ -372,8 +372,9 @@ class Call {
 
   stateMsg() {
     // An audio-only participant (busy / no camera) reads as camera-off: receivers show a plate,
-    // never a black or 0x0 tile.
-    return { type: 'state', muted: this.muted, cameraOff: this.camOff || !this.local?.videoTrack, speaking: !!this._selfSpeaking };
+    // never a black or 0x0 tile. Without a microphone (refused, none, `audio: false`) they read as
+    // muted, whatever `this.muted` (the user's own choice, what `handle.muted` reports) says.
+    return { type: 'state', muted: this.muted || !this.local?.audioTrack, cameraOff: this.camOff || !this.local?.videoTrack, speaking: !!this._selfSpeaking };
   }
 
   // ── joining ──────────────────────────────────────────────────────────────────────────────
@@ -801,6 +802,7 @@ class Call {
     l.stream = new MediaStream([l.videoTrack, track].filter(Boolean));
     if (this.transport) await this.transport.replaceTrack('audio', track, l.stream);
     if (old && old !== track) old.stop();
+    this.transport?.broadcast(this.stateMsg()); // a first microphone: no longer muted for the others
     this.log('mic', { deviceId: deviceId || null });
     return true;
   }
