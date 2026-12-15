@@ -345,6 +345,7 @@ function dxrThree(core) {
         eyeProj0: st.eyes ? Array.from(st.eyes[0].projectionMatrix.elements) : null, // what three draws eye 0 with
         eyeCoord0: st.eyes ? st.eyes[0].coordinateSystem : null,
         gpuChain: st.gpuChain, nodeFrame: !!st.nf, ppSubs: st.ppSubs.slice(), ppTarget: st.ppRT || null, gpuUnsplit: st.gpuTemporal, // RenderPipeline split per eye (renderGpuChain)
+        topChain: st.postfx, nodeTexHook: st.ntHook === true, twins: st.twins.size, // the page's own top-level chain (v0.9.8: twins + node texture swaps)
       } : st.postfx ? {
         chainMirror: st.mirrorX === undefined ? null : st.mirrorX, mirrorCorr: st.mirrorCorr, // [as drawn, mirrored] (probeMirror)
         mirrorWhy: st.mirrorWhy, mirrorAsks: st.mirrorAsks,
@@ -506,7 +507,7 @@ function dxrThree(core) {
       // WebGPURenderer before init(): three forwards to renderAsync (r178-r181) or throws (r182+). Not
       // ours to count: the backend (WebGPU, or the WebGL2 fallback) is not decided yet.
       if (st.common && !ready(st)) return st.call('render', scene, camera);
-      if (st.common) { st.nestPersp = null; if (st.nf === undefined) hookNodeFrame(st); }
+      if (st.common) { st.nestPersp = null; if (st.nf === undefined) hookNodeFrame(st); hookNodeTextures(st); }
       st.stats.calls++;
       const target = st.call('getRenderTarget');
       const toScreen = target === null;
@@ -538,8 +539,11 @@ function dxrThree(core) {
             else { st.qualifyCam = camera; core.considerActivation(st); }
           } else if (st.common && st.nestPersp && (st.gpuChain || !st.sawPersp)) {
             gpuChainFrame(st, scene, camera); // WebGPURenderer + a RenderPipeline / PostProcessing chain
-          } else if (st.common && st.seedTask && !st.seedTask.direct) {
-            gpuPostfx(st, WHY_GPU_TOPCHAIN); // the page's own chain of top-level render() calls: flat, not split
+          } else if (st.common && st.seedTask && !st.seedTask.direct && st.ntHook !== true) {
+            // The page's own top-level chain on a WebGPURenderer whose node bindings cannot be read
+            // (hookNodeTextures did not take: three moved its private API): the screen quad would never
+            // be found, every frame drawn flat on a live canvas. Flat with the reason, as through v0.9.7.
+            gpuPostfx(st, WHY_GPU_TOPCHAIN);
           } else if (st.seedTask && !st.seedTask.direct) {
             // A post-processing frame: the scene went into a render target earlier in this task, and
             // this full-screen pass put the result on the screen. Qualify / flip on it, with the
@@ -652,8 +656,10 @@ function dxrThree(core) {
   //     on a mono page (hookNodeFrame + the size getters); the nested renders themselves see the store.
   // What cannot be split stays flat with the reason: a node that carries a history from frame to frame
   // (TRAA, TAAU, after-image, temporal denoise / reprojection: each eye would read the other eye's
-  // history) or that already makes its own stereo pair (Stereo / Anaglyph / ParallaxBarrier passes), a
-  // renderer without the node frame, and the page's own chain of top-level render() calls into targets.
+  // history) or that already makes its own stereo pair (Stereo / Anaglyph / ParallaxBarrier passes), and
+  // a renderer without the node frame. The page's own chain of top-level render() calls into targets
+  // takes the WebGL chain path since v0.9.8 (twins, the screen pass per eye, its node textures swapped:
+  // hookNodeTextures); WHY_GPU_TOPCHAIN is left for a renderer whose node bindings cannot be read.
   const WHY_GPU_TOPCHAIN = 'WebGPU post chain drawn as top-level render() calls into targets — not split (three.js RenderPipeline / pass() chains are)';
   const WHY_GPU_NOFRAME = 'WebGPU RenderPipeline — the renderer has no node frame to run the chain once per eye; left 2D';
   const GPU_UNSPLIT = new Set(['TRAANode', 'TAAUNode', 'AfterImageNode', 'RecurrentDenoiseNode', 'TemporalReprojectNode',
@@ -1505,6 +1511,40 @@ function dxrThree(core) {
     if (obj.overrideMaterial) mats.push(obj.overrideMaterial);
     return mats;
   }
+  // The texture nodes a node material samples, as three binds them (v0.9.8). A WebGPURenderer page's
+  // own chain of top-level render() calls ends in a node material (a TSL quad) whose textures are
+  // texture nodes, not the uniforms / map properties taintedSwaps reads on a WebGL material. TSL
+  // passes often reference them inside Fn bodies, which no walk of the node graph reaches; the built
+  // bindings list every one (NodeSampledTexture.textureNode). Collected from Nodes.getForRender,
+  // wrapped on the renderer's instance at its first top-level render(). A sampled clone
+  // (texNode.sample(uv)) forwards .value to its reference node, so setting it swaps the texture for
+  // every sample of that node, and three rebinds on the change (NodeSampledTexture.update).
+  // gpuNodeTex: false (test only): as if three had no getForRender to wrap, so a top-level chain stays flat.
+  const matTexNodes = new WeakMap();
+  function hookNodeTextures(st) {
+    if (st.ntHook !== undefined) return;
+    st.ntHook = false;
+    if (core.T.gpuNodeTex === false) return;
+    let nodes = null;
+    try { nodes = st.r._nodes; } catch (e) { nodes = null; }
+    if (!nodes || typeof nodes.getForRender !== 'function') return;
+    const f = nodes.getForRender;
+    nodes.getForRender = function (ro) {
+      const s = f.apply(this, arguments);
+      try {
+        const m = ro && ro.material;
+        if (m && s && s.bindings) {
+          let set = matTexNodes.get(m);
+          for (const g of s.bindings) for (const b of (g && g.bindings) || []) {
+            const n = b && b.textureNode;
+            if (n && n.isTextureNode) { if (!set) matTexNodes.set(m, (set = new Set())); set.add(n); }
+          }
+        }
+      } catch (e) { /* private API moved: no node swaps */ }
+      return s;
+    };
+    st.ntHook = true;
+  }
   // [holder, key, chain texture, its twin] for every chain texture the object's materials sample,
   // or null when there is none.
   function taintedSwaps(st, obj) {
@@ -1526,6 +1566,7 @@ function dxrThree(core) {
         }
       }
       for (const k of TEX_PROPS) hit(m, k, m[k]);
+      if (m.isNodeMaterial) { const set = matTexNodes.get(m); if (set) for (const n of set) hit(n, 'value', n.value); } // texture nodes (hookNodeTextures)
     }
     return out;
   }
@@ -1638,17 +1679,21 @@ function dxrThree(core) {
     const sw = taintedSwaps(st, scene);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
     const fi = frameInfo(st);
+    const cp = clearPathFor(st); // a WebGPURenderer's clear ignores the scissor (eyeBegin); null on WebGL
     let fr = null;
     try {
       fr = eyeFrame(fi, 0, fr);
       setEyeViewport(st, 0);
+      eyeBegin(st, 0, cp);
       st.call('render', scene, camera);
       setEyeViewport(st, 1);
+      eyeBegin(st, 1, cp);
       swapIn(sw);
       if (sm) sm.autoUpdate = false;
       fr = eyeFrame(fi, 1, fr);
       st.call('render', scene, camera);
     } finally {
+      eyeEnd(st);
       endFrame(fi, fr);
       swapOut(sw);
       if (sm) sm.autoUpdate = smAuto;
