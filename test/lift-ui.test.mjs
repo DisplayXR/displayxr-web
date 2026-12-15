@@ -197,7 +197,7 @@ test('chip auto-hide: holds are per reason — the waiting hold survives focus l
 });
 
 import { mock } from 'node:test';
-import { createChip, WAITING_LABEL } from '../js/lift/ui.js';
+import { createChip, FAILURE_LABELS, failureLabel, WAITING_LABEL } from '../js/lift/ui.js';
 
 /** The handful of DOM createChip touches: elements, classList, listeners, a document. */
 function chipDom() {
@@ -277,6 +277,48 @@ test('chip: while the converter is waiting the chip stays visible past the auto-
   assert.equal(shown(), true);
   mock.timers.tick(200);
   assert.equal(shown(), false, 'hides 2.5 s after READY');
+});
+
+test('chip: a converter that could not start — spinner stops, the reason is held visible, Explore hidden; waiting / READY clear it', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const { chip, label, shown, restore } = mountChip();
+  t.after(restore);
+  const [, bExplore, , , bExit] = chip.el.children;
+  chip.setWaiting(true);
+  chip.setState('live');
+  assert.equal(label.classList.contains('waiting'), true);
+  chip.setWaiting(false); // lift.js's order on setLiftState('unavailable', 'download')
+  chip.setFailure(failureLabel('download'));
+  assert.equal(label.textContent, FAILURE_LABELS.download);
+  assert.equal(label.classList.contains('waiting'), false, 'no spinner');
+  assert.equal(label.hidden, false);
+  assert.equal(bExplore.hidden, true);
+  assert.equal(bExit.hidden, false);
+  mock.timers.tick(60_000);
+  assert.equal(shown(), true, 'still visible a minute later');
+
+  chip.setWaiting(true); // a fresh attempt
+  chip.setFailure(null);
+  assert.equal(label.textContent, WAITING_LABEL);
+  mock.timers.tick(60_000);
+  assert.equal(shown(), true, 'the waiting hold took over');
+
+  chip.setWaiting(false);
+  chip.setFailure(failureLabel('timeout'));
+  assert.equal(label.textContent, FAILURE_LABELS.timeout);
+  chip.setFailure(null); // READY by itself
+  assert.equal(label.textContent, '3D');
+  assert.equal(bExplore.hidden, false);
+  assert.equal(chip.el.classList.contains('failed'), false);
+  mock.timers.tick(2600);
+  assert.equal(shown(), false, 'hides as usual again');
+});
+
+test('failureLabel: one text per reason, none without a reason, a general one for a reason this bundle does not know', () => {
+  assert.equal(new Set(['download', 'failed', 'timeout'].map(failureLabel)).size, 3);
+  for (const none of [undefined, null, '', 3]) assert.equal(failureLabel(none), null);
+  for (const odd of ['later', 'toString']) assert.match(failureLabel(odd), /^3D unavailable: /);
 });
 
 test('chip: a failed lift releases the waiting hold (the error chip then auto-hides)', (t) => {

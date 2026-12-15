@@ -24,7 +24,7 @@ The source is in [`tools/lift-builtin/`](../tools/lift-builtin/).
 | member | |
 |---|---|
 | `convertAt(x, y, mediaType, hint)` → `Promise<{ok, reason?, action?, mode?}>` | Resolves the media under the point with the SDK's `resolveMediaAt`, after mapping visual-viewport px to client px (`visualViewport.offsetLeft/Top`, `/ scale`) and preferring an element of `mediaType` (`'image'`\|`'video'`\|`'canvas'`). It **refuses** with a reason when there is no media at the point, the video has `mediaKeys` (EME), the image is not loaded, the pick is a `<canvas>` (`canvas-not-supported`), or the runtime has no converter (`converter-unavailable`). **Toggle**: if the element is already lifted, the lift is removed (`action:'removed'`). Up to `caps.maxStreams` conversions coexist (oldest evicted). Calls are serialised. The promise never rejects. |
-| `setLiftState(state)` | The browser's coarse state push (`waiting` \| `ready` \| `unavailable`); see *Waiting is not a failure*. |
+| `setLiftState(state, reason?)` | The browser's coarse state push (`waiting` \| `ready` \| `unavailable`), with a `reason` (`download` \| `failed` \| `timeout`) when a converter exists but could not start; see *Waiting is not a failure* and *When the converter cannot start*. |
 | `convertMain(mediaType = 'video', hint)` → same as `convertAt` | Converts this document's **main** video (or `'image'`) with no pick point, or toggles it back off. It is for a browser command that works where a page cancels `contextmenu` (bilibili), where an overlay makes Chromium's menu a page menu (iqiyi), or where the player sits in a frame. The main media is picked by `findMainMedia`: the document and its open shadow roots (nested, up to 4 deep), on-screen and content-sized, then playing first, a long or live stream (> 60 s) over a short clip such as an ad, then the largest on-screen area. Extra reason: `no-media-in-document`. A frame has its own `__dxrLift`, so the browser asks each frame. |
 | `mainMedia(mediaType = 'video')` → `{found, element?, area?, playing?, encrypted?, lifted?, duration?, noLift?}` | What `convertMain` would pick, without converting. It is flat JSON (strings, numbers, booleans) that the browser can read across the isolated-world boundary. `element` is the tag name and `duration` is in seconds (-1 = live, 0 = unknown). `noLift` is the page's "already 3D" hint (`'element'`, `'weaving'` or `null`; see below): rank such a frame after the others, never refuse it. The browser calls it in every frame, then `convertMain` in the frame with the largest playing result. |
 | `cancelAll()` | Removes every lift and restores the elements, then reports the count (0) to the browser — also when nothing was live. |
@@ -64,6 +64,24 @@ forwards it to each handle (`handle.setLiftState`, event `liftstatechange`). Onl
 the lift: the browser reports it when the runtime has no lift at all, or when an old runtime (lift
 spec ≤ 3, or one with no provider) has not come up within the browser's wait budget; a lift that never
 reached READY is then removed and the element is the page's own 2D element.
+
+**When the converter cannot start.** `setLiftState('unavailable', reason)` means there is a converter
+but it did not come up. The lift is **not** removed, whether or not it had been READY: the element is
+its own 2D picture, the spinner stops, and the chip stays visible with the reason and *Exit*.
+
+| `reason` | chip |
+|---|---|
+| `download` | 3D unavailable: the converter's model couldn't be downloaded |
+| `failed` | 3D unavailable: the converter failed to start |
+| `timeout` | 3D unavailable: the converter didn't start in time |
+| any other text | 3D unavailable: the converter didn't start |
+| none, or empty | no converter at all: the lift is removed, as above |
+
+A later `waiting` or `ready` clears the message and the lift carries on (a retry in the runtime can
+make it `ready` by itself). *Exit* removes the lift; converting again starts a new one, and the old
+`unavailable` is not applied to it: the browser's answer to the new request is the newer word. The
+same values arrive as `liftReason` in the `displayxr-lift://caps` JSON. The lift still counts as live
+in *Convert state* until it is removed.
 
 **The chip stays up while it waits.** In native mode the chip auto-hides 2.5 s after the last pointer
 activity over the element. While the label shows "Starting 3D…" (the state is `waiting` and the lift

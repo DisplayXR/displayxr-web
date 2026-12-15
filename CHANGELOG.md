@@ -7,6 +7,16 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `./lift` (preview tier): the chip says why 3D did not start
+
+- `handle.setLiftState('unavailable', reason)` with `download`, `failed` or `timeout`: the spinner
+  stops and the chip stays visible with the reason and *Exit*, until the next `waiting` or `ready`.
+  "Starting 3D…" used to spin with no end when the converter's model could not be downloaded.
+  New: `handle.liftReason`, `reason` on `liftstatechange`, `liftReason` in `liftCapabilities()`.
+  Without a reason nothing changes.
+- Built-in Convert: an `unavailable` from before the user asked is no longer applied to the new lift,
+  so Exit and Convert again really starts over.
+
 ## 1.67.0 — 2026-12-14
 
 ### Added — `./splat` (preview tier): named viewpoints, `views` in a `.sog`
