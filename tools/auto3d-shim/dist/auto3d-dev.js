@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.8 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.9 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -612,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.8'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.9'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -3892,7 +3892,7 @@ function dxrThree(core) {
       mainCam: null, lastScene: null, lastMono: null, qualifyCam: null,
       frame: { drew: false, ops: [] }, lastOps: null,
       monoOps: null, monoCur: null, monoOpen: false, idleOps: null, // the page's last MONO frame (draws before / between conversions)
-      postfx: false, seedTask: null, twins: new Map(), texTwin: new Map(), chainStereo: false,
+      postfx: false, seedTask: null, lateSeed: null, twins: new Map(), texTwin: new Map(), chainStereo: false,
       viewOk: false, viewJitter: false, seedMiss: null, missLogged: null,
       viewHist: [], viewSteps: 0, viewWait: null, // the view at the end of each frame (viewTrend)
       mirrorX: undefined, mirrorCorr: null, mirrorNext: 0, mirrorGiveUp: null, mirrorWhy: null, mirrorAsks: 0,
@@ -4066,7 +4066,13 @@ function dxrThree(core) {
           }
           if (st.twins.has(target) || taintedSwaps(st, scene)) return renderIntoChain(st, scene, camera, target, false);
         }
-        return st.call('render', scene, camera); // shadow / picking / other targets: untouched, mono
+        if (!st.postfx && !(st.common && st.gpuChain) && isSeed(st, target, camera)) {
+          const before = drawnSoFar(st);
+          const out = st.call('render', scene, camera);
+          noteLateSeed(st, scene, camera, target, drawnSince(st, before));
+          return out;
+        }
+        return st.call('render', scene, camera);
       }
       st.frame.drew = true;
       if (st.gpuChain && st.chainQuads.has(scene)) {
@@ -4089,7 +4095,7 @@ function dxrThree(core) {
         const why = gpuChainWhy(st);
         if (why) { gpuPostfx(st, why); core.stand(st, why); }
         else { st.gpuChain = true; st.chainQuads.add(scene); st.chainOp = [scene, camera]; }
-      }
+      } else if (!stereo && st.lateSeed && !st.postfx && !st.frame.main) lateChain(st, scene, camera);
       return out;
     });
     if (st.common) {
@@ -4495,6 +4501,7 @@ function dxrThree(core) {
     core.drew(st);
   }
   function replay(st, ops) {
+    if (opsFreed(st, ops)) { st.lastOps = null; return; } // its sources are gone: the page's next draw is the repaint
     const prevRT = st.call('getRenderTarget');
     if (prevRT !== null) st.call('setRenderTarget', null);
     let drew = false;
@@ -4558,6 +4565,19 @@ function dxrThree(core) {
       clearTimeout(st.viewWait);
       st.viewWait = setTimeout(() => { if (!st.viewOk && !st.viewJitter) viewReady(st, sd); }, 1000);
     });
+  }
+  function noteLateSeed(st, scene, camera, rt, drawn) {
+    const prev = st.lateSeed;
+    const main = !prev || drawn > prev.main.drawn ? { scene, camera, rt, drawn } : prev.main;
+    st.lateSeed = { n: prev ? prev.n + 1 : 1, main };
+    if (!prev) queueMicrotask(() => { st.lateSeed = null; });
+  }
+  function lateChain(st, pass, passCam) {
+    if (st.common && st.ntHook !== true) { gpuPostfx(st, WHY_GPU_TOPCHAIN); core.stand(st, WHY_GPU_TOPCHAIN); return; }
+    if (st.mirrorX === undefined) probeMirror(st, st.lateSeed, pass, passCam);
+    if (st.mirrorX === undefined) return; // not known yet (a blank frame): flat until it is
+    st.postfx = true;
+    info(`${desc(st.canvas)}: the page switched its post chain on while converted; split per eye from the next frame on`);
   }
   function viewReady(st, sd) {
     st.viewOk = true;
@@ -4760,6 +4780,24 @@ function dxrThree(core) {
       return s;
     };
     st.ntHook = true;
+  }
+  function opsFreed(st, ops) {
+    const props = st.r.properties;
+    if (st.common || !props || typeof props.has !== 'function' || core.T.replayFreed === true) return false;
+    const gone = (x) => !!x && x.isTexture && (x.isRenderTargetTexture || x.isDepthTexture) && !props.has(x);
+    for (const op of ops) {
+      if (op[0] !== 'render' || op[3]) continue; // the scene by the page camera: not a pass over targets
+      const mats = passMaterials(op[1]);
+      if (!mats) continue;
+      for (const m of mats) {
+        for (const k in m.uniforms || {}) {
+          const v = m.uniforms[k] && m.uniforms[k].value;
+          if (Array.isArray(v) ? v.some(gone) : gone(v)) return true;
+        }
+        for (const k of TEX_PROPS) if (gone(m[k])) return true;
+      }
+    }
+    return false;
   }
   function taintedSwaps(st, obj) {
     if (!st.texTwin.size) return null;
