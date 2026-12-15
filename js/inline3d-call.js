@@ -100,6 +100,7 @@ import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEA
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
 import { openMic } from './camera/capture.js';
 import { openCamera, addCameraView, isStereoCamera } from './inline3d-camera.js';
+import { createFrameGate } from './camera/frame-gate.js';
 import { FORMAT_SETTLE_MS, frameFormat, isPairOfEye, pairAspect } from './camera/pair-format.js';
 import { drawQr } from './call/qr.js';
 import * as qrMod from './call/qr.js';
@@ -1792,12 +1793,13 @@ function sizeFlat(canvas) {
  * Paint one eye (sbs) or the whole frame (mono) of `video` FLAT into `canvas`, cropped to cover.
  * `mirror` flips it (the self view). `eyeHalf` 0/1 picks the eye of an SBS frame; null = mono.
  */
-function paintFlat(canvas, video, { eyeHalf = null, mirror = false } = {}) {
+function paintFlat(canvas, video, { eyeHalf = null, mirror = false, gate = null } = {}) {
   if (!sizeFlat(canvas)) return;
   const g = canvas.getContext('2d');
   const W = video.videoWidth;
   const H = video.videoHeight;
   if (!W || !H || (video.readyState || 0) < 2) return;
+  if (gate && !gate.due(canvas, `${W}x${H}:${canvas.width}x${canvas.height}:${eyeHalf}`)) return;
   const eyeW = eyeHalf === null ? W : W / 2;
   const r = wire.eyeCropRect(eyeW, H, canvas.width / canvas.height, 0, 0);
   g.save();
@@ -1869,6 +1871,7 @@ class Tile {
     this.video.addEventListener('playing', () => this._maybeRoute());
     this.video.addEventListener('loadeddata', () => this._maybeRoute());
     this.video.addEventListener('resize', () => this._onFrameSize());
+    this._gate = createFrameGate(this.video);
     this._pair = null; // the pair's aspect, from a side-by-side hello (or its first frame)
     this.formatTimer = 0;
     this.canvas = el('canvas');
@@ -2203,6 +2206,7 @@ class Tile {
   _registerWoven() {
     const call = this.call;
     if (!this.convCanvas) this.convCanvas = document.createElement('canvas');
+    this._gate.reset();
     this._paintConv(); // the first frame exists before the layer does
     show(this.cover, true);
     // tileCover 'auto': the core's rect cover takes over after the first join, across every later
@@ -2370,8 +2374,8 @@ class Tile {
     if (this.route !== 'woven-sbs') this.cursor?.idle(); // only a woven pair has depth to measure
     if (this.route === 'woven-sbs') this._paintConv();
     else if (this.route === 'lifted') {
-      if (!this.liftLive) paintFlat(this.canvas, this.video); // flat until lift is showing
-    } else paintFlat(this.canvas, this.video, { eyeHalf: this.route === 'flat-left' ? 0 : null });
+      if (!this.liftLive) paintFlat(this.canvas, this.video, { gate: this._gate }); // flat until lift is showing
+    } else paintFlat(this.canvas, this.video, { eyeHalf: this.route === 'flat-left' ? 0 : null, gate: this._gate });
   }
 
   /** The convergence-shifted pair, into the canvas the wall repaints the tile from. */
@@ -2402,6 +2406,7 @@ class Tile {
       if (hover || (auto && frac === null)) this._sampleDisparity(v, W, H, hover);
     }
     const shift = this.conv.step(eyeW);
+    if (!this._gate.due(c, `${W}x${H}:${outW}x${outH}`, hover, shift)) return;
     const g = c.getContext('2d');
     const rects = [0, 1].map((eye) => wire.eyeCropRect(eyeW, H, A, shift, eye));
     drawSamePicture(v, () => {
@@ -2485,6 +2490,7 @@ class Tile {
 
   destroy() {
     this.destroyed = true;
+    this._gate.stop();
     this.autoGen++;
     this.cursor?.dispose();
     this.cursor = null;

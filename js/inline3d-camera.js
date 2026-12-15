@@ -40,6 +40,7 @@ import { openCamera as openDevice } from './camera/capture.js';
 import { boxAspect, eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
 import { createConvergence } from './camera/converge.js';
+import { createFrameGate } from './camera/frame-gate.js';
 import { lumaFromRgba, createDisparityTrack, createFocusTracker } from './camera/disparity.js';
 import { resolvePairCursorOption } from './inline3d-cursor-option.js';
 import { buildStereoXmp, jpegWithXmp, webmWithTags, stereoTagEntries, readJpegStereoMeta, readWebmStereoMeta, parseStereoXmp, readJpegXmp } from './camera/metadata.js';
@@ -617,6 +618,7 @@ class CameraView {
     this.rectCover = o.rectCover;
     this.autoConverge = !!o.autoConverge;
     this.conv = createConvergence();
+    this._gate = createFrameGate(cam.video); // copy the video only when there is something new to copy
     this.conv.depth = 0;
     this.setDepth(o.depth);
     this.route = null;
@@ -795,6 +797,7 @@ class CameraView {
       this.buffer.width = 0;
       this.buffer.height = 0;
     }
+    this._gate.reset();
     this._paintWoven(); // the first frame exists before the layer does
     const handle = this.rectCover === undefined ? this.wall.addImage(this.canvas, this.buffer) : this.wall.addImage(this.canvas, this.buffer, { rectCover: this.rectCover });
     this.handle = handle;
@@ -885,6 +888,7 @@ class CameraView {
     const W = v.videoWidth;
     const H = v.videoHeight;
     if (!W || !H || (v.readyState || 0) < 2) return;
+    if (!this._gate.due(this.canvas, `${W}x${H}:${this.canvas.width}x${this.canvas.height}:${this.route}:${this.mirror}`)) return;
     const g = this.canvas.getContext('2d');
     const eyeW = this.route === 'flat-left' ? W / 2 : W;
     const r = eyeCropRect(eyeW, H, this.canvas.width / this.canvas.height, 0, 0);
@@ -919,6 +923,7 @@ class CameraView {
     const hover = !!(this.cursor && this.cursor.hovering);
     if ((this.autoConverge && !this._convFeed) || hover) this._sample(v, hover);
     const shift = this.conv.step(eyeW);
+    if (!this._gate.due(c, `${W}x${H}:${outW}x${outH}:${this.mirror}`, hover, shift)) return;
     const g = c.getContext('2d');
     drawSamePicture(v, () => {
       if (this.mirror) {
@@ -977,6 +982,7 @@ class CameraView {
   remove() {
     if (this.removed) return;
     this.removed = true;
+    this._gate.stop();
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = 0;
     clearTimeout(this._layerTimer);
