@@ -67,6 +67,8 @@ export function parseNativeCaps(json) {
   const state = ['ready', 'activating', 'unavailable'].includes(j.state) ? j.state : j.native ? 'ready' : 'unavailable';
   const liftState = LIFT_STATES.includes(j.liftState) ? j.liftState : state === 'activating' ? 'waiting' : state;
   const out = { native: j.native === true && liftState !== 'unavailable', state, liftState };
+  // Why a converter that exists is `unavailable`: download | failed | timeout (absent = no converter).
+  if (liftState === 'unavailable' && typeof j.liftReason === 'string' && j.liftReason) out.liftReason = j.liftReason;
   if (typeof j.provider === 'string' && j.provider) out.provider = j.provider;
   out.modes = Array.isArray(j.modes) ? j.modes.filter((m) => MODES.has(m)) : [];
   if (Number.isFinite(j.maxStreams) && j.maxStreams >= 0) out.maxStreams = Math.floor(j.maxStreams);

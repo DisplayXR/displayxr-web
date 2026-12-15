@@ -13,7 +13,8 @@
 // move/press, so the picture stays clean while it is viewed. While the browser's converter is
 // still warming ("Starting 3D…" + spinner) the chip is held visible: the conversion was asked for
 // and nothing is converted yet, so the chip is the only sign that it is coming. The hold ends when
-// the converter is READY or the lift fails; the quiet-period countdown starts only then.
+// the converter is READY or the lift fails; the quiet-period countdown starts only then. When the
+// converter could not start (setFailure) the spinner is replaced by the reason, held the same way.
 
 const CSS = `
 .chip{position:absolute;top:8px;right:8px;display:flex;gap:4px;align-items:center;
@@ -29,6 +30,9 @@ const CSS = `
   transition:opacity .15s ease,visibility 0s linear .15s}
 .label{white-space:nowrap;padding-right:4px;font-variant-numeric:tabular-nums}
 .label[hidden]{display:none}
+/* The failure message is a sentence: on a small picture it wraps instead of running off it. */
+.chip.failed{box-sizing:border-box;max-width:calc(100% - 16px);border-radius:15px}
+.chip.failed .label{white-space:normal;line-height:1.3}
 .label.waiting::before,.label.busy::before{content:"";display:inline-block;width:9px;height:9px;margin-right:6px;
   vertical-align:-1px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;
   animation:dxrspin .8s linear infinite}
@@ -43,6 +47,23 @@ button[disabled]{opacity:.6;cursor:progress}
 
 /** The chip's label while a native lift waits for the runtime's converter (2D source shown). */
 export const WAITING_LABEL = 'Starting 3D…';
+
+/**
+ * Why a conversion the user asked for is not coming, by the browser's `liftReason`:
+ * `download` (the converter's model could not be downloaded) | `failed` (the converter failed) |
+ * `timeout` (it did not start in time).
+ */
+export const FAILURE_LABELS = Object.freeze({
+  download: "3D unavailable: the converter's model couldn't be downloaded",
+  failed: '3D unavailable: the converter failed to start',
+  timeout: "3D unavailable: the converter didn't start in time",
+});
+
+/** The chip's message for a reason: null without one, and a general one for a reason newer than this bundle. */
+export function failureLabel(reason) {
+  if (typeof reason !== 'string' || !reason) return null;
+  return Object.hasOwn(FAILURE_LABELS, reason) ? FAILURE_LABELS[reason] : "3D unavailable: the converter didn't start";
+}
 
 const LABELS = {
   idle: '3D',
@@ -301,7 +322,7 @@ export function createAutoHide(o) {
 export function chipLayout(state, o) {
   const busy = state === 'loading' || state === 'freezing' || state === 'lifting';
   const still = o.kind === 'still';
-  const wait = !!o.waiting && state === 'live';
+  const wait = (!!o.waiting || !!o.failed) && state === 'live'; // no 3D yet, or none coming: the label says which
   const slot = !still && state === 'live' && !wait;
   return {
     label: still ? busy || state === 'error' || wait : true,
@@ -357,17 +378,20 @@ export function createChip(root, actions, opts = {}) {
   let saving = false;
   let note = null; // a provider's own status ("Lifting with SHARP… 7s"), shown instead of the % while busy
   let waiting = false; // native: the browser's converter is not READY yet (2D source + spinner)
+  let failure = null; // native: why the converter did not start (failureLabel), until it waits or is READY again
   let canExplore = actions.canExplore !== false; // a converter that makes Gaussians exists
   let flash = null; // a short message on the label (an explore that failed), cleared by a timer
   let flashTimer = 0;
   const render = () => {
     const base = LABELS[state] ?? '3D';
     const busy = state === 'loading' || state === 'freezing' || state === 'lifting';
-    const wait = waiting && state === 'live';
-    label.textContent = wait ? WAITING_LABEL : busy && note ? note : busy && progress != null ? `${base} ${Math.round(progress * 100)}%` : busy ? `${base}…` : flash || base;
+    const failed = !!failure && state === 'live';
+    const wait = waiting && !failed && state === 'live';
+    label.textContent = failed ? failure : wait ? WAITING_LABEL : busy && note ? note : busy && progress != null ? `${base} ${Math.round(progress * 100)}%` : busy ? `${base}…` : flash || base;
     label.classList.toggle('waiting', wait);
+    chip.classList.toggle('failed', failed);
     label.classList.toggle('busy', busy && !wait); // the same spinner while a scene is generated
-    const L = chipLayout(state, { kind: actions.kind, canDownload: !!actions.onDownload, waiting, canExplore });
+    const L = chipLayout(state, { kind: actions.kind, canDownload: !!actions.onDownload, waiting, failed, canExplore });
     label.hidden = !L.label;
     bExplore.hidden = !L.explore;
     bSog.hidden = !L.sog;
@@ -505,11 +529,11 @@ export function createChip(root, actions, opts = {}) {
     auto.poke(); // visible at mount, hides after the first quiet period
   }
   // The waiting hold: pinned visible exactly while the label shows "Starting 3D…" (waiting AND
-  // live), released on READY (setWaiting(false)), on failure (state 'error') or on any other state.
+  // live) or the reason it did not start (setFailure), released on READY (setWaiting(false)), on failure (state 'error') or on any other state.
   // Only a change is applied, so a render never re-shows a chip the user let hide.
   let waitHeld = false;
   const syncWaitHold = () => {
-    const want = waiting && state === 'live';
+    const want = (waiting || !!failure) && state === 'live';
     if (want === waitHeld) return;
     waitHeld = want;
     if (auto.enabled) auto.hold(want, 'waiting');
@@ -542,6 +566,17 @@ export function createChip(root, actions, opts = {}) {
       render();
       if (auto.enabled) auto.poke();
       syncWaitHold();
+    },
+    /** Native: why the converter did not start (failureLabel's text), held visible in place of the
+     *  spinner; null clears it. */
+    setFailure(text) {
+      const v = text ? String(text) : null;
+      if (v === failure) return;
+      failure = v;
+      render();
+      if (auto.enabled) auto.poke();
+      syncWaitHold();
+      if (opts.corner) placeSoon(); // the chip's width changed under it: test its corner again
     },
     /** Whether a converter that makes Gaussians exists: and works: Explore is shown only then. */
     setCanExplore(on) {

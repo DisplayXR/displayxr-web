@@ -158,10 +158,12 @@ export interface LiftHandle {
   readonly caps: LiftCapabilities | null;
   /** Native only: the browser's coarse lift state (`waiting` = the element's 2D frame + a spinner until the converter is READY); null without a runtime converter. */
   readonly liftState: 'waiting' | 'ready' | 'unavailable' | null;
+  /** Native only: why `liftState` is `unavailable`, when the browser says: `download` (the converter's model could not be downloaded), `failed` (the converter failed), `timeout` (it did not start in time). More values may come. Null otherwise. */
+  readonly liftReason: string | null;
   /** True when Explore can run: the runtime can make Gaussians now (caps list `gaussians`, and the task's own state, when reported, is usable) or the page passed a lift provider. The chip shows Explore only then; explore() without it emits a non-fatal 'error' and does nothing else. After a failed explore the converter's live state is re-read: still ready keeps Explore, failed hides it until the browser reports it ready again. A browser that reports no state hides it for 60 s. */
   readonly canExplore: boolean;
-  /** Native only: the browser reports a new coarse lift state. No-op without a runtime converter. Calling it again with 'ready' while already ready means the converter set changed: the handle re-reads the caps and shows or hides Explore (canExplore), with no 'liftstatechange' event. */
-  setLiftState(s: 'waiting' | 'ready' | 'unavailable'): void;
+  /** Native only: the browser reports a new coarse lift state. No-op without a runtime converter. Calling it again with 'ready' while already ready means the converter set changed: the handle re-reads the caps and shows or hides Explore (canExplore), with no 'liftstatechange' event. With 'unavailable', `reason` (see liftReason) makes the chip stay and say why until the next 'waiting' or 'ready'. */
+  setLiftState(s: 'waiting' | 'ready' | 'unavailable', reason?: string): void;
   /** Native live: `dxr-lift-priority`. Returns false for an unknown value. */
   setPriority(p: LiftPriority): boolean;
   readonly priority: LiftPriority;
@@ -169,7 +171,7 @@ export interface LiftHandle {
   readonly stats: LiftStats;
   on(type: 'statechange', cb: (d: { state: LiftState; from: LiftState; reason: string }) => void): () => void;
   on(type: 'progress', cb: (d: LiftProgress) => void): () => void;
-  on(type: 'liftstatechange', cb: (d: { liftState: 'waiting' | 'ready' | 'unavailable' }) => void): () => void;
+  on(type: 'liftstatechange', cb: (d: { liftState: 'waiting' | 'ready' | 'unavailable'; reason?: string }) => void): () => void;
   on(type: 'error', cb: (d: { error: unknown; fatal: boolean; phase?: string }) => void): () => void;
   off(type: string, cb: (...a: any[]) => void): void;
   /** Freeze the current frame and lift it (a video pauses). No-op outside `live`. */
@@ -396,6 +398,8 @@ export interface LiftCapabilities {
    * the page's own 2D element; `lift()` rejects).
    */
   liftState?: 'waiting' | 'ready' | 'unavailable';
+  /** With `unavailable`, when a converter exists but could not start: `download`, `failed` or `timeout`. Absent = no converter. */
+  liftReason?: string;
   /**
    * The Gaussians converter's own readiness, when the browser reports it (`modes` lists
    * `gaussians` whenever one is installed, ready or not). `failed` greys Explore out; any other

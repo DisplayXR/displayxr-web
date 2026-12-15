@@ -104,6 +104,12 @@ test('liftCapabilities outside the browser: fetch rejects → native:false', asy
   assert.equal(c.provider, undefined);
 });
 
+test('parseNativeCaps: liftReason is kept only with unavailable', () => {
+  assert.equal(parseNativeCaps({ ...CAPS, liftState: 'unavailable', liftReason: 'download' }).liftReason, 'download');
+  assert.equal('liftReason' in parseNativeCaps({ ...CAPS, liftState: 'waiting', liftReason: 'download' }), false);
+  assert.equal('liftReason' in parseNativeCaps({ ...CAPS, liftState: 'unavailable', liftReason: '' }), false);
+});
+
 test('liftCapabilities: an unavailable module or a non-OK answer is not native; an abort is not cached', async () => {
   let c = await liftCapabilities({ fetch: browserFetch({ [NATIVE_CAPS_URL]: () => jsonResponse({ ...CAPS, state: 'unavailable' }) }), navigator: noGpu });
   assert.equal(c.native, false);

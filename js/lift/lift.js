@@ -27,7 +27,7 @@
 import { createInline3D } from '../inline3d.js';
 import { createLiftMachine, STATES, resolveLiftMode } from './state.js';
 import { mountCanvas, resolveMediaAt, findMediaInParentsAndSiblings, mediaSize } from './placement.js';
-import { WAITING_LABEL, createChip, shieldInput } from './ui.js';
+import { WAITING_LABEL, failureLabel, createChip, shieldInput } from './ui.js';
 import {
   gaussiansAvailable, liftCapabilities, ensureNativeProviders, createNativeLiveAttrs, defaultLiftProviderFor, normalizePriority, NativeLiftError } from './native.js';
 import { getRegistry } from './providers/registry.js';
@@ -1051,6 +1051,7 @@ export async function lift(element, opts = {}) {
   // switch to the in-page converter; the browser pushes state changes (setLiftState) and lifts the
   // element by itself once its module is READY.
   let liftState = native ? (caps && caps.liftState) || (caps && caps.state === 'activating' ? 'waiting' : 'ready') : null;
+  let liftReason = null; // why it went `unavailable`, when the browser says
   if (chip && chip.setWaiting) chip.setWaiting(liftState === 'waiting');
 
   /** @type {LiftHandle} */
@@ -1072,21 +1073,30 @@ export async function lift(element, opts = {}) {
     get liftState() {
       return liftState;
     },
+    /** Native only: with `unavailable`, the browser's reason (`download | failed | timeout`); else null. */
+    get liftReason() {
+      return liftReason;
+    },
     /**
      * Native only: the browser's coarse lift state changed (`waiting | ready | unavailable`). While
-     * `waiting` the chip shows a spinner over the element's own 2D frame. No-op on the web path.
+     * `waiting` the chip shows a spinner over the element's own 2D frame. `unavailable` with a
+     * `reason` (`download | failed | timeout`): the chip stays and says why, until the next `waiting`
+     * or `ready`. No-op on the web path.
      */
-    setLiftState(s) {
+    setLiftState(s, reason) {
       if (!native || !['waiting', 'ready', 'unavailable'].includes(s)) return;
       // A repeated 'ready' is the browser saying its converter set changed while the coarse state
       // stayed ready (one turned on or off): re-read whether Explore can run, nothing else (web#341).
-      if (s === liftState) {
+      const why = s === 'unavailable' && typeof reason === 'string' && reason ? reason : null;
+      if (s === liftState && why === liftReason) {
         if (s === 'ready') refreshExploreCaps().catch(() => {});
         return;
       }
       liftState = s;
+      liftReason = why;
       if (chip && chip.setWaiting) chip.setWaiting(s === 'waiting');
-      emit('liftstatechange', { liftState: s });
+      if (chip && chip.setFailure) chip.setFailure(failureLabel(why));
+      emit('liftstatechange', { liftState: s, ...(why ? { reason: why } : {}) });
       // The converter set may have changed (one turned on or off): re-read whether Explore can run.
       if (s === 'ready') refreshExploreCaps().catch(() => {});
     },

@@ -40,8 +40,10 @@
 // `waiting | ready | unavailable`. `waiting` is a reason to WAIT — the element keeps its own 2D frame
 // and the chip shows a spinner; the browser lifts it by itself once its converter is READY. Only
 // `unavailable` ends the lift: the element stays the page's own 2D element. The browser pushes every
-// change with `__dxrLift.setLiftState(s)`; when it goes `unavailable` (an old runtime whose module
-// never came up) a lift that never reached READY is removed.
+// change with `__dxrLift.setLiftState(s, reason)`. `unavailable` without a reason = no converter at
+// all (an old runtime whose module never came up): a lift that never reached READY is removed. With a
+// reason (`download | failed | timeout`: the converter is there but could not start) the lift and its
+// chip stay, the chip says why, and a later `waiting` or `ready` carries on from there.
 //
 // Test hook: `globalThis.__dxrLiftConfig = { schemeMap: { 'displayxr-lift://': 'http://…/' }, workers:
 // 'worker'|'main-thread', lift: <stand-in for lift()> }` set BEFORE the bundle runs rewrites those
@@ -209,6 +211,9 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
 
   /** The browser's last pushed coarse state (null until the first push). */
   let pushedState = null;
+  /** The reason that came with it ('' = none), and how many pushes there have been. */
+  let pushedReason = '';
+  let pushes = 0;
   /** element → true once its lift has seen READY. */
   const sawReady = new WeakMap();
 
@@ -221,7 +226,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     return decideLift(caps, hint);
   }
 
-  async function convert(x, y, mediaType, hint) {
+  async function convert(x, y, mediaType, hint, asked) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return { ok: false, reason: 'bad-point' };
     if (mediaType && !TAGS[mediaType]) return { ok: false, reason: 'bad-media-type' };
     const [cx, cy] = toClient(x, y);
@@ -240,11 +245,11 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     // Only 'live' is taken from the browser: a still the browser converts in place (see LIVE
     // STILLS above). Anything else keeps lift()'s defaults (video live, picture explore).
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
-    return liftElement(el, await decide(hint), mode);
+    return liftElement(el, await decide(hint), mode, asked);
   }
 
   /** Convert the document's main video (no pick point), or turn it back if it is already converted. */
-  async function convertMain(mediaType, hint) {
+  async function convertMain(mediaType, hint, asked) {
     if (mediaType && mediaType !== 'video' && mediaType !== 'image') return { ok: false, reason: 'bad-media-type' };
     const el = findMainMedia(mediaType || 'video', document);
     if (!el) return { ok: false, reason: 'no-media-in-document' };
@@ -257,7 +262,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     if (el.tagName === 'IMG' && !(el.complete && el.naturalWidth > 0)) return { ok: false, reason: 'image-not-loaded' };
     warnNoLift(el);
     const mode = hint && typeof hint === 'object' && hint.mode === 'live' ? 'live' : undefined;
-    const r = await liftElement(el, await decide(hint), mode);
+    const r = await liftElement(el, await decide(hint), mode, asked);
     if (r.ok && el.tagName === 'VIDEO') {
       stopFollow();
       follow = { type: mediaType || 'video', mode, hint, el };
@@ -265,7 +270,8 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     return r;
   }
 
-  async function liftElement(el, caps, mode) {
+  /** `asked`: the push count when the user asked (omitted by the follower, whose hint is an old one). */
+  async function liftElement(el, caps, mode, asked = -1) {
     lastCaps = caps;
     // The runtime's converter takes the element — while it warms too. When it does not (`unavailable`:
     // no converter in the runtime), there is no in-page path: the element stays the page's own 2D.
@@ -288,7 +294,10 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     }
     lifts.set(el, h);
     // A push that arrived while lift() was being set up wins over the pick-time answer.
-    if (pushedState && pushedState !== h.liftState && h.setLiftState) h.setLiftState(pushedState);
+    // Not an `unavailable` from BEFORE the user asked: asking again makes the browser start a fresh
+    // attempt, and its answer (`waiting`) is the newer one.
+    const stale = pushedState === 'unavailable' && pushes === asked;
+    if (pushedState && !stale && pushedState !== h.liftState && h.setLiftState) h.setLiftState(pushedState, pushedReason);
     if (h.liftState === 'ready') sawReady.set(el, true);
     report(); // established: the browser's tab state is "converting" from now on
     h.on('statechange', ({ state, reason }) => {
@@ -309,17 +318,23 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
   }
 
   /** The browser's state push (OnLiftTaskStateChanged, forwarded to the lift world). */
-  function onLiftState(s) {
+  function onLiftState(s, reason) {
     if (!LIFT_STATES.includes(s)) return;
+    const why = s === 'unavailable' && typeof reason === 'string' ? reason : '';
+    const news = s !== pushedState || why !== pushedReason;
     pushedState = s;
+    pushedReason = why;
+    pushes++;
     const drop = [];
     for (const [el, h] of lifts) {
-      if (h.setLiftState) h.setLiftState(s);
+      if (h.setLiftState) h.setLiftState(s, why);
       if (s === 'ready') sawReady.set(el, true);
       // Unavailable = this runtime will not convert (an old runtime whose module never came up, or
       // none at all): a lift that never saw READY ends here, and the element is the page's own 2D.
-      else if (s === 'unavailable' && !sawReady.get(el)) drop.push(el);
+      // With a reason the converter exists but could not start: the lift stays and its chip says why.
+      else if (s === 'unavailable' && !why && !sawReady.get(el)) drop.push(el);
     }
+    if (why && news && lifts.size) console.warn(`[DisplayXR lift] the converter could not start (${why}); left as 2D`);
     for (const el of drop) {
       removeHandle(el);
       console.warn('[DisplayXR lift] the runtime has no converter for this element; left as 2D');
@@ -337,7 +352,8 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
      * converted. Calls are serialised. Resolves {ok, reason?, action?}; never rejects.
      */
     convertAt(x, y, mediaType, hint) {
-      const p = chain.then(() => convert(+x, +y, mediaType, hint)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
+      const asked = pushes;
+      const p = chain.then(() => convert(+x, +y, mediaType, hint, asked)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
       chain = p;
       return p;
     },
@@ -348,7 +364,8 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
      * own __dxrLift: the browser asks each frame's mainMedia() and calls convertMain in the winner.
      */
     convertMain(mediaType, hint) {
-      const p = chain.then(() => convertMain(mediaType, hint)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
+      const asked = pushes;
+      const p = chain.then(() => convertMain(mediaType, hint, asked)).catch((e) => ({ ok: false, reason: 'internal: ' + ((e && e.message) || e) }));
       chain = p;
       return p;
     },
@@ -367,10 +384,12 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
     },
     /**
      * The browser's coarse lift state changed: 'waiting' | 'ready' | 'unavailable'. Called by the
-     * browser only (it runs in the lift world, which page script cannot reach).
+     * browser only (it runs in the lift world, which page script cannot reach). `reason`, only with
+     * 'unavailable': 'download' | 'failed' | 'timeout' = the converter could not start, and the chip
+     * says so; none = there is no converter.
      */
-    setLiftState(s) {
-      onLiftState(String(s));
+    setLiftState(s, reason) {
+      onLiftState(String(s), reason);
     },
     /** Remove every lift in this document (elements are restored). */
     cancelAll() {
@@ -385,6 +404,7 @@ const VERSION = typeof __DXR_LIFT_VERSION__ === 'string' ? __DXR_LIFT_VERSION__ 
         workers: { ...workerState },
         caps: lastCaps ? { ...lastCaps } : null,
         liftState: pushedState,
+        liftReason: pushedReason || null,
         lifts: [...lifts.entries()].map(([el, h]) => ({ element: el.tagName.toLowerCase(), state: h.state, woven: !!h.woven, native: !!h.native, stats: { ...h.stats } })),
       };
     },
