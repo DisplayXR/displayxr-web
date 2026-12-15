@@ -278,7 +278,7 @@ export class MeshTransport {
   _moveRelay(rec) {
     const pc = rec.pc;
     if (!pc || rec.state !== 'connected') return; // the recovery ladder has it
-    if (pc.signalingState !== 'stable') {
+    if (rec.offering || pc.signalingState !== 'stable') {
       rec.renegotiate = true;
       rec.iceAgain = true;
       return;
@@ -338,6 +338,7 @@ export class MeshTransport {
       contentStream: null,
       renegotiate: false,
       iceAgain: false, // the renegotiation that is waiting must be an ICE restart
+      offering: null, // the connection an offer is being made on: not yet in its signalingState
       holding: false, // an offer waits for fresh relay credentials: its candidates wait too
       attempts: 0,
       iceRestarted: false,
@@ -364,6 +365,7 @@ export class MeshTransport {
     rec.stream = null; // a new connection's tracks arrive in a new stream (a fresh srcObject)
     rec.renegotiate = false;
     rec.iceAgain = false;
+    rec.offering = null;
     rec.holding = false;
     if (rec.contentStream) {
       rec.contentStream = null;
@@ -413,13 +415,18 @@ export class MeshTransport {
 
   async _offer(rec, { iceRestart = false } = {}) {
     const pc = rec.pc;
-    if ((iceRestart || !pc.localDescription) && this._iceStale()) {
-      await this._renewIce();
-      if (rec.pc !== pc) return;
+    rec.offering = pc;
+    try {
+      if ((iceRestart || !pc.localDescription) && this._iceStale()) {
+        await this._renewIce();
+        if (rec.pc !== pc) return;
+      }
+      const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+      if (!this._canPreferCodecs) offer.sdp = preferVideoCodecs(offer.sdp);
+      await pc.setLocalDescription(offer);
+    } finally {
+      if (rec.offering === pc) rec.offering = null;
     }
-    const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-    if (!this._canPreferCodecs) offer.sdp = preferVideoCodecs(offer.sdp);
-    await pc.setLocalDescription(offer);
     this._signal(rec, { kind: 'offer', sdp: pc.localDescription.sdp });
   }
 
@@ -582,7 +589,7 @@ export class MeshTransport {
     if (this._contentTransceiver(pc)) return true;
     this._addContent(rec, pc);
     this.log('content-transceiver', { peer: rec.id, gen: rec.gen });
-    if (pc.signalingState === 'stable') this._offer(rec).catch((err) => this.log('offer-error', { peer: rec.id, err: String(err) }));
+    if (!rec.offering && pc.signalingState === 'stable') this._offer(rec).catch((err) => this.log('offer-error', { peer: rec.id, err: String(err) }));
     else rec.renegotiate = true;
     return true;
   }

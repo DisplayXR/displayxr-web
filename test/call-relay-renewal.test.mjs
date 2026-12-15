@@ -155,6 +155,20 @@ test('the offerer answers `ice` with a restart; while an offer is out it waits f
   assert.equal(pc.offers.at(-1).iceRestart, true);
 });
 
+test('both sides relayed renew at the same moment: one offer at a time, never two', async (t) => {
+  const { tr, rec, sig, pc } = await connected(t);
+  const n = pc.offers.length;
+  tr._moveRelay(rec); // ours, still being made when the far end's ask arrives
+  const ask = sig.hooks.onSignal('mm111111', { kind: 'ice', gen: 1 });
+  await ask;
+  await settle();
+  assert.equal(pc.offers.length, n + 1);
+  await sig.hooks.onSignal('mm111111', { kind: 'answer', gen: 1, sdp: 'v=0\r\n' });
+  await settle();
+  assert.equal(pc.offers.length, n + 2, 'the far end gathers again with its own new credentials');
+  assert.equal(pc.offers.at(-1).iceRestart, true);
+});
+
 test('a direct pair asks for nothing, until it has to gather again after the credentials expired', async (t) => {
   const { sig, pc, pass } = await connected(t, { path: 'srflx' });
   await pass(3_600_000);
