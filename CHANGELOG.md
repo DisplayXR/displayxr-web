@@ -17,6 +17,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 - Built-in Convert: an `unavailable` from before the user asked is no longer applied to the new lift,
   so Exit and Convert again really starts over.
 
+### Fixed — `./call`: no microphone looked unmuted to the others
+
+- A participant whose microphone was refused or missing (or who joined with `audio: false`) is now
+  shown as muted to everyone else, and as unmuted once `setMic()` opens one. `handle.muted` still
+  reports the user's own choice.
+
 ## 1.67.0 — 2026-12-14
 
 ### Added — `./splat` (preview tier): named viewpoints, `views` in a `.sog`

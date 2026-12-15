@@ -477,6 +477,38 @@ test('setMic replaces the audio track on the senders; localStream is what is sen
   }
 });
 
+test('no microphone reads as muted for the others, until setMic opens one', async () => {
+  globalThis.navigator ??= {};
+  const prev = globalThis.navigator.mediaDevices;
+  let mic = false; // refused first, then allowed
+  globalThis.navigator.mediaDevices = {
+    async getUserMedia() {
+      if (!mic) throw Object.assign(new Error('x'), { name: 'NotAllowedError' });
+      return new FakeStream([new FakeTrack('audio')]);
+    },
+  };
+  const { call, dc, sent } = await headless({ supported: false }, { audio: true });
+  const last = () => sent.filter((m) => m.type === 'state').at(-1);
+  try {
+    dc.onopen();
+    assert.equal(last().muted, true, 'nobody can hear this side');
+    assert.equal(call.muted, false, "the handle keeps the user's own choice");
+    const n = sent.length;
+    assert.equal(await call.setMic(null), false);
+    assert.equal(sent.length, n, 'still refused: nothing to say');
+    mic = true;
+    assert.equal(await call.setMic(null), true);
+    assert.ok(sent.length > n, 'the first microphone is announced');
+    assert.equal(last().muted, false);
+    call.mute(true);
+    assert.equal(await call.setMic(null), true);
+    assert.equal(last().muted, true, 'a muted call stays muted');
+  } finally {
+    call.leave();
+    globalThis.navigator.mediaDevices = prev;
+  }
+});
+
 test('speaking events (a peer, and self) and quality.path / rttMs from the selected candidate pair', { timeout: 15000 }, async () => {
   const { call, events, recv } = await headless({ supported: false });
   try {
