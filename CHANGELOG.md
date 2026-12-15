@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.68.0 — 2026-12-15
+
 ### Added — `./lift` (preview tier): the chip says why 3D did not start
 
 - `handle.setLiftState('unavailable', reason)` with `download`, `failed` or `timeout`: the spinner
