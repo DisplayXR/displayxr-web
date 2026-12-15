@@ -7,7 +7,12 @@
 //     maxPeers,      // the room size this peer asks for
 //     onPeerJoined(id), onPeerLeft(id), onSignal(fromId, data),
 //     onDisconnect(err?), onReconnect(peerIds),
-//   }) → Promise<{ id, peers: string[], iceServers?: RTCIceServer[], send(to, data), leave() }>
+//     onIceServers({ iceServers, turn }),   // optional: fresh credentials that came unasked
+//   }) → Promise<{ id, peers: string[], iceServers?: RTCIceServer[], turn?: { ttl },
+//                send(to, data), leave(), renewIceServers?() }>
+//
+// `renewIceServers()` → Promise<{ iceServers, turn } | null>: fresh short-lived TURN credentials for a
+// session that is already in the room. Optional; without it (or without `turn.ttl`) nothing is renewed.
 //
 // It rejects with an Error whose `code` is 'room-full' when the room is at capacity. That is the
 // whole contract: presence, a relay for opaque offer/answer/ICE blobs, and leaving. Bring your
@@ -73,6 +78,9 @@ export const DXR_SIGNAL_ALIASES = Object.freeze([DXR_SIGNAL_DEFAULT, 'wss://dxr-
 /** Join-time error codes from the server that mean "do not retry with the same inputs". */
 const FATAL_JOIN_CODES = ['bad-room', 'bad-id', 'bad-version', 'bad-key', 'origin-not-allowed', 'blocked'];
 
+/** How long a request for fresh relay credentials may take before the call goes on without them. */
+const RENEW_TIMEOUT_MS = 4000;
+
 export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
   if (!url || typeof url !== 'string') {
     throw codedError(
@@ -105,6 +113,9 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
       let retryTimer = null;
       let known = new Set();
       let queue = [];
+      let renewing = null; // { promise, done }: a `turn` request waiting for its answer
+      let canRenew = true; // false once the server said it does not know `turn`
+      const turnOf = (msg) => ({ iceServers: Array.isArray(msg.iceServers) ? msg.iceServers : undefined, turn: msg.turn && typeof msg.turn === 'object' ? msg.turn : undefined });
 
       // One open() tries every alias once (in order from the last one that worked) before it
       // reports `signaling-unreachable`; a host that cannot be reached is skipped, not waited on.
@@ -165,6 +176,7 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
                   const now = new Set(peers);
                   for (const p of known) if (!now.has(p)) hooks.onPeerLeft?.(p);
                   known = now;
+                  if (Array.isArray(msg.iceServers)) hooks.onIceServers?.(turnOf(msg)); // minted for this re-join
                   hooks.onReconnect?.(peers);
                 } else known = new Set(peers);
                 settled = true;
@@ -196,8 +208,14 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
                 else hooks.onDisconnect?.(e);
                 break;
               }
+              case 'turn':
+                renewing?.done(turnOf(msg));
+                break;
               case 'error':
-                if (!settled && FATAL_JOIN_CODES.includes(msg.code)) {
+                if (settled && renewing && msg.code === 'bad-message') {
+                  canRenew = false; // a server from before `turn`
+                  renewing.done(null);
+                } else if (!settled && FATAL_JOIN_CODES.includes(msg.code)) {
                   left = true;
                   fail(codedError(msg.code, msg.message || msg.code));
                 } else if (!settled && (msg.code === 'rate-limited' || msg.code === 'quota')) {
@@ -281,6 +299,22 @@ export function dxrSignaling(url = DXR_SIGNAL_DEFAULT, opts = {}) {
       return {
         ...first,
         send: (to, data) => sendRaw({ t: 'signal', to, data }),
+        renewIceServers: () => {
+          if (renewing) return renewing.promise;
+          if (left || !canRenew || !ws || ws.readyState !== 1) return Promise.resolve(null);
+          let done;
+          const promise = new Promise((resolve) => {
+            const timer = setTimeout(() => done(null), RENEW_TIMEOUT_MS);
+            done = (r) => {
+              clearTimeout(timer);
+              renewing = null;
+              resolve(r);
+            };
+          });
+          renewing = { promise, done };
+          ws.send(JSON.stringify({ t: 'turn' }));
+          return promise;
+        },
         leave: () => {
           if (left) return;
           left = true;

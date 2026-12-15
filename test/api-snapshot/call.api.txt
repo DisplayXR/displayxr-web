@@ -188,6 +188,9 @@ interface ContentDescriptor
   ContentDescriptor.format?: format?:CallFormat
   ContentDescriptor.height?: height?:number
   ContentDescriptor.width?: width?:number
+interface RenewedIceServers
+  RenewedIceServers.iceServers?: iceServers?:RTCIceServer[]
+  RenewedIceServers.turn?: turn?:SignalingTurnStatus
 interface ShareableApp
   ShareableApp.readonly appName: readonly appName:string|null
   ShareableApp.readonly deviceId: readonly deviceId:string
@@ -200,6 +203,7 @@ interface SignalingHooks
   SignalingHooks.id: id:string
   SignalingHooks.maxPeers: maxPeers:number
   SignalingHooks.onDisconnect?: onDisconnect?(err?:Error):void
+  SignalingHooks.onIceServers?: onIceServers?(servers:RenewedIceServers):void
   SignalingHooks.onPeerJoined?: onPeerJoined?(id:string):void
   SignalingHooks.onPeerLeft?: onPeerLeft?(id:string):void
   SignalingHooks.onPeerReachable?: onPeerReachable?(ghostId:string):void
@@ -212,6 +216,7 @@ interface SignalingSession
   SignalingSession.key?: key?:string
   SignalingSession.leave: leave():void
   SignalingSession.peers: peers:string[]
+  SignalingSession.renewIceServers?: renewIceServers?():Promise<RenewedIceServers|null>
   SignalingSession.send: send(to:string,data:unknown):void
   SignalingSession.tier?: tier?:'anon'|'key'
   SignalingSession.turn?: turn?:SignalingTurnStatus

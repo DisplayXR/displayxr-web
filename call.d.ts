@@ -53,6 +53,13 @@ export interface SignalingHooks {
   onPeerUnreachable?(ghostId: string): void;
   onPeerReachable?(ghostId: string): void;
   onReconnect?(peerIds: string[]): void;
+  /** Fresh TURN credentials that came without being asked for (a re-join mints new ones). */
+  onIceServers?(servers: RenewedIceServers): void;
+}
+/** Fresh TURN credentials for a session that is already in the room. */
+export interface RenewedIceServers {
+  iceServers?: RTCIceServer[];
+  turn?: SignalingTurnStatus;
 }
 export interface SignalingSession {
   id: string;
@@ -68,6 +75,11 @@ export interface SignalingSession {
   turn?: SignalingTurnStatus;
   send(to: string, data: unknown): void;
   leave(): void;
+  /**
+   * Optional. Fresh short-lived TURN credentials, null when there are none. With `turn.ttl` on the
+   * session, a relayed call asks for them before the old ones expire, so it outlives them.
+   */
+  renewIceServers?(): Promise<RenewedIceServers | null>;
 }
 
 /**

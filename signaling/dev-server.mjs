@@ -134,6 +134,7 @@ export function startDevServer({ port = 8787, host = '127.0.0.1', cap = DEFAULT_
             key,
             cap,
             iceServers: ice,
+            renewTurn: (s) => gate.renewTurn(s),
             hooks: {
               onFirst: (s) => {
                 clearTimeout(timers.get(key));
