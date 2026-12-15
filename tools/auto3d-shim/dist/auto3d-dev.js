@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.7 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.8 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -612,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.7'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.8'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -3867,6 +3867,7 @@ function dxrThree(core) {
         eyeProj0: st.eyes ? Array.from(st.eyes[0].projectionMatrix.elements) : null, // what three draws eye 0 with
         eyeCoord0: st.eyes ? st.eyes[0].coordinateSystem : null,
         gpuChain: st.gpuChain, nodeFrame: !!st.nf, ppSubs: st.ppSubs.slice(), ppTarget: st.ppRT || null, gpuUnsplit: st.gpuTemporal, // RenderPipeline split per eye (renderGpuChain)
+        topChain: st.postfx, nodeTexHook: st.ntHook === true, twins: st.twins.size, // the page's own top-level chain (v0.9.8: twins + node texture swaps)
       } : st.postfx ? {
         chainMirror: st.mirrorX === undefined ? null : st.mirrorX, mirrorCorr: st.mirrorCorr, // [as drawn, mirrored] (probeMirror)
         mirrorWhy: st.mirrorWhy, mirrorAsks: st.mirrorAsks,
@@ -4003,7 +4004,7 @@ function dxrThree(core) {
       if (st.common && !top()) return nestedRender(st, scene, camera);
       if (!top() || !scene || !camera) return st.call('render', scene, camera);
       if (st.common && !ready(st)) return st.call('render', scene, camera);
-      if (st.common) { st.nestPersp = null; if (st.nf === undefined) hookNodeFrame(st); }
+      if (st.common) { st.nestPersp = null; if (st.nf === undefined) hookNodeFrame(st); hookNodeTextures(st); }
       st.stats.calls++;
       const target = st.call('getRenderTarget');
       const toScreen = target === null;
@@ -4029,8 +4030,8 @@ function dxrThree(core) {
             else { st.qualifyCam = camera; core.considerActivation(st); }
           } else if (st.common && st.nestPersp && (st.gpuChain || !st.sawPersp)) {
             gpuChainFrame(st, scene, camera); // WebGPURenderer + a RenderPipeline / PostProcessing chain
-          } else if (st.common && st.seedTask && !st.seedTask.direct) {
-            gpuPostfx(st, WHY_GPU_TOPCHAIN); // the page's own chain of top-level render() calls: flat, not split
+          } else if (st.common && st.seedTask && !st.seedTask.direct && st.ntHook !== true) {
+            gpuPostfx(st, WHY_GPU_TOPCHAIN);
           } else if (st.seedTask && !st.seedTask.direct) {
             const sd = st.seedTask, main = sd.main; // the seed that drew the most: the scene (markSeed)
             st.postfx = true; st.sawPersp = true;
@@ -4735,6 +4736,31 @@ function dxrThree(core) {
     if (obj.overrideMaterial) mats.push(obj.overrideMaterial);
     return mats;
   }
+  const matTexNodes = new WeakMap();
+  function hookNodeTextures(st) {
+    if (st.ntHook !== undefined) return;
+    st.ntHook = false;
+    if (core.T.gpuNodeTex === false) return;
+    let nodes = null;
+    try { nodes = st.r._nodes; } catch (e) { nodes = null; }
+    if (!nodes || typeof nodes.getForRender !== 'function') return;
+    const f = nodes.getForRender;
+    nodes.getForRender = function (ro) {
+      const s = f.apply(this, arguments);
+      try {
+        const m = ro && ro.material;
+        if (m && s && s.bindings) {
+          let set = matTexNodes.get(m);
+          for (const g of s.bindings) for (const b of (g && g.bindings) || []) {
+            const n = b && b.textureNode;
+            if (n && n.isTextureNode) { if (!set) matTexNodes.set(m, (set = new Set())); set.add(n); }
+          }
+        }
+      } catch (e) { /* private API moved: no node swaps */ }
+      return s;
+    };
+    st.ntHook = true;
+  }
   function taintedSwaps(st, obj) {
     if (!st.texTwin.size) return null;
     const mats = passMaterials(obj);
@@ -4754,6 +4780,7 @@ function dxrThree(core) {
         }
       }
       for (const k of TEX_PROPS) hit(m, k, m[k]);
+      if (m.isNodeMaterial) { const set = matTexNodes.get(m); if (set) for (const n of set) hit(n, 'value', n.value); } // texture nodes (hookNodeTextures)
     }
     return out;
   }
@@ -4856,17 +4883,21 @@ function dxrThree(core) {
     const sw = taintedSwaps(st, scene);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
     const fi = frameInfo(st);
+    const cp = clearPathFor(st); // a WebGPURenderer's clear ignores the scissor (eyeBegin); null on WebGL
     let fr = null;
     try {
       fr = eyeFrame(fi, 0, fr);
       setEyeViewport(st, 0);
+      eyeBegin(st, 0, cp);
       st.call('render', scene, camera);
       setEyeViewport(st, 1);
+      eyeBegin(st, 1, cp);
       swapIn(sw);
       if (sm) sm.autoUpdate = false;
       fr = eyeFrame(fi, 1, fr);
       st.call('render', scene, camera);
     } finally {
+      eyeEnd(st);
       endFrame(fi, fr);
       swapOut(sw);
       if (sm) sm.autoUpdate = smAuto;

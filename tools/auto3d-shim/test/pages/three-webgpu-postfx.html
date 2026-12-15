@@ -15,6 +15,15 @@
        ?webgl=1     forceWebGL: the WebGL2 fallback backend.
        ?pr=N        setPixelRatio(N) instead of devicePixelRatio.
        ?live=1      never stops the loop.
+       ?top=1       the page's OWN chain of top-level render() calls instead (tokyo-platform's shape, v0.9.8):
+                    renderer.setRenderTarget(rt) + render(scene, camera), then setRenderTarget(null) +
+                    render(quadScene, orthoCamera), the quad a MeshBasicNodeMaterial whose colorNode is a TSL
+                    Fn that makes its texture(rt.texture) node INSIDE its body (no walk of the node graph
+                    reaches it), blurred by the same 4 taps. rt follows getDrawingBufferSize().
+       ?raw=1       NoToneMapping + output = the working colour space: three's direct path (no frame-buffer target),
+                    on which a clear covers the whole canvas (with ?top=1: the screen quad's per-eye clears).
+       ?compile=1   with ?top=1: renderer.init() + compileAsync() of the quad and of the scene before the loop
+                    starts, so the quad's material is built before the page's first render() call.
      Test hooks: window.__grabFrame() renders one frame NOW and reads the canvas back in that task (a
      WebGPU canvas reads back empty once presented). window.__backend: the backend after init.
      window.__chainSizes(): the pass's and the RTT's render target sizes as last drawn. -->
@@ -25,15 +34,16 @@
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from '/deps/three/OrbitControls.js';
-const { pass, rtt, uv, vec2, add } = THREE.TSL;
+const { pass, rtt, uv, vec2, add, texture, Fn } = THREE.TSL;
 const q = new URLSearchParams(location.search);
-const temporal = q.has('temporal'), live = q.has('live'), webgl = q.has('webgl');
+const temporal = q.has('temporal'), live = q.has('live'), webgl = q.has('webgl'), top = q.has('top');
 window.__expectedConvergence = 5;
 window.__expectedConvergenceSource = 'target';
 const renderer = new THREE.WebGPURenderer({ antialias: false, forceWebGL: webgl });
 renderer.setPixelRatio(q.has('pr') ? +q.get('pr') : window.devicePixelRatio);
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+if (q.has('raw')) { renderer.toneMapping = THREE.NoToneMapping; renderer.outputColorSpace = THREE.LinearSRGBColorSpace; }
 renderer.shadowMap.enabled = true;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -62,10 +72,34 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1, 3);
 controls.update();
 
+const d = 0.0015;
+let render;
+if (top) {
+  // The page's own chain: two top-level render() calls per frame, nothing nested.
+  const rt = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType });
+  const size = new THREE.Vector2();
+  const quadMat = new THREE.MeshBasicNodeMaterial();
+  quadMat.colorNode = Fn(() => {
+    const t = texture(rt.texture); // made while the material builds: only the bindings list it
+    return add(t.sample(uv().add(vec2(d, 0))), t.sample(uv().add(vec2(-d, 0))), t.sample(uv().add(vec2(0, d))), t.sample(uv().add(vec2(0, -d)))).mul(0.25);
+  })();
+  const quadScene = new THREE.Scene();
+  quadScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quadMat));
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  render = () => {
+    renderer.getDrawingBufferSize(size);
+    if (rt.width !== size.x || rt.height !== size.y) rt.setSize(size.x, size.y);
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.render(quadScene, quadCam);
+  };
+  window.__chainSizes = () => ({ pass: [rt.width, rt.height], rtt: [rt.width, rt.height] });
+  window.__precompile = async () => { await renderer.compileAsync(quadScene, quadCam); await renderer.compileAsync(scene, camera); };
+} else {
 // The chain: the scene pass, into an RTT, blurred by 4 taps onto the screen.
 const scenePass = pass(scene, camera);
 const tex = rtt(scenePass);
-const d = 0.0015;
 let out = add(tex.sample(uv().add(vec2(d, 0))), tex.sample(uv().add(vec2(-d, 0))), tex.sample(uv().add(vec2(0, d))), tex.sample(uv().add(vec2(0, -d)))).mul(0.25);
 if (temporal) {
   class History extends THREE.TempNode {
@@ -79,8 +113,8 @@ if (temporal) {
 const post = new THREE.PostProcessing(renderer);
 post.outputNode = out;
 window.__chainSizes = () => ({ pass: [scenePass.renderTarget.width, scenePass.renderTarget.height], rtt: [tex.renderTarget.width, tex.renderTarget.height] });
-
-const render = () => post.render();
+render = () => post.render();
+}
 window.__camWorld = () => { camera.updateMatrixWorld(); return Array.from(camera.matrixWorld.elements); };
 window.__target = () => [controls.target.x, controls.target.y, controls.target.z];
 controls.addEventListener('change', render);
@@ -99,6 +133,7 @@ window.__grabFrame = () => new Promise((res) => requestAnimationFrame(() => {
 }));
 
 let n = 0;
+if (top && q.has('compile')) { await renderer.init(); await window.__precompile(); }
 renderer.setAnimationLoop(() => {
   window.__backend = renderer.backend.isWebGPUBackend ? 'webgpu' : renderer.backend.isWebGLBackend ? 'webgl2' : '?';
   if (!live && n >= 60) { renderer.setAnimationLoop(null); window.__frozen = true; return; }
