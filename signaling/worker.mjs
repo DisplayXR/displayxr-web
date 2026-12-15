@@ -224,6 +224,7 @@ export class CallRoom {
       key,
       cap,
       iceServers: turn,
+      renewTurn: (s) => gateFor(env).renewTurn(s),
       hooks: {
         // The room's lifetime starts with its first peer (RFC §5b) and is the FIRST joiner's tier's.
         onFirst: (s) => {

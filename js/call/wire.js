@@ -393,18 +393,27 @@ export function rateGate(hz, slackMs = 0) {
  * `transport` stats; Firefox flags it `selected`. Pure: reads an RTCStatsReport (maplike).
  */
 export function selectedPath(report) {
+  const { pair, lc, rc } = selectedPair(report);
+  if (!pair) return { path: null, rttMs: null };
+  const lt = lc ? lc.candidateType : null;
+  const path = lt === 'relay' || (rc && rc.candidateType === 'relay') ? 'relay' : ['host', 'srflx', 'prflx'].includes(lt) ? lt : null;
+  const rtt = typeof pair.currentRoundTripTime === 'number' ? Math.round(pair.currentRoundTripTime * 1000) : null;
+  return { path, rttMs: rtt };
+}
+
+/** Does the selected pair run through THIS side's relay (so on this side's TURN credentials)? Pure. */
+export function usesOwnRelay(report) {
+  const { lc } = selectedPair(report);
+  return !!lc && lc.candidateType === 'relay';
+}
+
+function selectedPair(report) {
   const all = [];
   report.forEach((s) => all.push(s));
   const byId = (id) => (id && typeof report.get === 'function' ? report.get(id) : all.find((s) => s.id === id)) || null;
   const tr = all.find((s) => s.type === 'transport' && s.selectedCandidatePairId);
   const pair = (tr && byId(tr.selectedCandidatePairId)) || all.find((s) => s.type === 'candidate-pair' && s.selected) || all.find((s) => s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded');
-  if (!pair) return { path: null, rttMs: null };
-  const lc = byId(pair.localCandidateId);
-  const rc = byId(pair.remoteCandidateId);
-  const lt = lc ? lc.candidateType : null;
-  const path = lt === 'relay' || (rc && rc.candidateType === 'relay') ? 'relay' : ['host', 'srflx', 'prflx'].includes(lt) ? lt : null;
-  const rtt = typeof pair.currentRoundTripTime === 'number' ? Math.round(pair.currentRoundTripTime * 1000) : null;
-  return { path, rttMs: rtt };
+  return pair ? { pair, lc: byId(pair.localCandidateId), rc: byId(pair.remoteCandidateId) } : { pair: null, lc: null, rc: null };
 }
 
 /**

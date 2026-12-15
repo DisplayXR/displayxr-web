@@ -36,18 +36,22 @@ export async function roomKey(room) {
  * @param {(info: object|null) => Promise<object[]|null>} [opts.iceServers]  mints short-lived
  *        TURN credentials per join (given the connection's admission session, see gate.mjs, whose
  *        `turn.ttl` is the TTL to mint); null/absent = the client uses its own defaults (public STUN)
+ * @param {(info: object|null) => Promise<{mint: boolean, ttl: number, status: string, reason?: string}>} [opts.renewTurn]
+ *        the admission decision taken again for a joined peer's `{t:'turn'}` (gate.mjs renewTurn);
+ *        absent = the one taken at connect stands
  * @param {{ onFirst?: (info: object|null) => void, onEmpty?: () => void }} [opts.hooks]  the room
  *        went 0→1 peers (start its lifetime clock) / 1→0 (stop it)
  * @param {() => number} [opts.now]
  */
 export class Room {
-  constructor({ key, cap = DEFAULT_ROOM_CAP, iceServers = null, hooks = {}, now = () => Date.now() } = {}) {
+  constructor({ key, cap = DEFAULT_ROOM_CAP, iceServers = null, renewTurn = null, hooks = {}, now = () => Date.now() } = {}) {
     this.key = key || null;
     this.cap = Math.max(2, Math.min(MAX_ROOM_CAP, cap | 0 || DEFAULT_ROOM_CAP));
     this.max = null; // set by the first joiner (<= cap)
     this.peers = new Map(); // id -> conn
     this.meta = new WeakMap(); // conn -> { id, count, windowAt, session }
     this.iceServers = iceServers;
+    this.renewTurn = renewTurn;
     this.hooks = hooks || {};
     this.now = now;
   }
@@ -123,6 +127,9 @@ export class Room {
           return safeSend(conn, { t: 'error', code: 'no-such-peer', to: msg.to ?? null });
         }
         return this._deliver(this.peers.get(msg.to), { t: 'signal', from: m.id, data: msg.data ?? null });
+      case 'turn':
+        if (!m.id || m.pending) return this._fail(conn, 'not-joined', 'join first');
+        return this._renew(conn, m);
       case 'leave':
         this.onClose(conn);
         try {
@@ -174,22 +181,7 @@ export class Room {
     // TURN: the admission decision (budget / tier / mint rate) says whether to mint at all and
     // for how long; a server without TURN configured has no minter. The welcome always says
     // which, so the SDK can tell "no relay this month" (`turn-cap`) from "self-hosted, no TURN".
-    let ice = null;
-    /** @type {{status: string, reason?: string, ttl?: number}} */
-    let turn = { status: 'off', reason: 'unconfigured' };
-    if (this.iceServers) {
-      const want = s && s.turn ? s.turn : { mint: true, ttl: 0, status: 'ok' };
-      if (!want.mint) turn = { status: want.status || 'off', reason: want.reason || 'budget' };
-      else {
-        try {
-          ice = await this.iceServers(s);
-          turn = ice ? { status: want.status || 'ok', ttl: want.ttl || undefined } : { status: 'off', reason: 'unconfigured' };
-        } catch {
-          ice = null; // TURN minting failed: the client falls back to STUN, the call may still work
-          turn = { status: want.status || 'ok', reason: 'mint-failed' };
-        }
-      }
-    }
+    const { ice, turn } = await this._mint(s);
     // The peer may have gone (closed, expired) while the mint was in flight: then its slot is
     // already released and the others already heard `peer-left`.
     if (this.peers.get(msg.id) !== conn || m.id !== msg.id) return;
@@ -210,6 +202,41 @@ export class Room {
       safeSend(conn, obj);
     }
     if (first) this.hooks.onFirst?.(s);
+  }
+
+  /**
+   * Mint relay credentials for one session, as its admission decision (`s.turn`) allows.
+   * @returns {Promise<{ ice: object[]|null, turn: {status: string, reason?: string, ttl?: number} }>}
+   */
+  async _mint(s) {
+    if (!this.iceServers) return { ice: null, turn: { status: 'off', reason: 'unconfigured' } };
+    const want = s && s.turn ? s.turn : { mint: true, ttl: 0, status: 'ok' };
+    if (!want.mint) return { ice: null, turn: { status: want.status || 'off', reason: want.reason || 'budget' } };
+    try {
+      const ice = await this.iceServers(s);
+      return { ice, turn: ice ? { status: want.status || 'ok', ttl: want.ttl || undefined } : { status: 'off', reason: 'unconfigured' } };
+    } catch {
+      // TURN minting failed: the client falls back to STUN, the call may still work
+      return { ice: null, turn: { status: want.status || 'ok', reason: 'mint-failed' } };
+    }
+  }
+
+  /** `{t:'turn'}`: fresh relay credentials for a peer already in the room. One request at a time. */
+  async _renew(conn, m) {
+    if (m.renewing) return;
+    m.renewing = true;
+    try {
+      let s = m.session;
+      if (this.iceServers && this.renewTurn) s = { ...(s || {}), turn: await this.renewTurn(s) };
+      const { ice, turn } = await this._mint(s);
+      const out = { t: 'turn', turn };
+      if (ice) out.iceServers = ice;
+      if (m.id) safeSend(conn, out);
+    } catch {
+      if (m.id) safeSend(conn, { t: 'turn', turn: { status: 'ok', reason: 'mint-failed' } });
+    } finally {
+      m.renewing = false;
+    }
   }
 
   /** The socket closed (or the peer left): tell the others. Idempotent. */

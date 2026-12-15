@@ -42,9 +42,18 @@
 // on the SAME connection (cheap: keeps the transceivers, renegotiates candidates) → if that has
 // not connected within 10 s, tear down and rebuild with exponential backoff (1 s, 2 s, 4 s … 30 s,
 // jittered). A peer that ALSO left the signalling room is dropped for good instead.
+//
+// RELAY CREDENTIALS EXPIRE. The signalling server hands out TURN credentials for minutes, and a relay
+// allocation lives no longer than the credentials it was made with: new ones do not extend it, only
+// a new allocation does. So before they run out, a side whose selected pair goes through its OWN
+// relay asks for fresh ones (`session.renewIceServers()`), gives them to every connection
+// (setConfiguration) and has the offerer do an ICE restart, which allocates again while the old path
+// still carries the media. The answerer asks for it with an `ice` signal. A direct pair asks for
+// nothing (a mint counts against the caller's allowance); but whenever candidates are gathered
+// again, for any reason, expired credentials are replaced first.
 
 import { preferVideoCodecs, sortCodecCapabilities } from './sdp.js';
-import { backoffMs, maxBitrateKbps, DEFAULT_MAX_PEERS, MESH_HARD_CAP } from './wire.js';
+import { backoffMs, maxBitrateKbps, usesOwnRelay, DEFAULT_MAX_PEERS, MESH_HARD_CAP } from './wire.js';
 import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding, watchEncode, canEncode, framesEncodedOf, isAndroid, ENCODE_CHECK_MS } from './codec.js';
 
 export const DEFAULT_ICE_SERVERS = Object.freeze([{ urls: 'stun:stun.l.google.com:19302' }]);
@@ -52,6 +61,11 @@ const DISCONNECTED_GRACE_MS = 4000;
 const ICE_RESTART_TIMEOUT_MS = 10000;
 const CONNECT_TIMEOUT_MS = 20000;
 const ANSWERER_WAIT_MS = 8000;
+// Renew relay credentials this long before they expire (a quarter of a short lifetime at most). Well
+// before the browser's own allocation refresh, a minute ahead of the end, would be refused.
+const ICE_RENEW_LEAD_MS = 120000;
+// After a refused or failed renewal, do not ask again sooner than this.
+const ICE_RENEW_RETRY_MS = 30000;
 /**
  * A peer known to exist (signalling presence) with no working connection for this long is
  * UNREACHABLE: almost always a network that needs a relay (TURN) — ICE sits in 'checking' or
@@ -96,6 +110,11 @@ export class MeshTransport {
     this.maxPeers = clampMaxPeers(maxPeers);
     this.pageIce = iceServers || null;
     this.iceServers = iceServers || DEFAULT_ICE_SERVERS;
+    this._iceExpires = 0; // Date.now() when the relay credentials run out; 0 = none, or no known end
+    this._iceRetryAt = 0; // no new request before this
+    this._iceWanted = false; // refused for a reason that passes (rate, a failed mint): ask again when gathering
+    this._iceTimer = null;
+    this._iceRenewing = null;
     this.PC = PC || globalThis.RTCPeerConnection;
     this.log = log || (() => {});
     /** @type {Map<string, any>} */
@@ -157,15 +176,13 @@ export class MeshTransport {
       // attempted, so it is reported as a ghost the UI can show as unreachable.
       onPeerUnreachable: later((gid) => onGhost?.(gid, true)),
       onPeerReachable: later((gid) => onGhost?.(gid, false)),
+      onIceServers: later((r) => this._setIce(r)),
       onReconnect: later((ids) => {
         onSignalingState?.('connected');
         for (const pid of ids) this._onPeerJoined(pid);
       }),
     });
-    if (!this.pageIce && this.session.iceServers && this.session.iceServers.length) {
-      // Relays from the signalling adapter (short-lived TURN from dxr-signal, or PeerJS's own), plus public STUN.
-      this.iceServers = [...DEFAULT_ICE_SERVERS, ...this.session.iceServers];
-    }
+    this._setIce(this.session);
     // The client enforces the cap too: a server that allows more than this page asked for does
     // not get to grow the mesh. The newest arrivals are the ones refused.
     const existing = this.session.peers || [];
@@ -181,6 +198,93 @@ export class MeshTransport {
     this._pending = [];
     for (const fn of q) fn();
     return this.session;
+  }
+
+  // ── relay credentials ───────────────────────────────────────────────────────────────────
+
+  /**
+   * Take the servers of a join, a re-join or a renewal: relays from the signalling adapter
+   * (short-lived TURN from dxr-signal, or PeerJS's own) plus public STUN. Connections already up get
+   * them for their next gathering. The page's own `iceServers` always win. False = no servers in it.
+   */
+  _setIce(r) {
+    if (this.pageIce || this.stopped) return false;
+    const turn = (r && r.turn) || {};
+    this._iceWanted = turn.reason === 'rate' || turn.reason === 'mint-failed';
+    if (this._iceWanted) this._iceRetryAt = Date.now() + ICE_RENEW_RETRY_MS;
+    if (!r || !r.iceServers || !r.iceServers.length) return false;
+    this.iceServers = [...DEFAULT_ICE_SERVERS, ...r.iceServers];
+    this._iceExpires = turn.ttl > 0 ? Date.now() + turn.ttl * 1000 : 0;
+    for (const rec of this.peers.values()) {
+      try {
+        rec.pc?.setConfiguration?.({ iceServers: this.iceServers });
+      } catch {
+        /* closed */
+      }
+    }
+    if (this._iceExpires && this.session?.renewIceServers) this._armIce(turn.ttl * 1000 - Math.min(ICE_RENEW_LEAD_MS, turn.ttl * 250));
+    return true;
+  }
+
+  _armIce(ms) {
+    clearTimeout(this._iceTimer);
+    this._iceTimer = setTimeout(() => this._renewRelays().catch(() => {}), ms);
+  }
+
+  /** Ask for fresh credentials (one request at a time). True when they came. */
+  _renewIce() {
+    if (this.pageIce || this.stopped || !this.session?.renewIceServers || Date.now() < this._iceRetryAt) return Promise.resolve(false);
+    this._iceRenewing ||= Promise.resolve()
+      .then(() => this.session.renewIceServers())
+      .catch(() => null)
+      .then((r) => {
+        this._iceRenewing = null;
+        const ok = this._setIce(r);
+        this._iceRetryAt = ok ? 0 : Date.now() + ICE_RENEW_RETRY_MS;
+        this.log('turn-renew', { ok, reason: r?.turn?.reason || null, ttl: r?.turn?.ttl || null });
+        return ok;
+      });
+    return this._iceRenewing;
+  }
+
+  /** Before gathering candidates: are the credentials expired, or were they refused for now? */
+  _iceStale() {
+    return this._iceWanted || (this._iceExpires > 0 && Date.now() > this._iceExpires - 5000);
+  }
+
+  /** The credentials run out soon: move every pair that runs through this side's relay to a new one. */
+  async _renewRelays() {
+    const due = [];
+    for (const rec of this.peers.values()) {
+      const pc = rec.pc;
+      if (!pc || rec.state !== 'connected' || typeof pc.getStats !== 'function') continue;
+      const report = await pc.getStats().catch(() => null);
+      if (report && usesOwnRelay(report) && rec.pc === pc) due.push([rec, pc]);
+    }
+    if (this.stopped || !due.length) return; // direct: nothing to save, nothing to ask for
+    if (!(await this._renewIce())) {
+      const left = this._iceExpires - Date.now();
+      if (!this.stopped && left > ICE_RENEW_RETRY_MS) this._armIce(ICE_RENEW_RETRY_MS + 1000);
+      return;
+    }
+    for (const [rec, pc] of due) {
+      if (this.stopped || rec.pc !== pc) continue;
+      if (rec.offerer) this._moveRelay(rec);
+      else this._signal(rec, { kind: 'ice' });
+    }
+  }
+
+  /** Offerer: an ICE restart on a connection that works. The old path carries media until the new one does. */
+  _moveRelay(rec) {
+    const pc = rec.pc;
+    if (!pc || rec.state !== 'connected') return; // the recovery ladder has it
+    if (pc.signalingState !== 'stable') {
+      rec.renegotiate = true;
+      rec.iceAgain = true;
+      return;
+    }
+    this.log('ice-restart', { peer: rec.id, why: 'relay-renewal', gen: rec.gen });
+    this._offer(rec, { iceRestart: true }).catch((err) => this.log('offer-error', { peer: rec.id, err: String(err) }));
   }
 
   // ── presence ────────────────────────────────────────────────────────────────────────────
@@ -233,6 +337,8 @@ export class MeshTransport {
       contentCap: false,
       contentStream: null,
       renegotiate: false,
+      iceAgain: false, // the renegotiation that is waiting must be an ICE restart
+      holding: false, // an offer waits for fresh relay credentials: its candidates wait too
       attempts: 0,
       iceRestarted: false,
       absent: false,
@@ -257,6 +363,8 @@ export class MeshTransport {
     rec.pendingCandidates = [];
     rec.stream = null; // a new connection's tracks arrive in a new stream (a fresh srcObject)
     rec.renegotiate = false;
+    rec.iceAgain = false;
+    rec.holding = false;
     if (rec.contentStream) {
       rec.contentStream = null;
       this.cb.onContentStream?.(rec.id, null);
@@ -305,6 +413,10 @@ export class MeshTransport {
 
   async _offer(rec, { iceRestart = false } = {}) {
     const pc = rec.pc;
+    if ((iceRestart || !pc.localDescription) && this._iceStale()) {
+      await this._renewIce();
+      if (rec.pc !== pc) return;
+    }
     const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
     if (!this._canPreferCodecs) offer.sdp = preferVideoCodecs(offer.sdp);
     await pc.setLocalDescription(offer);
@@ -331,6 +443,12 @@ export class MeshTransport {
           rec.offerAt = Date.now();
           if (gen > rec.gen || !rec.pc) this._build(rec, gen);
           const pc = rec.pc;
+          if (this._iceStale()) {
+            rec.holding = true;
+            await this._renewIce();
+            if (rec.pc !== pc) return;
+            rec.holding = false;
+          }
           await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
           this._attachAnswererTracks(rec);
           const answer = await pc.createAnswer();
@@ -348,12 +466,14 @@ export class MeshTransport {
           if (rec.renegotiate) {
             // A content transceiver was added while this offer was out: offer again.
             rec.renegotiate = false;
-            this._offer(rec).catch((err) => this.log('offer-error', { peer: rec.id, err: String(err) }));
+            const iceRestart = rec.iceAgain;
+            rec.iceAgain = false;
+            this._offer(rec, { iceRestart }).catch((err) => this.log('offer-error', { peer: rec.id, err: String(err) }));
           } else if (rec.state === 'connected') this.tuneSenders();
           break;
         case 'candidate':
           if (gen !== rec.gen || !rec.pc) return;
-          if (rec.pc.remoteDescription) await rec.pc.addIceCandidate(data.candidate).catch(() => {});
+          if (rec.pc.remoteDescription && !rec.holding) await rec.pc.addIceCandidate(data.candidate).catch(() => {});
           else rec.pendingCandidates.push(data.candidate);
           break;
         case 'restart':
@@ -367,6 +487,10 @@ export class MeshTransport {
           // each new ask push the pending dial out again, so the link could stay down for minutes.
           rec.attempts = 0;
           this._rebuild(rec, 'peer-asked');
+          break;
+        case 'ice':
+          // The answerer has fresh relay credentials and needs a new allocation (see the header).
+          if (rec.offerer && gen === rec.gen) this._moveRelay(rec);
           break;
         case 'bye':
           this._drop(rec, 'left');
@@ -913,6 +1037,7 @@ export class MeshTransport {
     this.stopped = true;
     if (this._encTimer) clearInterval(this._encTimer);
     this._encTimer = null;
+    clearTimeout(this._iceTimer);
     this._encWatch.clear();
     for (const rec of this.peers.values()) {
       this._clearTimers(rec);
