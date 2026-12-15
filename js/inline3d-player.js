@@ -362,8 +362,27 @@ function drawFittedEye(ctx, src, srcW, srcH, layout, eye, dx, dy, dw, dh, fit, b
  */
 export function pickSource(candidates, canPlayType) {
   if (!Array.isArray(candidates)) return candidates;
-  const list = candidates.map((c) => (c && typeof c === 'object' && !(typeof Blob !== 'undefined' && c instanceof Blob) ? c : { src: c }));
-  if (!list.length) return undefined;
+  const ranked = rankSources(candidates, canPlayType);
+  if (ranked.length && !ranked.playable) {
+    console.warn(
+      '[inline3d/player] none of the candidate sources is playable here — trying the first. The ' +
+        'VP9/AV1 + Opus in WebM plays everywhere; H.264/AAC MP4 needs DisplayXR Browser 1.0.6+.',
+      candidates.map((c) => c?.type || '(untyped)')
+    );
+  }
+  return ranked[0];
+}
+
+/**
+ * Every candidate, in the order to try them: 'probably', then untyped, then 'maybe', then the ones
+ * the browser says it cannot play (the answer can be wrong in both directions, so they are tried
+ * last, not dropped). `.playable` is false when only that last group exists. A lone source is a
+ * list of one.
+ */
+function rankSources(candidates, canPlayType) {
+  const list = (Array.isArray(candidates) ? candidates : [candidates]).map((c) =>
+    c && typeof c === 'object' && !(typeof Blob !== 'undefined' && c instanceof Blob) ? c : { src: c }
+  );
   const probe =
     canPlayType ||
     ((t) => {
@@ -373,25 +392,61 @@ export function pickSource(candidates, canPlayType) {
         return '';
       }
     });
-  let maybe = null;
-  let untyped = null;
+  const groups = { probably: [], untyped: [], maybe: [], no: [] };
   for (const c of list) {
-    if (!c.type) {
-      if (!untyped) untyped = c;
-      continue;
-    }
-    const ans = probe(c.type);
-    if (ans === 'probably') return c.src;
-    if (ans === 'maybe' && !maybe) maybe = c;
+    const ans = c.type ? probe(c.type) : 'untyped';
+    (groups[ans] || groups.no).push(c.src);
   }
-  if (untyped) return untyped.src;
-  if (maybe) return maybe.src;
-  console.warn(
-    '[inline3d/player] none of the candidate sources is playable here — trying the first. The ' +
-      'VP9/AV1 + Opus in WebM plays everywhere; H.264/AAC MP4 needs DisplayXR Browser 1.0.6+.',
-    list.map((c) => c.type || '(untyped)')
-  );
-  return list[0].src;
+  const ranked = [...groups.probably, ...groups.untyped, ...groups.maybe, ...groups.no];
+  ranked.playable = ranked.length > groups.no.length;
+  return ranked;
+}
+
+/**
+ * The candidates still to try for the source an element is loading. `canPlayType` can promise a
+ * file the browser then refuses (a missing audio decoder fails the whole file, even muted), so a
+ * source that errors BEFORE ITS FIRST FRAME gives way to the next one. After the first frame an
+ * error is about the playback, not the choice of file, and is reported as it is.
+ *
+ * `next(el)` answers `{ src }` to load instead, or null. An `el.src` the page set itself is not
+ * ours to replace.
+ */
+function createSourceQueue() {
+  let rest = [];
+  let ours; // el.src as it reads back after we set it
+  let failed;
+  return {
+    /** Choose from a new list; returns the one to load now. */
+    choose(candidates) {
+      const first = pickSource(candidates);
+      rest = Array.isArray(candidates) ? rankSources(candidates).slice(1) : [];
+      failed = first;
+      return first;
+    },
+    /** Call once `el.src` is set. */
+    loaded(el) {
+      ours = el.src;
+    },
+    next(el) {
+      if (!rest.length || el.readyState >= 2 || el.src !== ours) return null;
+      const src = rest.shift();
+      const name = (x) => (typeof x === 'string' ? x : '(Blob)');
+      console.warn(`[inline3d/player] ${name(failed)} failed to load (${mediaErrorText(el.error)}) — trying ${name(src)}.`);
+      failed = src;
+      return { src };
+    },
+    /** A frame arrived: whatever happens now, this is the file. */
+    settle() {
+      rest = [];
+    },
+  };
+}
+
+/** What the SDK controls show when nothing in the list could be played. */
+const PLAY_ERROR = 'This video could not be played.';
+
+function mediaErrorText(e) {
+  return e ? `code ${e.code}${e.message ? `, ${e.message}` : ''}` : 'no error code';
 }
 
 /**
@@ -809,6 +864,14 @@ const PLAYER_CSS = `
   transition:opacity .18s ease;}
 .dxr-player-spin--on{opacity:1;animation:dxr-spin .9s linear infinite;}
 @keyframes dxr-spin{to{transform:rotate(360deg)}}
+
+/* Nothing in the source list could be played: says so where the play button was. */
+.dxr-player-error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;
+  box-sizing:border-box;width:max-content;max-width:calc(100% - 24px);padding:10px 16px;border-radius:10px;
+  color:#fff;background:rgb(20,22,30);pointer-events:none;text-align:center;
+  font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;}
+.dxr-player-host--error .dxr-player-centre,.dxr-player-host--error .dxr-player-pip,
+.dxr-player-host--error .dxr-player-spin{display:none;}
 
 .dxr-player-host--idle{cursor:none;}
 /* ── skin: 'dock' ──────────────────────────────────────────────────────────────────────────────
@@ -1278,8 +1341,20 @@ function buildTransportBar(container, canvas, video, { keyboard, accent, badge3d
   spinner.setAttribute('data-inline3d-overlay', '');
   spinner.setAttribute('aria-hidden', 'true');
 
+  // Empty = hidden, no rect to keep out of the weave.
+  const errorEl = document.createElement('div');
+  errorEl.className = 'dxr-player-error';
+  errorEl.setAttribute('data-inline3d-overlay', '');
+  errorEl.setAttribute('role', 'status');
+  errorEl.style.display = 'none';
+  function showError(text) {
+    errorEl.textContent = text || '';
+    errorEl.style.display = text ? '' : 'none';
+    container.classList.toggle('dxr-player-host--error', !!text);
+  }
+
   const anchor = canvas.nextSibling;
-  for (const el of [titleEl, bar, centre, pip, spinner]) {
+  for (const el of [titleEl, bar, centre, pip, spinner, errorEl]) {
     if (anchor) container.insertBefore(el, anchor);
     else container.appendChild(el);
   }
@@ -1472,6 +1547,8 @@ function buildTransportBar(container, canvas, video, { keyboard, accent, badge3d
   video.addEventListener('pause', onPlayingOrStall);
   video.addEventListener('ended', onPlayingOrStall);
   video.addEventListener('error', onPlayingOrStall);
+  // The page may load something else on the element itself: a file that loads clears the message.
+  video.addEventListener('loadedmetadata', () => showError(''));
 
   // Auto-hide: 3 s idle while playing. Never while paused, scrubbing, or the pointer is over the
   // chrome itself — a bar that vanishes under the cursor you are aiming with is the classic
@@ -1555,11 +1632,13 @@ function buildTransportBar(container, canvas, video, { keyboard, accent, badge3d
   return {
     el: bar,
     /** Every overlay this bar put over the canvas (surface mode excludes each on the handle). */
-    overlays: [titleEl, bar, centre, pip, spinner],
+    overlays: [titleEl, bar, centre, pip, spinner, errorEl],
     setTitle,
+    showError,
     applyAppearance,
     /** Called by addPlayer on setSource() so the chrome resets with the new title. */
     resync() {
+      showError('');
       scrubWrap.style.setProperty('--dxr-p', '0%');
       scrubWrap.style.setProperty('--dxr-b', '0%');
       seek.value = '0';
@@ -1580,13 +1659,13 @@ function buildTransportBar(container, canvas, video, { keyboard, accent, badge3d
       window.removeEventListener('resize', fitFullscreen);
       if (fsElement() === container) document.exitFullscreen?.().catch(() => {});
       barRO?.disconnect();
-      container.classList.remove('dxr-player-host', 'dxr-player-host--idle', 'dxr-player-host--dock',
+      container.classList.remove('dxr-player-host', 'dxr-player-host--idle', 'dxr-player-host--error', 'dxr-player-host--dock',
         'dxr-player-host--bars', 'dxr-player-host--call', 'dxr-player-host--inbars',
         'dxr-player-host--size-s', 'dxr-player-host--size-l');
       container.style.removeProperty('--dxr-bar-top');
       container.style.removeProperty('--dxr-bar-bottom');
       container.style.removeProperty('--dxr-accent');
-      for (const el of [titleEl, bar, centre, pip, spinner]) el.remove();
+      for (const el of [titleEl, bar, centre, pip, spinner, errorEl]) el.remove();
       fsCoverToken++;
       fsCover?.remove();
       fsCover = null;
@@ -1865,7 +1944,8 @@ function driveMixer(video, stages) {
 // pixels, so that is all a surface supplies:
 //
 //   setSource(src, sOpts, tr)  load `src` (already resolved to a transition `tr`) and show it
-//   onError()                  the element errored (the canvas surface repaints its poster)
+//   nextSource()               the element errored: load the list's next file; true if there was one
+//   onError()                  nothing left to try (the canvas surface repaints its poster)
 //   exclude(el) / unexclude(el) keep a page element out of the weave
 //   teardown()                 stop the surface's loops (before the controls come down)
 //   afterControls()            release the woven surface (after the controls came down)
@@ -1926,8 +2006,11 @@ function createPlayerCore(o, video, init, surface, ui) {
   video.addEventListener('timeupdate', () => emit('timeupdate'));
   video.addEventListener('loadedmetadata', () => emit('ready'));
   video.addEventListener('error', () => {
+    // The next file of the list, while there is one: 'error' means nothing could be played.
+    if (surface.nextSource?.()) return;
     emit('error', video.error);
     surface.onError?.();
+    ui.showError?.(PLAY_ERROR);
   });
 
   function findTitle(id) {
@@ -2168,13 +2251,30 @@ export function addPlayer(wall, canvas, src, opts = {}) {
   video.preload = 'metadata';
   video.muted = o.muted;
   video.loop = o.loop;
-  src = pickSource(src);
-  const cross = resolveCrossOrigin(src, o.crossOrigin);
-  if (cross) video.crossOrigin = cross;
+  const queue = createSourceQueue();
+  src = queue.choose(src);
+  video.addEventListener('loadeddata', () => queue.settle());
+
+  /** Point the element at `s` (a URL or Blob) and load it. */
+  function loadInto(s) {
+    const cross = resolveCrossOrigin(s, o.crossOrigin);
+    if (cross) video.crossOrigin = cross;
+    video.src = resolveSrcUrl(s);
+    queue.loaded(video);
+    video.load();
+  }
 
   // The SDK transport's hooks, filled in once it is built below (the core reads them lazily).
   const ui = {};
   const { handle } = createPlayerCore(o, video, { titles, currentIdx }, {
+    nextSource() {
+      const n = queue.next(video);
+      if (!n) return false;
+      const playing = !video.paused; // load() pauses; a play() already asked for still stands
+      loadInto(n.src);
+      if (playing || o.autoplay) video.play().catch(() => {});
+      return true;
+    },
     onError: () => paintPosterNow(),
     setSource: canvasSetSource,
     exclude: (el) => innerHandle?.exclude(el),
@@ -2195,11 +2295,7 @@ export function addPlayer(wall, canvas, src, opts = {}) {
     video.pause();
     if (sOpts.poster !== undefined) loadPoster(sOpts.poster);
     if (sOpts.title !== undefined) ui.setTitle?.(sOpts.title);
-    newSrc = pickSource(newSrc);
-    const nextCross = resolveCrossOrigin(newSrc, o.crossOrigin);
-    if (nextCross) video.crossOrigin = nextCross;
-    video.src = resolveSrcUrl(newSrc);
-    video.load();
+    loadInto(queue.choose(newSrc));
     // The chrome is bound to this same <video>, so its listeners survive the swap — but the
     // values they last rendered belong to the OLD title (a 24 s duration, a full scrub bar).
     // Nothing re-fires them until the new metadata lands, so reset them now rather than show
@@ -2281,8 +2377,7 @@ export function addPlayer(wall, canvas, src, opts = {}) {
   }
 
   loadPoster(o.poster);
-  video.src = resolveSrcUrl(src);
-  video.load();
+  loadInto(src);
   if (o.autoplay) video.play().catch(() => {});
 
   if (o.controls === 'sdk') {
@@ -2305,6 +2400,7 @@ export function addPlayer(wall, canvas, src, opts = {}) {
       ui.cleanup = built.cleanup;
       ui.resync = built.resync;
       ui.setTitle = built.setTitle;
+      ui.showError = built.showError;
       ui.applyAppearance = built.applyAppearance;
     } else {
       console.warn(
@@ -2482,17 +2578,22 @@ export function attachPlayer(splat, src, opts = {}) {
   // bar's controls-in-bars layout (band below) lands on the same bars.
   const setVideoOpts = { format: o.format, fit: o.fit || 'contain', autoplay: false, ...(o.band ? { band: o.band } : {}) };
 
-  function makeElement(s, like) {
+  const queue = createSourceQueue();
+  /** An element loading `picked`: one file, already chosen from the list. */
+  function makeElement(picked, like) {
     const v = document.createElement('video');
     v.playsInline = true;
     v.preload = 'auto'; // setVideo swaps at the first frame, so the frame must come without play()
     v.muted = like ? like.muted : o.muted;
     v.loop = like ? like.loop : o.loop;
     if (like) v.volume = like.volume;
-    const picked = pickSource(s);
     const cross = resolveCrossOrigin(picked, o.crossOrigin);
     if (cross) v.crossOrigin = cross;
     v.src = resolveSrcUrl(picked);
+    queue.loaded(v);
+    v.addEventListener('loadeddata', () => {
+      if (v === proxy.element) queue.settle();
+    });
     return v;
   }
   function releaseElement(v) {
@@ -2537,9 +2638,32 @@ export function attachPlayer(splat, src, opts = {}) {
         if (mine !== seq || state !== 'attached') return; // our own newer call, or detach()
         pending = null;
         if (err && err.name === 'AbortError') lost('superseded');
-        else emit('error', err);
+        else if (!(el.error && nextSource(el))) emit('error', err);
       }
     );
+    return true;
+  }
+
+  /**
+   * `failed` errored before its first frame: hand the plane an element on the list's next file.
+   * setVideo's rejection and the element's own 'error' both report one failure, in either order, so
+   * a failure of an element we already moved on from counts as handled.
+   */
+  function nextSource(failed) {
+    if (state !== 'attached') return false;
+    if (failed !== proxy.element) return true;
+    const n = queue.next(failed);
+    if (!n) return false;
+    const playing = !failed.paused;
+    const next = makeElement(n.src, failed);
+    if (!show(next)) {
+      releaseElement(next); // show() has reported why
+      ui.showError?.(PLAY_ERROR);
+      return true;
+    }
+    proxy.use(next);
+    releaseElement(failed);
+    if (playing || o.autoplay) next.play().catch(() => {});
     return true;
   }
 
@@ -2555,11 +2679,12 @@ export function attachPlayer(splat, src, opts = {}) {
   const ui = {};
   let overlays = [];
   const { handle, emit } = createPlayerCore(o, proxy, { titles, currentIdx }, {
+    nextSource: () => nextSource(proxy.element),
     setSource(newSrc, sOpts, tr) {
       if (state !== 'attached') return;
       if (sOpts.title !== undefined) ui.setTitle?.(sOpts.title);
       const prev = proxy.element;
-      const next = makeElement(newSrc, prev);
+      const next = makeElement(queue.choose(newSrc), prev);
       // Hand it to setVideo FIRST: it throws while a splat setSource is in flight, and then the
       // transport must stay on the element the plane is still showing.
       if (!show(next, tr)) {
@@ -2649,6 +2774,7 @@ export function attachPlayer(splat, src, opts = {}) {
       ui.cleanup = built.cleanup;
       ui.resync = built.resync;
       ui.setTitle = built.setTitle;
+      ui.showError = built.showError;
       ui.applyAppearance = built.applyAppearance;
       // Legacy browsers: the core's overlay scan finds these under the canvas's parent; exclude
       // them on the handle too, so it does not depend on where the page nested its canvas (A3).
@@ -2662,7 +2788,7 @@ export function attachPlayer(splat, src, opts = {}) {
     }
   }
 
-  const first = makeElement(src, null);
+  const first = makeElement(queue.choose(src), null);
   proxy.use(first);
   if (show(first) && o.autoplay) first.play().catch(() => {});
 

@@ -360,3 +360,91 @@ test('attachPlayer refuses anything without setVideo, by name', () => {
   assert.throws(() => attachPlayer({}, 'a.webm'), /needs an addSplat/);
   assert.throws(() => attachPlayer(null, 'a.webm'), /needs an addSplat/);
 });
+
+/** The element fails to load, the way ./splat reports it: its 'error' event and setVideo's rejection. */
+function failLoad(splat, i, order = 'event-first') {
+  const c = splat.calls[i];
+  c.el.error = { code: 4, message: 'DEMUXER_ERROR_NO_SUPPORTED_STREAMS' };
+  const reject = () => c.reject(new Error('setVideo — the video failed to load'));
+  if (order === 'reject-first') reject();
+  c.el.dispatchEvent(new Event('error'));
+  if (order === 'event-first') reject();
+}
+
+for (const order of ['event-first', 'reject-first']) {
+  test(`a source that fails before its first frame gives way to the next (${order}), keeping volume and play()`, async () => {
+    const splat = makeSplat();
+    const errors = [];
+    const player = attachPlayer(splat, ['a.mp4', 'b.webm'], { controls: 'none', muted: false });
+    player.on('error', (e) => errors.push(e));
+    player.volume = 0.4;
+    player.play();
+    const warnings = await quiet(async () => {
+      failLoad(splat, 0, order);
+      await flush();
+    });
+    assert.ok(warnings.some((w) => w.includes('a.mp4') && w.includes('code 4') && w.includes('b.webm')));
+    assert.equal(splat.calls.length, 2, 'one fallback, whichever report comes first');
+    const b = splat.calls[1].el;
+    assert.equal(b.src, 'b.webm');
+    assert.equal(b.volume, 0.4);
+    assert.equal(b.paused, false, 'the play() already asked for still stands');
+    assert.equal(splat.calls[0].el.released, true);
+    assert.equal(errors.length, 0, 'not an error while a source is left');
+    splat.firstFrame();
+    await flush();
+    assert.equal(splat.videoElement, b);
+    await player.detach();
+  });
+}
+
+test("the last source failing reports 'error'; a failure after the first frame does not change file", async () => {
+  const s1 = makeSplat();
+  const p1 = attachPlayer(s1, ['a.mp4', 'b.webm'], { controls: 'none' });
+  const errors = [];
+  p1.on('error', (e) => errors.push(e));
+  await quiet(async () => {
+    failLoad(s1, 0);
+    await flush();
+    assert.equal(errors.length, 0);
+    failLoad(s1, 1);
+    await flush();
+  });
+  assert.equal(s1.calls.length, 2);
+  assert.ok(errors.length >= 1);
+  assert.equal(errors[0].code, 4);
+  await p1.detach();
+
+  const s2 = makeSplat();
+  const p2 = attachPlayer(s2, ['a.mp4', 'b.webm'], { controls: 'none' });
+  const late = [];
+  p2.on('error', (e) => late.push(e));
+  s2.calls[0].el.dispatchEvent(new Event('loadeddata'));
+  s2.firstFrame();
+  await flush();
+  s2.calls[0].el.error = { code: 3 };
+  s2.calls[0].el.dispatchEvent(new Event('error'));
+  await flush();
+  assert.equal(s2.calls.length, 1);
+  assert.equal(late.length, 1);
+  await p2.detach();
+});
+
+test('setSource with a list falls back too, and the old title stays on the plane meanwhile', async () => {
+  const splat = makeSplat();
+  const player = attachPlayer(splat, 'old.webm', { controls: 'none' });
+  splat.firstFrame();
+  await flush();
+  const old = splat.videoElement;
+  player.setSource(['x.mp4', 'y.webm']);
+  await quiet(async () => {
+    failLoad(splat, 1);
+    await flush();
+  });
+  assert.equal(splat.calls[2].el.src, 'y.webm');
+  assert.equal(old.released, false);
+  splat.firstFrame();
+  await flush();
+  assert.equal(old.released, true);
+  await player.detach();
+});

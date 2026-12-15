@@ -17,6 +17,15 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 - Built-in Convert: an `unavailable` from before the user asked is no longer applied to the new lift,
   so Exit and Convert again really starts over.
 
+### Fixed — `./player` (preview tier): a list of sources stopped at the first file that failed
+
+- `addPlayer`, `attachPlayer`, `setSource()` and playlist titles: a candidate that errors before its
+  first frame now gives way to the next one in the list. The player used to commit to the first file
+  `canPlayType` accepted, so a browser whose answer is wrong (it says "probably" for a sound codec it
+  cannot decode) showed a black tile although the next file would have played.
+- The handle's `'error'` event now fires only when no candidate is left, and the SDK controls then
+  show "This video could not be played." With a single source the event is unchanged.
+
 ### Fixed — `./call`: no microphone looked unmuted to the others
 
 - A participant whose microphone was refused or missing (or who joined with `audio: false`) is now

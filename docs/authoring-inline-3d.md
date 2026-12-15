@@ -2684,7 +2684,10 @@ What decides whether a clip plays at all, and whether it stays smooth, is mostly
   `canPlayType` strings —
   `addPlayer`'s `src` takes `[{ src, type: 'video/webm; codecs="vp9, opus"' }, …]` and plays the
   first this browser supports (`pickSource()`). A codec-less `'video/mp4'` still answers "maybe",
-  which is why the codecs parameter matters.
+  which is why the codecs parameter matters. If that file errors before its first frame anyway (the
+  browser's answer was wrong, or the file is missing), the player loads the next one in the list.
+  When none is left the handle's `'error'` event fires and the SDK controls show "This video could
+  not be played."; with `controls: 'none'`, show your own message on that event.
 - **Range requests.** The server must answer `Range:` with `206 Partial Content` (object stores —
   S3, GCS, Azure Blob — do by default; some CDNs need it enabled). Without it every seek restarts
   the download and a long clip cannot start before it has fully arrived.

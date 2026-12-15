@@ -9,7 +9,10 @@
 /** `'sbs'` side-by-side, `'tb'` top/bottom (left eye on top) — ./splat setVideo's names — or `'mono'`. */
 export type PlayerFormat = 'sbs' | 'tb' | 'mono';
 
-/** A source: a URL or Blob, or candidates best-first for {@link pickSource}. */
+/**
+ * A source: a URL or Blob, or candidates best-first for {@link pickSource}. A candidate that errors
+ * before its first frame gives way to the next one.
+ */
 export type PlayerSource = string | Blob | Array<string | Blob | { src: string | Blob; type?: string }>;
 export type PlayerControls = 'sdk' | 'none';
 
@@ -223,6 +226,10 @@ export interface PlayerHandle {
   remove(): void;
 
   /** Returns an unsubscribe function, like {@link Inline3D.on}. */
+  /**
+   * `'error'` means nothing could be played: with a list of candidates it fires once the last one
+   * has failed (each earlier failure is a console warning). The SDK controls then say so on the tile.
+   */
   on(event: PlayerEvent, fn: (payload?: unknown) => void): () => void;
   off(event: PlayerEvent, fn: (payload?: unknown) => void): void;
 }
