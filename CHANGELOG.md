@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.69.2 — 2026-12-16
+
 ### Fixed — `./call` (preview tier): the self view could disappear behind another participant's tile on Android
 
 - With the phone held sideways at the start of a call and then turned upright, the self view kept its
