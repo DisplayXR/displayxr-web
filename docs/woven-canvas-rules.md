@@ -292,7 +292,8 @@ frame for the whole drag (`rectCover: { live: false }` keeps the still). The cov
 comes down when `rewoven()` settles. Where the browser reports `wovenState` (DisplayXR Browser on
 Windows), the cover follows the report instead: it goes up only if the tile actually leaves the weave
 after the change, and comes down on the first `woven` read, so a drag the browser keeps weaving shows
-no cover at all (measured below). Pass `rectCover: 'off'` if the page runs its own cover. On
+no cover at all (measured below). On Android, where the browser has no such report but keeps weaving
+the tile across the change, `'auto'` raises no cover. Pass `rectCover: 'off'` if the page runs its own cover. On
 core windows (`addScene` / `addImage` / `addVideo`) the same primitive is opt-in: pass
 `rectCover: 'auto'` (or `{ color, snapshot }`), or keep your own cover and release it on
 `handle.rewoven()`. A move is seen at the next session frame, so a move your page makes after that

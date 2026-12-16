@@ -32,6 +32,8 @@
 // and the pair is connected → back to VP9 (`send-codec-fallback`), and H.264 is not tried again by
 // that transport. Pure, except `queryEncoding`, which calls the injected mediaCapabilities.
 
+export { isAndroid } from '../inline3d-platform.js';
+
 /** The `videoCodec` option's values. */
 export const VIDEO_CODEC_CHOICES = Object.freeze(['auto', 'vp9', 'h264', 'vp8']);
 
@@ -93,18 +95,6 @@ export function decideSendCodec({ pref = 'auto', codecs, h264 = null, vp9 = null
   if (!h264 || !h264.supported || !h264.powerEfficient) return fallback; // (b) no hardware H.264 here
   if (!vp9 || vp9.powerEfficient) return fallback; // (c) VP9 is hardware here too (or unknown): keep it
   return 'H264';
-}
-
-/**
- * Is this an Android device? `navigator.userAgentData.platform` where it exists (it survives
- * "request desktop site"), else the user-agent string. Pure.
- * @param {any} nav  a navigator (or null)
- */
-export function isAndroid(nav) {
-  if (!nav) return false;
-  const p = nav.userAgentData && nav.userAgentData.platform;
-  if (typeof p === 'string' && p) return p === 'Android';
-  return /\bAndroid\b/i.test(String(nav.userAgent || ''));
 }
 
 /** How long an H.264 sender may go without a new encoded frame before it falls back to VP9 (ms). */

@@ -13,6 +13,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   stretched to fit: a thin strip on a phone held in landscape showed people squashed. The crop now has
   the tile's own aspect.
 
+### Fixed — `rectCover: 'auto'` on Android showed a stretched picture after a resize (core; default on `./splat`, `./model`, `./call` with `layout: 'none'`)
+
+- The browser on Android keeps weaving a tile while it moves or resizes, so the 2D cover was woven as a
+  left/right pair: one picture, twice as wide and doubled, for about a second after every change (for
+  example when a tablet is turned). `'auto'` now raises no cover there. `rectCover: { ... }` still does.
+
 ### Fixed — `./call`, `./camera` (preview tier): a 3D camera turned on its side showed a double image
 
 - A tablet or phone turned so that its two lenses are one above the other delivers one upright eye
