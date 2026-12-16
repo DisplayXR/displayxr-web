@@ -13,6 +13,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   that is the DisplayXR 3D camera, it was kept at its full rate. The open camera is now asked for the
   page's rate. Pages that set no rate are unchanged.
 
+## 1.69.0 — 2026-12-15
+
 ### Fixed — a very wide or very tall tile showed a distorted picture (`./call` with `tileAspect: 'fill'`, `addCameraView` with `aspect: 'fill'`)
 
 - The crop stopped at an aspect of 4:1 (or 0.3:1) while the tile itself went further, so the picture was
