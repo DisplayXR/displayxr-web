@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `rectCover: 'auto'` on Android showed a stretched picture after a resize (core; default on `./splat`, `./model`, `./call` with `layout: 'none'`)
+
+- The browser on Android keeps weaving a tile while it moves or resizes, so the 2D cover was woven as a
+  left/right pair: one picture, twice as wide and doubled, for about a second after every change (for
+  example when a tablet is turned). `'auto'` now raises no cover there. `rectCover: { ... }` still does.
+
 ### Fixed — a live side-by-side video could show two different pictures in the two eyes
 
 - A tile that draws each eye separately took the left and the right half from the `<video>` one after
