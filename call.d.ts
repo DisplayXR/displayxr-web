@@ -282,9 +282,11 @@ export interface CallOptions {
    * `'auto'` (default): VP9, except on an Android device where H.264 is a hardware encoder and VP9
    * is not (VP8 / VP9 there are software) and the far end can decode H.264 — then H.264; failing
    * that, the same for H.265 (a desktop peer never negotiates H.264), per sender and re-checked when
-   * the send size changes. A sender that encodes no frame on H.264 or H.265 falls back to VP9 within
-   * ~3 s and that codec is not tried again in that call. `'vp9'` · `'h264'` · `'h265'` · `'vp8'`
-   * force that codec wherever it was negotiated (for testing); otherwise VP9.
+   * the send size changes. A sender that encodes no frame on H.264 or H.265 drops that codec within
+   * ~3 s for the rest of the call and picks again (H.265 after H.264 where it holds, else VP9); a
+   * peer that receives H.264 or H.265 but decodes no frame for ~10 s gets VP9 from then on.
+   * `'vp9'` · `'h264'` · `'h265'` · `'vp8'` force that codec wherever it was negotiated (for
+   * testing); otherwise VP9.
    */
   videoCodec?: 'auto' | 'vp9' | 'h264' | 'h265' | 'vp8';
   /** Participants INCLUDING you. Default 4, clamped to 2..4 (full mesh). */

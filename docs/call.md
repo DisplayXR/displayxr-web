@@ -197,12 +197,20 @@ answer listed first.
 
 **Encode watchdog.** After a sender switches to H.264 or H.265 (on Android, or forced with
 `videoCodec: 'h264'` / `'h265'`), its outbound `framesEncoded` is sampled every second. If no new frame is
-encoded for 2.5 s while its track is live, enabled and unmuted and the pair is connected, every
-sender goes back to VP9, `send-codec-fallback` is logged with the reason (with `debug: true`), and
-that codec is not tried again for the rest of the call. The choice is made
+encoded for 2.5 s while its track is live, enabled and unmuted, its source keeps delivering frames
+(a camera that pauses is not an encoder failure) and the pair is connected, that
+codec is not tried again for the rest of the call and every sender picks again: H.265 after a
+failed H.264 where the rule above holds for it, else VP9. `send-codec-fallback` is logged with
+the reason and the codec it moved to (with `debug: true`). The choice is made
 again whenever the send size changes (`setCamera`, starting or stopping a share). An H.264 sender
 gets a larger bitrate budget than VP9 (×1.4), since H.264 needs more bits for the same picture. Where
 the browser cannot select a sender codec (before Chromium 126, other engines), nothing changes.
+
+**Decode watchdog.** A receiver can negotiate H.264 or H.265 and still decode nothing (its tile
+stays frozen while the bytes arrive). Every receiver samples its inbound H.264 / H.265 video every
+second; if bytes keep arriving with no frame decoded for 10 s, it tells that sender once, and the
+sender stops sending that codec to that peer for the rest of the call (other peers keep it). The
+sender logs `send-codec-fallback`, the receiver `recv-decode-stall` (with `debug: true`).
 
 To check what a device actually sends, read `quality.out` (the `quality` event, or
 `call.diagnostics().peers[i].quality.out`): `codec` (`'video/H264'` / `'video/H265'` / `'video/VP9'`), `encoder`

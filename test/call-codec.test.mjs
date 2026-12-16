@@ -7,12 +7,14 @@
 //    VP9 otherwise (where negotiated), and never throws where the engine ignores or refuses the codec;
 //  - the encode watchdog: an H.264 sender that encodes no frame while it could falls back to VP9,
 //    and H.264 is never tried again by that transport;
+//  - the decode watchdog: a receiver that gets H.264 / H.265 bytes but decodes nothing tells the
+//    sender once, and the sender stops using that codec for that peer only;
 //  - quality.out: the camera's outbound-rtp is picked by mid, never the idle content sender's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { preferVideoCodecs, sortCodecCapabilities, videoCodecOrder, VIDEO_CODEC_ORDER } from '../js/call/sdp.js';
-import { decideSendCodec, findCodec, bitrateForCodec, encodingConfig, normalizeVideoCodec, queryEncoding, H264_BITRATE_FACTOR, watchEncode, canEncode, framesEncodedOf, isAndroid, ENCODE_WATCH_MS } from '../js/call/codec.js';
+import { decideSendCodec, findCodec, bitrateForCodec, encodingConfig, normalizeVideoCodec, queryEncoding, H264_BITRATE_FACTOR, watchEncode, canEncode, framesEncodedOf, sourceFramesOf, isAndroid, ENCODE_WATCH_MS, watchDecode, inboundVideoOf, DECODE_WATCH_MS } from '../js/call/codec.js';
 import { MeshTransport } from '../js/call/transport.js';
 import { maxBitrateKbps, outboundVideoQuality } from '../js/call/wire.js';
 import { normalizeCallOptions } from '../js/call/options.js';
@@ -168,7 +170,7 @@ function fakeSender({ codecs = NEG, width = 2560, height = 720, frameRate = 30, 
 function meshWith(sender, { videoCodec, mc, android = true } = {}) {
   const t = new MeshTransport({ signaling: {}, id: 'a', videoCodec, mediaCapabilities: mc, android, RTCPeerConnection: class {} });
   const pc = { getSenders: () => [sender], getTransceivers: () => [] };
-  t.peers.set('b', { id: 'b', pc });
+  t.peers.set('b', { id: 'b', pc, noDecode: new Set(), decWatch: new Map() });
   t.sendFormat = 'sbs';
   return t;
 }
@@ -531,4 +533,157 @@ test('watchdog: an H.265 sender that encodes nothing falls back to VP9; H.265 is
   assert.equal(t._h264Failed, false);
   await t.tuneSenders();
   assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/VP9', 'sticky');
+});
+
+// ── the decode watchdog: a receiver that negotiated H.264 / H.265 but decodes nothing ─────────
+
+test('watchDecode: bytes arriving with no frame decoded for the window = stall; anything else restarts the clock', () => {
+  const W = DECODE_WATCH_MS;
+  // The first sample is a baseline, never a verdict.
+  let r = watchDecode({ bytes: null, frames: null, progressAt: 0 }, { now: 100, bytes: 5000, frames: 0 });
+  assert.deepEqual(r, { w: { bytes: 5000, frames: 0, progressAt: 100 }, stall: null });
+  r = watchDecode(r.w, { now: 100 + W - 1, bytes: 90000, frames: 0 });
+  assert.equal(r.stall, null);
+  r = watchDecode(r.w, { now: 100 + W, bytes: 120000, frames: 0 });
+  assert.match(r.stall, /no frame decoded in \d+ ms \(framesDecoded 0\)/);
+  // The 2-4 s pauses a tablet's hardware H.265 shows now and then are not a stall.
+  assert.equal(watchDecode({ bytes: 1000, frames: 5, progressAt: 0 }, { now: 4000, bytes: 9000, frames: 5 }).stall, null);
+  // Decoding: progress.
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: 9000, frames: 11 });
+  assert.deepEqual(r, { w: { bytes: 9000, frames: 11, progressAt: 10 * W }, stall: null });
+  // Nothing arriving (camera off, pair down) is not a decode failure.
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: 1000, frames: 10 });
+  assert.equal(r.stall, null);
+  assert.equal(r.w.progressAt, 10 * W);
+  // A new stream (lower counts) or missing stats re-baselines.
+  r = watchDecode({ bytes: 1e6, frames: 900, progressAt: 0 }, { now: 10 * W, bytes: 4000, frames: 0 });
+  assert.equal(r.stall, null);
+  assert.equal(r.w.progressAt, 10 * W);
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: null, frames: null });
+  assert.deepEqual(r, { w: { bytes: null, frames: null, progressAt: 10 * W }, stall: null });
+});
+
+test('inboundVideoOf: every inbound video stream with its codec, bytes and frames decoded', () => {
+  const report = [
+    { type: 'codec', id: 'c1', mimeType: 'video/H265' },
+    { type: 'codec', id: 'c2', mimeType: 'video/VP9' },
+    { type: 'inbound-rtp', kind: 'video', id: 'i1', codecId: 'c1', bytesReceived: 500, framesDecoded: 0 },
+    { type: 'inbound-rtp', kind: 'video', id: 'i2', codecId: 'c2', bytesReceived: 0 },
+    { type: 'inbound-rtp', kind: 'audio', id: 'a1', codecId: 'c3', bytesReceived: 9 },
+  ];
+  assert.deepEqual(inboundVideoOf({ forEach: (fn) => report.forEach(fn) }), [
+    { id: 'i1', codec: 'video/H265', bytes: 500, frames: 0 },
+    { id: 'i2', codec: 'video/VP9', bytes: 0, frames: null },
+  ]);
+  assert.deepEqual(inboundVideoOf(null), []);
+});
+
+/** A receiving pair: inbound video `codec` whose counts come from `sample()`; records what it sends. */
+function receiverMesh(codec, sample) {
+  const t = new MeshTransport({ signaling: {}, id: 'a', RTCPeerConnection: class {} });
+  const sent = [];
+  const report = () => {
+    const { bytes, frames } = sample();
+    const rows = [
+      { type: 'codec', id: 'c', mimeType: codec },
+      { type: 'inbound-rtp', kind: 'video', id: 'in', codecId: 'c', bytesReceived: bytes, framesDecoded: frames },
+    ];
+    return { forEach: (fn) => rows.forEach(fn) };
+  };
+  const pc = { getSenders: () => [], getTransceivers: () => [], getStats: async () => report() };
+  const dc = { readyState: 'open', send: (j) => sent.push(JSON.parse(j)) };
+  t.peers.set('b', { id: 'b', pc, dc, state: 'connected', noDecode: new Set(), decWatch: new Map() });
+  t.log = () => {};
+  return { t, sent };
+}
+
+test('decode watchdog: H.265 bytes arriving with nothing decoded tell the sender once; VP9 or a decoding stream never do', async () => {
+  let bytes = 0;
+  const stuck = receiverMesh('video/H265', () => ({ bytes: (bytes += 40000), frames: 0 }));
+  const t0 = Date.now();
+  await stuck.t._checkDecoders(t0);
+  await stuck.t._checkDecoders(t0 + 1000);
+  assert.deepEqual(stuck.sent, [], 'inside the window');
+  await stuck.t._checkDecoders(t0 + DECODE_WATCH_MS);
+  assert.deepEqual(stuck.sent, [{ type: 'undecodable', codec: 'video/H265' }]);
+  await stuck.t._checkDecoders(t0 + 2 * DECODE_WATCH_MS);
+  assert.equal(stuck.sent.length, 1, 'once');
+
+  let frames = 0;
+  const fine = receiverMesh('video/H265', () => ({ bytes: (bytes += 40000), frames: (frames += 30) }));
+  const vp9 = receiverMesh('video/VP9', () => ({ bytes: (bytes += 40000), frames: 0 }));
+  for (const m of [fine, vp9]) {
+    for (let i = 0; i <= 4; i++) await m.t._checkDecoders(t0 + i * DECODE_WATCH_MS);
+    assert.deepEqual(m.sent, []);
+  }
+});
+
+test('undecodable: that peer gets VP9 from now on, the other peer keeps H.265; the log says where it went', async () => {
+  const logs = [];
+  const toB = statsSender(() => 0, { codecs: DESKTOP_PEER });
+  const toC = statsSender(() => 0, { codecs: DESKTOP_PEER });
+  const t = meshWith(toB, { mc: fakeMC({ H265: HW, VP9: SW }) });
+  t.peers.set('c', { id: 'c', pc: { getSenders: () => [toC], getTransceivers: () => [] }, noDecode: new Set(), decWatch: new Map() });
+  t.log = (tag, o) => logs.push([tag, o]);
+  await t.tuneSenders();
+  assert.equal(toB.params.encodings[0].codec.mimeType, 'video/H265');
+  assert.equal(toC.params.encodings[0].codec.mimeType, 'video/H265');
+  await t._onUndecodable(t.peers.get('b'), { type: 'undecodable', codec: 'video/H265' });
+  assert.equal(toB.params.encodings[0].codec.mimeType, 'video/VP9');
+  assert.equal(toC.params.encodings[0].codec.mimeType, 'video/H265', 'only that peer');
+  const fb = logs.find(([tag]) => tag === 'send-codec-fallback');
+  assert.deepEqual(fb[1], { peer: 'b', from: 'video/H265', to: 'video/VP9', reason: 'the far end decodes no frame' });
+  assert.equal(t._h265Failed, false, 'not a failure of this encoder');
+  await t.tuneSenders();
+  assert.equal(toB.params.encodings[0].codec.mimeType, 'video/VP9', 'sticky for that peer');
+  // Anything but H.264 / H.265 is ignored.
+  await t._onUndecodable(t.peers.get('c'), { type: 'undecodable', codec: 'video/VP9' });
+  assert.equal(t.peers.get('c').noDecode.size, 0);
+});
+
+test('encode watchdog: a failed H.264 encoder moves to H.265 where it holds, and the log says H.265', async () => {
+  const logs = [];
+  const s = statsSender(() => 0, { codecs: BOTH });
+  const t = meshWith(s, { mc: fakeMC({ H264: HW, H265: HW, VP9: SW }) });
+  t.log = (tag, o) => logs.push([tag, o]);
+  t.peers.get('b').state = 'connected';
+  await t.tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H264');
+  const t0 = Date.now();
+  await t._checkEncoders(t0 + 1000);
+  await t._checkEncoders(t0 + 3000);
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H265');
+  const fb = logs.find(([tag]) => tag === 'send-codec-fallback');
+  assert.equal(fb[1].from, 'video/H264');
+  assert.equal(fb[1].to, 'video/H265');
+});
+
+test('sourceFramesOf: frames the video media-source delivered, or null', () => {
+  const rep = (rows) => ({ forEach: (fn) => rows.forEach(fn) });
+  assert.equal(sourceFramesOf(rep([{ type: 'media-source', kind: 'audio', frames: 9 }, { type: 'media-source', kind: 'video', frames: 120 }])), 120);
+  assert.equal(sourceFramesOf(rep([{ type: 'outbound-rtp', kind: 'video', framesEncoded: 5 }])), null);
+  assert.equal(sourceFramesOf(null), null);
+});
+
+test('encode watchdog: a camera that delivers nothing is not an encoder failure; one that delivers while nothing is encoded is', async () => {
+  const logs = [];
+  let source = 100;
+  const s = statsSender(() => 0, { codecs: DESKTOP_PEER });
+  s.getStats = async () => ({ forEach: (fn) => [{ type: 'outbound-rtp', kind: 'video', framesEncoded: 0 }, { type: 'media-source', kind: 'video', frames: source }].forEach(fn) });
+  const t = meshWith(s, { mc: fakeMC({ H265: HW, VP9: SW }) });
+  t.log = (tag, o) => logs.push([tag, o]);
+  t.peers.get('b').state = 'connected';
+  await t.tuneSenders();
+  const t0 = Date.now();
+  // The camera pauses (another tab took it): 10 s without a source frame or an encoded one.
+  for (let i = 1; i <= 10; i++) await t._checkEncoders(t0 + i * 1000);
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H265', 'paused camera: kept');
+  assert.equal(t._h265Failed, false);
+  // The camera delivers again and the encoder still produces nothing: that is a failure.
+  for (let i = 11; i <= 14; i++) {
+    source += 30;
+    await t._checkEncoders(t0 + i * 1000);
+  }
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9');
+  assert.equal(t._h265Failed, true);
 });

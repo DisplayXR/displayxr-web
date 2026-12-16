@@ -31,8 +31,17 @@
 //
 // THE ENCODE WATCHDOG, for the senders that do switch (Android, or a forced 'h264' / 'h265'): the
 // transport watches the sender's outbound-rtp `framesEncoded` (`watchEncode`): no new frame for
-// ENCODE_WATCH_MS while the track is live, enabled and unmuted and the pair is connected → back
-// to VP9 (`send-codec-fallback`), and that codec is not tried again by that transport. Pure, except `queryEncoding`, which calls the injected mediaCapabilities.
+// ENCODE_WATCH_MS while the track is live, enabled and unmuted, its source keeps delivering frames
+// (a camera that pauses, e.g. while another tab takes it, is not an encoder failure) and the pair
+// is connected → that
+// codec is not tried again by that transport, and the rule picks again: H.265 after a failed H.264
+// where it holds, else VP9 (`send-codec-fallback`).
+//
+// THE DECODE WATCHDOG, on the receiving side (`watchDecode`): an H.264 / H.265 stream whose bytes
+// keep arriving with no frame decoded for DECODE_WATCH_MS (a receiver that negotiated the codec but
+// cannot decode it: a frozen tile) → the receiver tells the sender once (`undecodable`), and the
+// sender stops using that codec for that peer only. Pure, except `queryEncoding`, which calls the
+// injected mediaCapabilities.
 
 export { isAndroid } from '../inline3d-platform.js';
 
@@ -105,7 +114,7 @@ export function decideSendCodec({ pref = 'auto', codecs, h264 = null, h265 = nul
   return fallback;
 }
 
-/** How long an H.264 sender may go without a new encoded frame before it falls back to VP9 (ms). */
+/** How long an H.264 / H.265 sender may go without a new encoded frame before it drops that codec (ms). */
 export const ENCODE_WATCH_MS = 2500;
 /** How often the transport samples a watched sender's outbound-rtp (ms). */
 export const ENCODE_CHECK_MS = 1000;
@@ -124,11 +133,11 @@ export function canEncode(track, connected) {
 }
 
 /**
- * One step of the encode watchdog for a sender switched to H.264. `w` is the watch:
+ * One step of the encode watchdog for a sender switched to H.264 or H.265. `w` is the watch:
  * `{ frames, progressAt }` = the last `framesEncoded` seen (null = no baseline yet) and when it last
  * moved (start: the switch time). A sample that cannot encode (`canEncode` false) restarts the
  * clock; a lower count (a new stream) re-baselines; a higher one is progress. Returns the next
- * watch and `fallback`: null, or the reason to go back to VP9 (no new frame for `windowMs` while it
+ * watch and `fallback`: null, or the reason to drop the codec (no new frame for `windowMs` while it
  * could encode). Pure — the cases are in test/call-codec.test.mjs.
  * @param {{frames: number|null, progressAt: number}} w
  * @param {{now: number, framesEncoded?: number|null, encodable: boolean}} s
@@ -152,6 +161,64 @@ export function framesEncodedOf(report) {
   if (!report || typeof report.forEach !== 'function') return null;
   report.forEach((s) => {
     if (s && s.type === 'outbound-rtp' && (s.kind || s.mediaType) === 'video' && typeof s.framesEncoded === 'number') n = Math.max(n === null ? 0 : n, s.framesEncoded);
+  });
+  return n;
+}
+
+/**
+ * How long a received H.264 / H.265 stream may arrive without a decoded frame before the far end is
+ * told (ms). A hardware H.265 stream from a tablet pauses 2-4 s now and then and recovers by itself;
+ * telling the sender then would cost the whole call its hardware encoder.
+ */
+export const DECODE_WATCH_MS = 10000;
+
+/**
+ * One step of the decode watchdog for a received H.264 / H.265 stream. `w` is the watch:
+ * `{ bytes, frames, progressAt }` (null = no baseline yet). Bytes not arriving (the far end's
+ * camera is off, the pair is down) or a decoded frame restarts the clock; lower counts (a new
+ * stream) re-baseline. Returns the next watch and `stall`: null, or the reason to tell the sender
+ * (bytes kept arriving but no frame decoded for `windowMs`). Pure.
+ * @param {{bytes: number|null, frames: number|null, progressAt: number}} w
+ * @param {{now: number, bytes?: number|null, frames?: number|null}} s
+ * @param {number} [windowMs]
+ * @returns {{ w: {bytes: number|null, frames: number|null, progressAt: number}, stall: string|null }}
+ */
+export function watchDecode(w, { now, bytes, frames }, windowMs = DECODE_WATCH_MS) {
+  const b = typeof bytes === 'number' ? bytes : null;
+  const f = typeof frames === 'number' ? frames : null;
+  const next = { bytes: b, frames: f, progressAt: now };
+  if (b === null || f === null || w.bytes === null || w.frames === null) return { w: next, stall: null };
+  if (b <= w.bytes || f !== w.frames) return { w: next, stall: null }; // nothing arriving, decoding, or a new stream
+  const idle = now - w.progressAt;
+  if (idle < windowMs) return { w: { ...next, progressAt: w.progressAt }, stall: null };
+  return { w: { ...next, progressAt: w.progressAt }, stall: `no frame decoded in ${Math.round(idle)} ms (framesDecoded ${f})` };
+}
+
+/**
+ * Every inbound video stream of a getStats() report: `{ id, codec, bytes, frames }` (codec = the
+ * mimeType, bytes = bytesReceived, frames = framesDecoded). Pure.
+ */
+export function inboundVideoOf(report) {
+  const out = [];
+  if (!report || typeof report.forEach !== 'function') return out;
+  const codecs = {};
+  report.forEach((s) => {
+    if (s && s.type === 'codec') codecs[s.id] = s.mimeType;
+  });
+  report.forEach((s) => {
+    if (s && s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'video') {
+      out.push({ id: s.id, codec: codecs[s.codecId] || null, bytes: s.bytesReceived ?? null, frames: s.framesDecoded ?? null });
+    }
+  });
+  return out;
+}
+
+/** Frames the sender's video source delivered (media-source `frames`) from its getStats() report, or null. Pure. */
+export function sourceFramesOf(report) {
+  let n = null;
+  if (!report || typeof report.forEach !== 'function') return null;
+  report.forEach((s) => {
+    if (s && s.type === 'media-source' && (s.kind || s.mediaType) === 'video' && typeof s.frames === 'number') n = Math.max(n === null ? 0 : n, s.frames);
   });
   return n;
 }
