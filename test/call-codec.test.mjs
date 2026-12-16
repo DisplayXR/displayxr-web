@@ -483,6 +483,11 @@ test("'auto' with H.265: when H.264 is not negotiated or not hardware; H.264 sti
   assert.equal(decideSendCodec({ pref: 'auto', codecs: BOTH, h264: HW, h265: HW, vp9: SW, h264Failed: true, android: true }), 'H265', 'H.264 failed: H.265 next');
 });
 
+test('encodingInfo for H.265 leaves out level-id (the far end\'s decode level, not the encode level)', () => {
+  const cfg = encodingConfig(findCodec(DESKTOP_PEER, 'H265'), { width: 2560, height: 720, framerate: 30, bitrate: 4e6 });
+  assert.equal(cfg.video.contentType, 'video/H265;profile-id=1;tier-flag=0;tx-mode=SRST');
+});
+
 test("forced 'h265': when negotiated and not failed, else VP9; findCodec picks Main", () => {
   assert.equal(normalizeVideoCodec('H265'), 'h265');
   assert.equal(decideSendCodec({ pref: 'h265', codecs: DESKTOP_PEER }), 'H265');

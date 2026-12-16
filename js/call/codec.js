@@ -173,15 +173,18 @@ export function bitrateForCodec(kbps, mimeType) {
 
 /**
  * The `encodingInfo` configuration for one negotiated codec at a send size. The codec's fmtp
- * parameters ride on the content type (`video/H264;packetization-mode=1;profile-level-id=…`). Pure.
+ * parameters ride on the content type (`video/H264;packetization-mode=1;profile-level-id=…`),
+ * except H.265 `level-id`: that is the most the far end can decode (level 6 from a desktop), not
+ * what this sender must encode, and an encoder that tops out lower answers `supported: false`. Pure.
  * @param {{mimeType: string, sdpFmtpLine?: string}} codec
  * @param {{width: number, height: number, framerate: number, bitrate: number}} size  bitrate in bps
  */
 export function encodingConfig(codec, { width, height, framerate, bitrate }) {
+  const h265 = nameOf(codec) === 'H265';
   const fmtp = String(codec.sdpFmtpLine || '')
     .split(';')
     .map((x) => x.trim())
-    .filter(Boolean);
+    .filter((x) => x && !(h265 && x.startsWith('level-id=')));
   return {
     type: 'webrtc',
     video: { contentType: [codec.mimeType, ...fmtp].join(';'), width, height, bitrate, framerate },
