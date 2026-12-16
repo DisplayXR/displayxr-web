@@ -763,7 +763,8 @@ test('dxr-signal/1: a socket that goes silent without a close is noticed and rej
     a.hooks.onReconnect = (peers) => a.ev.push(['reconnect', peers]);
     const b = hooksRecorder('peerBBBB2');
     const sa = await dxrSignaling(srv.url, { WebSocket: SilentableWS, pingMs: 100 }).join(room, a.hooks);
-    const sb = await dxrSignaling(srv.url).join(room, b.hooks);
+    // Its own keep-alive has to beat the server's short idle time, or the server drops it too.
+    const sb = await dxrSignaling(srv.url, { pingMs: 100 }).join(room, b.hooks);
     await a.until((e) => e[0] === 'joined');
     mute = true;
     await a.until((e) => e[0] === 'disconnect', 2000);
