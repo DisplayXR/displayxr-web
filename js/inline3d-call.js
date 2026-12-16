@@ -91,6 +91,7 @@
 // SDK's teardown synchronously, so no listener can distinguish them afterwards); `leave()`
 // restores it.
 
+import { isAndroid } from './inline3d-platform.js';
 import { sharedInline3D } from './inline3d.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
 import { boxAspect } from './camera/geometry.js';
@@ -2588,6 +2589,26 @@ class SelfTile {
     this._unobserve = observeBox(this.stage, (w, h) => this._onBox(w, h));
     this.view = null; // the CameraView over the current camera
     this.cam = null;
+    this._claimId();
+  }
+
+  /**
+   * Keep the self view in front of the others' tiles on Android. Where that browser does not know
+   * the stacking order of two overlapping tiles (displayxr-browser-pvt#458), the canvas that had a
+   * layer FIRST stays on top for the life of the page; registering again does not change it. A self
+   * view that starts flat (a device held sideways) would come last and vanish behind a tile. So its
+   * canvas gets one layer, closed at once, before any other tile exists. Nothing is woven by it.
+   */
+  _claimId() {
+    const Layer = globalThis.XRDisplayLayer;
+    const session = this.call.woven && this.call.wall.session;
+    if (!session || typeof Layer !== 'function' || !isAndroid(globalThis.navigator)) return;
+    try {
+      new Layer(session, this.canvas, {}).close();
+      this.call.log('self-first', { ok: true });
+    } catch (err) {
+      this.call.log('self-first', { ok: false, message: String((err && err.message) || err).slice(0, 200) });
+    }
   }
 
   /** 'woven-sbs' | 'flat-left' | 'flat' | null (no camera). */
