@@ -85,7 +85,7 @@ export function normalizeCallOptions(opts = {}) {
     iceServers: Array.isArray(opts.iceServers) ? opts.iceServers : undefined,
     // Which codec each video sender encodes (call/codec.js): 'auto' = H.264 where that is the
     // hardware encoder and VP9 is not (an Android sender) and the far end decodes it, else the
-    // negotiated default (VP9); 'vp9' | 'h264' | 'vp8' force it where negotiated (testing).
+    // negotiated default (VP9); 'vp9' | 'h264' | 'h265' | 'vp8' force it where negotiated (testing).
     videoCodec: normalizeVideoCodec(opts.videoCodec),
     // 'auto' | 'stereo' | 'mono' | deviceId | MediaStream | a StereoCamera from /camera.
     camera: opts.camera === undefined ? 'auto' : opts.camera,

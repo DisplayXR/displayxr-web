@@ -61,6 +61,8 @@ const DISCONNECTED_GRACE_MS = 4000;
 const ICE_RESTART_TIMEOUT_MS = 10000;
 const CONNECT_TIMEOUT_MS = 20000;
 const ANSWERER_WAIT_MS = 8000;
+/** Sender codecs the encode watchdog watches (the hardware ones a sender switches to). */
+const WATCHED = Object.freeze(['video/H264', 'video/H265']);
 // Renew relay credentials this long before they expire (a quarter of a short lifetime at most). Well
 // before the browser's own allocation refresh, a minute ahead of the end, would be refused.
 const ICE_RENEW_LEAD_MS = 120000;
@@ -99,7 +101,7 @@ export class MeshTransport {
    * @param {RTCIceServer[]} [o.iceServers]  overrides what the signalling server hands out
    * @param {any} [o.RTCPeerConnection]  injectable for tests
    * @param {(tag: string, obj: object) => void} [o.log]
-   * @param {'auto'|'vp9'|'h264'|'vp8'} [o.videoCodec]  which codec each video sender encodes (call/codec.js)
+   * @param {'auto'|'vp9'|'h264'|'h265'|'vp8'} [o.videoCodec]  which codec each video sender encodes (call/codec.js)
    * @param {any} [o.mediaCapabilities]  injectable for tests (default navigator.mediaCapabilities)
    * @param {boolean} [o.android]  injectable for tests (default: isAndroid(navigator))
    */
@@ -140,14 +142,15 @@ export class MeshTransport {
     this._codecUnsupported = false;
     /** @type {WeakMap<object, string|null>} the codec each sender was last set to (for the log) */
     this._sendCodec = new WeakMap();
-    // The encode watchdog (call/codec.js watchEncode): every sender switched to H.264, its peer,
-    // slot and progress; the sampling timer (runs only while something is watched); and whether
-    // H.264 already failed here (sticky for this transport: never switched to again).
+    // The encode watchdog (call/codec.js watchEncode): every sender switched to H.264 or H.265, its
+    // peer, slot and progress; the sampling timer (runs only while something is watched); and
+    // whether each codec already failed here (sticky for this transport: never switched to again).
     /** @type {Map<object, {peer: string, slot: string, frames: number|null, progressAt: number}>} */
     this._encWatch = new Map();
     this._encTimer = null;
     this._encChecking = false;
     this._h264Failed = false;
+    this._h265Failed = false;
   }
 
   /** Remote peers currently in the mesh (not counting this one). */
@@ -855,8 +858,8 @@ export class MeshTransport {
   /**
    * Hold resolution, drop frame rate under pressure (a halved SBS width halves each eye), and
    * share the uplink across the mesh: `maxBitrate` falls as peers join. Each video sender also
-   * gets its encode codec (call/codec.js: H.264 where that is the hardware encoder and the far end
-   * can decode it, else VP9 where negotiated, else the negotiated default), and an H.264 sender a
+   * gets its encode codec (call/codec.js: H.264, else H.265, where that is the hardware encoder and
+   * the far end can decode it, else VP9 where negotiated, else the negotiated default), and an H.264 sender a
    * larger budget (H264_BITRATE_FACTOR) and the encode watchdog (`_checkEncoders`). Runs on
    * connect, on every replaceTrack (a new camera or content size) and when peers come and go.
    * Never throws.
@@ -918,7 +921,7 @@ export class MeshTransport {
             this._sendCodec.set(s, now);
             if (was !== undefined || now) this.log('send-codec', { peer: rec.id, slot: isContent ? 'content' : 'camera', codec: now || 'default', pref: this.videoCodec });
           }
-          if (now === 'video/H264') {
+          if (WATCHED.includes(now)) {
             if (!this._encWatch.has(s) || was !== now) this._watchEncoder(s, rec.id, isContent ? 'content' : 'camera');
           } else {
             this._encWatch.delete(s);
@@ -941,21 +944,25 @@ export class MeshTransport {
   async _pickSendCodec(sender, kbps) {
     if (this._codecUnsupported) return null;
     const h264Failed = this._h264Failed;
+    const h265Failed = this._h265Failed;
     try {
       const params = sender.getParameters();
       const codecs = params && Array.isArray(params.codecs) ? params.codecs : [];
       if (!codecs.length) return null;
       let h264 = null;
+      let h265 = null;
       let vp9 = null;
-      if (this.videoCodec === 'auto' && this.android && !h264Failed && findCodec(codecs, 'H264')) {
+      if (this.videoCodec === 'auto' && this.android) {
         const st = (sender.track && typeof sender.track.getSettings === 'function' && sender.track.getSettings()) || {};
         const size = { width: st.width | 0, height: st.height | 0, framerate: Math.round(st.frameRate || 30) };
-        h264 = await this._encodingInfo(findCodec(codecs, 'H264'), { ...size, bitrate: bitrateForCodec(kbps, 'video/H264') * 1000 });
-        if (h264 && h264.supported && h264.powerEfficient) {
+        const hw = (r) => !!(r && r.supported && r.powerEfficient);
+        if (!h264Failed && findCodec(codecs, 'H264')) h264 = await this._encodingInfo(findCodec(codecs, 'H264'), { ...size, bitrate: bitrateForCodec(kbps, 'video/H264') * 1000 });
+        if (!hw(h264) && !h265Failed && findCodec(codecs, 'H265')) h265 = await this._encodingInfo(findCodec(codecs, 'H265'), { ...size, bitrate: kbps * 1000 });
+        if (hw(h264) || hw(h265)) {
           vp9 = await this._encodingInfo(findCodec(codecs, 'VP9') || { mimeType: 'video/VP9' }, { ...size, bitrate: kbps * 1000 });
         }
       }
-      const name = decideSendCodec({ pref: this.videoCodec, codecs, h264, vp9, h264Failed, android: this.android });
+      const name = decideSendCodec({ pref: this.videoCodec, codecs, h264, h265, vp9, h264Failed, h265Failed, android: this.android });
       return name ? findCodec(codecs, name) : null;
     } catch (err) {
       this.log('send-codec-error', { err: String(err) });
@@ -971,7 +978,7 @@ export class MeshTransport {
 
   // ── the encode watchdog (call/codec.js) ─────────────────────────────────────────────────
 
-  /** Start watching a sender that was just switched to H.264 (baseline: its frames right now). */
+  /** Start watching a sender that was just switched to H.264 or H.265 (baseline: its frames right now). */
   _watchEncoder(sender, peer, slot) {
     const w = { peer, slot, frames: null, progressAt: Date.now() };
     this._encWatch.set(sender, w);
@@ -990,9 +997,9 @@ export class MeshTransport {
   }
 
   /**
-   * One watchdog pass over every H.264 sender: sample its outbound-rtp `framesEncoded` and step
-   * `watchEncode`. A sender that stopped producing frames while it could encode falls back: H.264
-   * is marked failed for this transport (sticky) and tuneSenders puts every sender on VP9. The
+   * One watchdog pass over every H.264 / H.265 sender: sample its outbound-rtp `framesEncoded` and
+   * step `watchEncode`. A sender that stopped producing frames while it could encode falls back: its
+   * codec is marked failed for this transport (sticky) and tuneSenders puts every sender on VP9. The
    * timer stops when nothing is watched. Never throws.
    * @param {number} [now]  injectable for tests
    */
@@ -1003,7 +1010,8 @@ export class MeshTransport {
     try {
       for (const [s, w] of [...this._encWatch]) {
         const rec = this.peers.get(w.peer);
-        if (this.stopped || !rec || !rec.pc || !rec.pc.getSenders().includes(s) || this._sendCodec.get(s) !== 'video/H264') {
+        const codec = this._sendCodec.get(s);
+        if (this.stopped || !rec || !rec.pc || !rec.pc.getSenders().includes(s) || !WATCHED.includes(codec)) {
           this._encWatch.delete(s);
           continue;
         }
@@ -1018,9 +1026,10 @@ export class MeshTransport {
         w.progressAt = step.w.progressAt;
         if (step.fallback) {
           failed = true;
-          this._h264Failed = true;
+          if (codec === 'video/H265') this._h265Failed = true;
+          else this._h264Failed = true;
           this._encWatch.delete(s);
-          this.log('send-codec-fallback', { peer: w.peer, slot: w.slot, from: 'video/H264', to: 'video/VP9', reason: step.fallback });
+          this.log('send-codec-fallback', { peer: w.peer, slot: w.slot, from: codec, to: 'video/VP9', reason: step.fallback });
         }
       }
     } finally {

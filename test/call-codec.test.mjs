@@ -450,3 +450,80 @@ test('quality.out: without a mid, the idle content sender is never picked (most 
   assert.equal(ex.out.powerEfficient, null);
   assert.deepEqual(outboundVideoQuality({ forEach() {}, get() {} }, {}), { out: null, prev: null });
 });
+
+// ── H.265: the Android sender's hardware option when H.264 is not negotiated ───────────────────
+
+// What an Android sender negotiates with a desktop peer: no H.264 (the desktop cannot encode it),
+// H.265 Main and Main 10.
+const DESKTOP_PEER = [
+  { mimeType: 'video/VP9', sdpFmtpLine: 'profile-id=0' },
+  { mimeType: 'video/VP8' },
+  { mimeType: 'video/AV1' },
+  { mimeType: 'video/H265', sdpFmtpLine: 'level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST' },
+  { mimeType: 'video/H265', sdpFmtpLine: 'level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST' },
+];
+const BOTH = [...NEG, ...DESKTOP_PEER.slice(3)];
+
+test("'auto' with H.265: when H.264 is not negotiated or not hardware; H.264 still first", () => {
+  const rows = [
+    // codecs, h264, h265, vp9, expected
+    [DESKTOP_PEER, null, HW, SW, 'H265'], // Android to a desktop peer
+    [BOTH, SW, HW, SW, 'H265'], // H.264 negotiated but software
+    [BOTH, HW, HW, SW, 'H264'], // both hardware: H.264 as before
+    [DESKTOP_PEER, null, SW, SW, 'VP9'], // software H.265
+    [DESKTOP_PEER, null, null, SW, 'VP9'], // unknown
+    [DESKTOP_PEER, null, HW, HW, 'VP9'], // hardware VP9 here: keep VP9
+    [NO_H264, null, HW, SW, 'VP9'], // H.265 not negotiated
+  ];
+  for (const [codecs, h264, h265, vp9, want] of rows) {
+    assert.equal(decideSendCodec({ pref: 'auto', codecs, h264, h265, vp9, android: true }), want, JSON.stringify({ h264, h265, vp9, want }));
+  }
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: DESKTOP_PEER, h265: HW, vp9: SW }), 'VP9', '(0) not Android');
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: DESKTOP_PEER, h265: HW, vp9: SW, h265Failed: true, android: true }), 'VP9', 'after an H.265 failure');
+  assert.equal(decideSendCodec({ pref: 'auto', codecs: BOTH, h264: HW, h265: HW, vp9: SW, h264Failed: true, android: true }), 'H265', 'H.264 failed: H.265 next');
+});
+
+test("forced 'h265': when negotiated and not failed, else VP9; findCodec picks Main", () => {
+  assert.equal(normalizeVideoCodec('H265'), 'h265');
+  assert.equal(decideSendCodec({ pref: 'h265', codecs: DESKTOP_PEER }), 'H265');
+  assert.equal(decideSendCodec({ pref: 'h265', codecs: NEG }), 'VP9');
+  assert.equal(decideSendCodec({ pref: 'h265', codecs: DESKTOP_PEER, h265Failed: true }), 'VP9');
+  assert.match(findCodec(DESKTOP_PEER, 'h265').sdpFmtpLine, /profile-id=1;/);
+  assert.equal(bitrateForCodec(6000, 'video/H265'), 6000);
+});
+
+test('tuneSenders: an Android sender with a desktop peer (HW H.265, SW VP9) encodes H.265 with the VP9 budget', async () => {
+  const s = fakeSender({ codecs: DESKTOP_PEER });
+  const mc = fakeMC({ H265: HW, VP9: SW });
+  await meshWith(s, { mc }).tuneSenders();
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/H265');
+  assert.match(s.params.encodings[0].codec.sdpFmtpLine, /profile-id=1;/);
+  assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+  // The same sender on a desktop stays on VP9 and asks nothing.
+  const d = fakeSender({ codecs: DESKTOP_PEER });
+  const dmc = fakeMC({ H265: HW, VP9: SW });
+  await meshWith(d, { mc: dmc, android: false }).tuneSenders();
+  assert.equal(d.params.encodings[0].codec.mimeType, 'video/VP9');
+  assert.equal(dmc.calls.length, 0);
+});
+
+test('watchdog: an H.265 sender that encodes nothing falls back to VP9; H.265 is not tried again', async () => {
+  const logs = [];
+  const stuck = statsSender(() => 0, { codecs: DESKTOP_PEER });
+  const t = meshWith(stuck, { mc: fakeMC({ H265: HW, VP9: SW }) });
+  t.log = (tag, o) => logs.push([tag, o]);
+  t.peers.get('b').state = 'connected';
+  await t.tuneSenders();
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/H265');
+  assert.ok(t._encWatch.has(stuck), 'watched');
+  const t0 = Date.now();
+  await t._checkEncoders(t0 + 1000);
+  await t._checkEncoders(t0 + 3000);
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/VP9');
+  const fb = logs.find(([tag]) => tag === 'send-codec-fallback');
+  assert.equal(fb[1].from, 'video/H265');
+  assert.equal(t._h265Failed, true);
+  assert.equal(t._h264Failed, false);
+  await t.tuneSenders();
+  assert.equal(stuck.params.encodings[0].codec.mimeType, 'video/VP9', 'sticky');
+});

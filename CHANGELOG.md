@@ -7,6 +7,17 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed in `./call`: an Android camera sent a few frames per second to a desktop peer
+
+- With `videoCodec: 'auto'`, an Android sender switches to its hardware H.264 encoder, but only
+  where H.264 was negotiated, and a desktop peer never negotiates it (the desktop browser cannot
+  encode H.264). So an Android device kept encoding side-by-side VP9 in software, about 10 fps at
+  2560×720 on a current tablet. It now switches to hardware **H.265** where H.264 is not available
+  and both ends negotiated H.265: about 50 fps on the same tablet. Same rule otherwise (Android
+  only, VP9 not hardware, `encodingInfo` says hardware), same encode watchdog (no frame for 2.5 s:
+  back to VP9, H.265 not tried again in that call).
+- New forced choice `videoCodec: 'h265'` (for testing).
+
 ### Fixed — a live side-by-side video could show two different pictures in the two eyes
 
 - A tile that draws each eye separately took the left and the right half from the `<video>` one after
