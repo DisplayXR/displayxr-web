@@ -93,6 +93,7 @@
 
 import { sharedInline3D } from './inline3d.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
+import { boxAspect } from './camera/geometry.js';
 import * as wire from './call/wire.js';
 import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEARTBEAT_MS, CONV_FRESH_MS, APP_MAX_PER_SEC, APP_RECV_MAX_PER_SEC, newPeerId, parseInviteLink, normalizeHint, normalizeState, normalizeConv, makeConv, makeAppMessage, normalizeApp, windowGate, selectedPath, outboundVideoQuality, sanitizeName, rateGate, createConvergence, eyeOutputSize, backoffMs } from './call/wire.js';
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
@@ -1747,8 +1748,6 @@ function weaveEvent(id, res, kind = 'camera') {
   return ev;
 }
 
-/** `theme.tileAspect: 'fill'`: a stage box's aspect, clamped to what a woven tile may take. */
-const clampAspect = (w, h) => Math.max(0.3, Math.min(4, w / h));
 
 /** Size a FLAT (never woven) canvas to its box × dpr. Returns false if it has no box yet. */
 function sizeFlat(canvas) {
@@ -1904,7 +1903,7 @@ class Tile {
   _onBox(w, h) {
     const prev = this._box;
     this._box = { w, h };
-    if (w > 0 && h > 0) this._aspect = clampAspect(w, h);
+    if (w > 0 && h > 0) this._aspect = boxAspect(w, h);
     if (!prev || !w || !h || (prev.w === w && prev.h === h)) return;
     const handle = this.handle;
     if (!handle || !this._fwSettled || typeof handle.rewoven !== 'function') return;

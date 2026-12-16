@@ -36,7 +36,7 @@
 // other by half of it each to put that subject at the display plane.
 
 import { openCamera as openDevice } from './camera/capture.js';
-import { eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
+import { boxAspect, eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
 import { createConvergence } from './camera/converge.js';
 import { lumaFromRgba, createDisparityTrack, createFocusTracker } from './camera/disparity.js';
@@ -540,7 +540,7 @@ class CameraView {
     // A self view mirrors; a rear camera shows the world as it is. Unset: mirror unless the track
     // says it faces the environment (an unknown facing is a webcam pointed at the viewer).
     this.mirror = o.mirror === undefined ? cam.facing !== 'environment' : !!o.mirror;
-    // 'fill': the canvas box's own aspect, read at paint (clamped like a number) — `_eyeAspect()`.
+    // 'fill': the canvas box's own aspect, read at paint — `_eyeAspect()`.
     this.aspect = o.aspect === 'fill' ? 'fill' : typeof o.aspect === 'number' && o.aspect > 0.3 && o.aspect < 4 ? o.aspect : 16 / 9;
     // The core's rect cover on the woven registration (undefined = the core's default, off).
     this.rectCover = o.rectCover;
@@ -870,7 +870,7 @@ class CameraView {
     if (this.aspect !== 'fill') return this.aspect;
     const w = this.canvas.clientWidth || 0;
     const h = this.canvas.clientHeight || 0;
-    if (w > 0 && h > 0) this._fillAspect = Math.max(0.3, Math.min(4, w / h));
+    if (w > 0 && h > 0) this._fillAspect = boxAspect(w, h);
     return this._fillAspect || 16 / 9;
   }
 

@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — a very wide or very tall tile showed a distorted picture (`./call` with `tileAspect: 'fill'`, `addCameraView` with `aspect: 'fill'`)
+
+- The crop stopped at an aspect of 4:1 (or 0.3:1) while the tile itself went further, so the picture was
+  stretched to fit: a thin strip on a phone held in landscape showed people squashed. The crop now has
+  the tile's own aspect.
+
 ### Fixed — a live side-by-side video could show two different pictures in the two eyes
 
 - A tile that draws each eye separately took the left and the right half from the `<video>` one after

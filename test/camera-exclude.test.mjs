@@ -190,12 +190,12 @@ test("addCameraView: rectCover reaches the wall's addImage only when given; aspe
   view.paint();
   const buf = calls.at(-1).src;
   assert.ok(Math.abs(buf.width / 2 / buf.height - 0.75) < 0.02, `per-eye ${buf.width / 2}x${buf.height} = the box's 3:4`);
-  Object.assign(canvas, { clientWidth: 800, clientHeight: 200 });
+  Object.assign(canvas, { clientWidth: 1000, clientHeight: 100 });
   view.paint();
-  assert.ok(Math.abs(buf.width / 2 / buf.height - 4) < 0.05, 'a 4:1 box, clamped at 4');
+  assert.ok(Math.abs(buf.width / 2 / buf.height - 10) < 0.2, 'a thin strip is cropped to its own aspect');
   Object.assign(canvas, { clientWidth: 0, clientHeight: 0 });
   view.paint();
-  assert.ok(Math.abs(buf.width / 2 / buf.height - 4) < 0.05, 'a box with no size keeps the last aspect');
+  assert.ok(Math.abs(buf.width / 2 / buf.height - 10) < 0.2, 'a box with no size keeps the last aspect');
   view.remove();
   const num = addCameraView(wall, doc.createElement('canvas'), cam, { _loop: false, aspect: 4 / 3 });
   num.paint();
