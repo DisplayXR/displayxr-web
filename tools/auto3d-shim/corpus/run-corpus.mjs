@@ -18,10 +18,14 @@
 // gets PASS / REVIEW / FAIL against the §3.3 budget (README.md, "What no harm means").
 //
 // Usage: node run-corpus.mjs [--sample] [--group plain|engine|sdk] [--only id,id] [--budget-ms 30000] [--keep]
+//                            [--sites <file>] [--engine-watch-ms 12000]
 //   env: CHROME=<binary>   Output: results/<date>[-sample].json + .md (--keep: PNGs in results/<date>/)
+//   --sites: a site list other than sites.json; a path relative to this folder or an absolute one.
+//   A site marked "metered": true (a platform that bills the link owner per view) is loaded twice
+//   only: its warm reloads are skipped, so its cold cost is recorded, not judged (README, "Metered sites").
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 
@@ -43,7 +47,10 @@ const GROUP = opt('--group', null);
 const ONLY = opt('--only', '').split(',').filter(Boolean);
 const BUDGET_MS = Number(opt('--budget-ms', 30000)); // navigation budget per load
 // How long to watch a page after load, per group (engines: detection + the 1.2 s switch + frames).
-const SETTLE_MS = { plain: 6000, engine: 12000, sdk: 10000 };
+// --engine-watch-ms changes the engine group's default; a site's own "settleMs" still wins.
+const SETTLE_MS = { plain: 6000, engine: Number(opt('--engine-watch-ms', 12000)), sdk: 10000 };
+// resolve() keeps an absolute path as it is and joins a relative one to this folder.
+const SITES = resolve(here, opt('--sites', 'sites.json'));
 
 // ------------------------------------------------------------ the §3.3 budget
 const BUDGET = {
@@ -206,11 +213,12 @@ async function load(browser, site, injected) {
       // identity provider", 403s on a repeat visit — triage 2026-10-03, H1) is moved aside into
       // warmErrors / warmPageErrors / warmOurLogs: kept for reading, never judged. The verdict compares
       // the two FIRST loads, like for like.
+      // A metered site (the platform bills the link owner per view) is not reloaded: two loads only.
       if (injected) {
         Object.assign(out, { warmErrors: [], warmPageErrors: [], warmOurLogs: [] });
         warmPhase = true;
         out.warm = [];
-        for (let i = 0; i < 3; i++) {
+        for (let i = 0; i < (site.metered ? 0 : 3); i++) {
           try {
             await page.reload({ waitUntil: 'domcontentloaded', timeout: BUDGET_MS });
             await new Promise((r) => setTimeout(r, 300));
@@ -270,6 +278,8 @@ function judge(site, C, I) {
   const warm = row.sentinelMsWarm.length ? +(() => { const a = [...row.sentinelMsWarm].sort((x, y) => x - y), m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; })().toFixed(3) : null;
   row.sentinelMs = warm;
   if (row.sentinelMsCold == null) fail.push('sentinel did not run');
+  // A metered site is never reloaded, so it has no warm figure by design: the cold one is recorded.
+  else if (site.metered) row.costNotJudged = `cold ${row.sentinelMsCold} ms not judged: metered site, no warm reloads`;
   else if (warm == null) review.push(`no warm sample (reload failed); cold ${row.sentinelMsCold} ms`);
   // A site whose reloads land in a fresh renderer process has no warm sample: each "warm" figure is a
   // cold one (no V8 cache for the fake host's eval). sites.json says why; the cost is recorded, not judged.
@@ -339,7 +349,7 @@ function judge(site, C, I) {
 }
 
 // ------------------------------------------------------------ main
-const all = JSON.parse(readFileSync(join(here, 'sites.json'), 'utf8')).sites;
+const all = JSON.parse(readFileSync(SITES, 'utf8')).sites;
 const sites = all.filter((s) => (!SAMPLE || s.sample) && (!GROUP || s.group === GROUP) && (!ONLY.length || ONLY.includes(s.id)));
 if (!sites.length) { console.error('no sites selected'); process.exit(2); }
 if (!existsSync(CHROME)) { console.error(`FAILED: no Chrome at ${CHROME} — set CHROME=<binary>`); process.exit(2); }
