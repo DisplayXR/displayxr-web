@@ -7,6 +7,19 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed in `./call`: an Android camera sent a few frames per second to a desktop peer
+
+- With `videoCodec: 'auto'`, an Android sender switches to its hardware H.264 encoder, but only
+  where H.264 was negotiated, and a desktop peer never negotiates it (the desktop browser cannot
+  encode H.264). So an Android device kept encoding side-by-side VP9 in software, at a few frames
+  per second. It now switches to hardware **H.265** where H.264 is not available and both ends
+  negotiated H.265. Same rule otherwise (Android only, VP9 not hardware, `encodingInfo` says
+  hardware), same encode watchdog (no frame for 2.5 s: that codec is not tried again in that call,
+  and the sender picks again: H.265 after a failed H.264 where it holds, else VP9).
+- New decode watchdog: a peer that receives H.264 or H.265 but decodes no frame for 10 s tells the
+  sender, which sends it VP9 for the rest of the call. Before, that peer's tile stayed frozen.
+- New forced choice `videoCodec: 'h265'` (for testing).
+
 ## 1.69.2 — 2026-12-16
 
 ### Fixed — `./call` (preview tier): the self view could disappear behind another participant's tile on Android

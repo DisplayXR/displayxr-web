@@ -13,10 +13,13 @@
 //   (b) mediaCapabilities.encodingInfo says H.264 at this sender's size is supported AND
 //       powerEfficient (a hardware encoder);
 //   (c) the same query for VP9 is NOT powerEfficient (a machine with hardware VP9 keeps VP9).
+// Failing (a) or (b), the same test runs for H.265. A desktop peer never negotiates H.264: the
+// desktop browser cannot encode it, and a sendrecv transceiver only negotiates codecs both send and
+// receive. Where both ends have hardware H.265, that is the Android sender's hardware option.
 // Anything unknown (no mediaCapabilities, a query that throws, no track size) keeps the default.
-// `'vp9' | 'h264' | 'vp8'` force that codec on every sender when it was negotiated (testing).
-// A sender that does NOT pick H.264 is set to VP9 explicitly where VP9 was negotiated, so it can
-// never end up on H.264 because the far end's answer happened to list it first.
+// `'vp9' | 'h264' | 'h265' | 'vp8'` force that codec on every sender when it was negotiated
+// (testing). A sender that picks neither H.264 nor H.265 is set to VP9 explicitly where VP9 was
+// negotiated, so it can never end up on H.264 because the far end's answer happened to list it first.
 //
 // WHY (0). `powerEfficient: true` is a promise, not proof. Chrome 158 on macOS (headless and
 // headed) answers `supported + powerEfficient` for H.264 Baseline / Main / High (VideoToolbox) and
@@ -26,16 +29,24 @@
 // sees a black tile for the whole call. Desktop gains nothing from H.264 anyway (VP9 is cheap
 // there), so only an Android sender is ever switched by 'auto'.
 //
-// THE ENCODE WATCHDOG, for the senders that do switch (Android, or a forced 'h264'): the transport
-// watches the sender's outbound-rtp `framesEncoded`
-// (`watchEncode`): no new frame for ENCODE_WATCH_MS while the track is live, enabled and unmuted
-// and the pair is connected → back to VP9 (`send-codec-fallback`), and H.264 is not tried again by
-// that transport. Pure, except `queryEncoding`, which calls the injected mediaCapabilities.
+// THE ENCODE WATCHDOG, for the senders that do switch (Android, or a forced 'h264' / 'h265'): the
+// transport watches the sender's outbound-rtp `framesEncoded` (`watchEncode`): no new frame for
+// ENCODE_WATCH_MS while the track is live, enabled and unmuted, its source keeps delivering frames
+// (a camera that pauses, e.g. while another tab takes it, is not an encoder failure) and the pair
+// is connected → that
+// codec is not tried again by that transport, and the rule picks again: H.265 after a failed H.264
+// where it holds, else VP9 (`send-codec-fallback`).
+//
+// THE DECODE WATCHDOG, on the receiving side (`watchDecode`): an H.264 / H.265 stream whose bytes
+// keep arriving with no frame decoded for DECODE_WATCH_MS (a receiver that negotiated the codec but
+// cannot decode it: a frozen tile) → the receiver tells the sender once (`undecodable`), and the
+// sender stops using that codec for that peer only. Pure, except `queryEncoding`, which calls the
+// injected mediaCapabilities.
 
 export { isAndroid } from '../inline3d-platform.js';
 
 /** The `videoCodec` option's values. */
-export const VIDEO_CODEC_CHOICES = Object.freeze(['auto', 'vp9', 'h264', 'vp8']);
+export const VIDEO_CODEC_CHOICES = Object.freeze(['auto', 'vp9', 'h264', 'h265', 'vp8']);
 
 /**
  * H.264 needs more bits than VP9 for the same picture (roughly 30-40% at these sizes), so an H.264
@@ -53,9 +64,10 @@ const nameOf = (c) => String((c && c.mimeType) || '').split('/')[1]?.toUpperCase
 
 /**
  * The negotiated codec entry (from `sender.getParameters().codecs`) for a codec name, or null.
- * H.264: a `packetization-mode=1` entry first; VP9: profile 0 first (what every engine decodes).
+ * H.264: a `packetization-mode=1` entry first; VP9: profile 0 first (what every engine decodes);
+ * H.265: Main profile (`profile-id=1`) first.
  * @param {Array<{mimeType: string, sdpFmtpLine?: string}>} codecs
- * @param {string} name  'VP9' | 'H264' | 'VP8' | 'AV1' (any case)
+ * @param {string} name  'VP9' | 'H264' | 'H265' | 'VP8' | 'AV1' (any case)
  */
 export function findCodec(codecs, name) {
   const want = String(name || '').toUpperCase();
@@ -64,40 +76,45 @@ export function findCodec(codecs, name) {
   const fmtp = (c) => String(c.sdpFmtpLine || '');
   if (want === 'H264') return all.find((c) => /packetization-mode=1\b/.test(fmtp(c))) || all[0];
   if (want === 'VP9') return all.find((c) => !/profile-id=[1-9]/.test(fmtp(c))) || all[0];
+  if (want === 'H265') return all.find((c) => /profile-id=1\b/.test(fmtp(c))) || all[0];
   return all[0];
 }
 
 /**
- * Which codec this sender should encode. Returns the codec NAME ('H264' | 'VP9' | 'VP8') to set on
- * `encodings[0].codec`: H.264 when the rule (or a forced choice) picks it, else VP9 whenever VP9
- * was negotiated — explicitly, so the sender never falls onto H.264 as a negotiated default — and
+ * Which codec this sender should encode. Returns the codec NAME ('H264' | 'H265' | 'VP9' | 'VP8') to
+ * set on `encodings[0].codec`: H.264 or H.265 when the rule (or a forced choice) picks it, else VP9
+ * whenever VP9 was negotiated — explicitly, so the sender never falls onto H.264 as a negotiated default — and
  * null only when VP9 was not negotiated either (= leave the negotiated default). Pure — the truth
  * table is in test/call-codec.test.mjs.
  * @param {object} p
  * @param {string} [p.pref]  the `videoCodec` option
  * @param {Array<{mimeType: string, sdpFmtpLine?: string}>} p.codecs  the sender's negotiated codecs
  * @param {{supported?: boolean, powerEfficient?: boolean}|null} [p.h264]  encodingInfo for H.264 at this size (null = unknown)
+ * @param {{supported?: boolean, powerEfficient?: boolean}|null} [p.h265]  encodingInfo for H.265 at this size (null = unknown)
  * @param {{supported?: boolean, powerEfficient?: boolean}|null} [p.vp9]  encodingInfo for VP9 at this size (null = unknown)
  * @param {boolean} [p.h264Failed]  this transport's H.264 encoder already failed the watchdog: never H.264 again (forced or not)
+ * @param {boolean} [p.h265Failed]  the same for H.265
  * @param {boolean} [p.android]  (0) this device is Android (`isAndroid`); 'auto' never switches anywhere else
- * @returns {'H264'|'VP9'|'VP8'|null}
+ * @returns {'H264'|'H265'|'VP9'|'VP8'|null}
  */
-export function decideSendCodec({ pref = 'auto', codecs, h264 = null, vp9 = null, h264Failed = false, android = false }) {
+export function decideSendCodec({ pref = 'auto', codecs, h264 = null, h265 = null, vp9 = null, h264Failed = false, h265Failed = false, android = false }) {
   const fallback = findCodec(codecs, 'VP9') ? 'VP9' : null;
+  const failed = { H264: h264Failed, H265: h265Failed };
   const choice = normalizeVideoCodec(pref);
   if (choice !== 'auto') {
     const name = choice.toUpperCase();
-    if (name === 'H264' && h264Failed) return fallback;
+    if (failed[name]) return fallback;
     return findCodec(codecs, name) ? /** @type {any} */ (name) : fallback;
   }
-  if (h264Failed || !android) return fallback; // (0) desktop never switches; nor after a failure
-  if (!findCodec(codecs, 'H264')) return fallback; // (a) the far end cannot decode it
-  if (!h264 || !h264.supported || !h264.powerEfficient) return fallback; // (b) no hardware H.264 here
+  if (!android) return fallback; // (0) desktop never switches
   if (!vp9 || vp9.powerEfficient) return fallback; // (c) VP9 is hardware here too (or unknown): keep it
-  return 'H264';
+  const hw = (name, info) => !failed[name] && findCodec(codecs, name) && info && info.supported && info.powerEfficient; // (a) + (b)
+  if (hw('H264', h264)) return 'H264';
+  if (hw('H265', h265)) return 'H265';
+  return fallback;
 }
 
-/** How long an H.264 sender may go without a new encoded frame before it falls back to VP9 (ms). */
+/** How long an H.264 / H.265 sender may go without a new encoded frame before it drops that codec (ms). */
 export const ENCODE_WATCH_MS = 2500;
 /** How often the transport samples a watched sender's outbound-rtp (ms). */
 export const ENCODE_CHECK_MS = 1000;
@@ -116,11 +133,11 @@ export function canEncode(track, connected) {
 }
 
 /**
- * One step of the encode watchdog for a sender switched to H.264. `w` is the watch:
+ * One step of the encode watchdog for a sender switched to H.264 or H.265. `w` is the watch:
  * `{ frames, progressAt }` = the last `framesEncoded` seen (null = no baseline yet) and when it last
  * moved (start: the switch time). A sample that cannot encode (`canEncode` false) restarts the
  * clock; a lower count (a new stream) re-baselines; a higher one is progress. Returns the next
- * watch and `fallback`: null, or the reason to go back to VP9 (no new frame for `windowMs` while it
+ * watch and `fallback`: null, or the reason to drop the codec (no new frame for `windowMs` while it
  * could encode). Pure — the cases are in test/call-codec.test.mjs.
  * @param {{frames: number|null, progressAt: number}} w
  * @param {{now: number, framesEncoded?: number|null, encodable: boolean}} s
@@ -148,6 +165,72 @@ export function framesEncodedOf(report) {
   return n;
 }
 
+/**
+ * How long a received H.264 / H.265 stream may arrive without a decoded frame before the far end is
+ * told (ms). A hardware H.265 stream from a tablet pauses 2-4 s now and then and recovers by itself;
+ * telling the sender then would cost the whole call its hardware encoder.
+ */
+export const DECODE_WATCH_MS = 10000;
+
+/**
+ * A gap between two decode samples longer than this (ms) restarts the clock: the page was paused
+ * (a tablet switched apps), so the time without a decoded frame says nothing about the decoder.
+ */
+export const DECODE_GAP_MS = 3000;
+
+/**
+ * One step of the decode watchdog for a received H.264 / H.265 stream. `w` is the watch:
+ * `{ bytes, frames, progressAt, at }` (null = no baseline yet; `at` = the last sample's time). Bytes
+ * not arriving (the far end's camera is off, the pair is down), a decoded frame or a gap since the
+ * last sample longer than DECODE_GAP_MS restarts the clock; lower counts (a new stream) re-baseline.
+ * Returns the next watch and `stall`: null, or the reason to tell the sender (bytes kept arriving
+ * but no frame decoded for `windowMs`). Pure.
+ * @param {{bytes: number|null, frames: number|null, progressAt: number, at?: number}} w
+ * @param {{now: number, bytes?: number|null, frames?: number|null}} s
+ * @param {number} [windowMs]
+ * @returns {{ w: {bytes: number|null, frames: number|null, progressAt: number, at: number}, stall: string|null }}
+ */
+export function watchDecode(w, { now, bytes, frames }, windowMs = DECODE_WATCH_MS) {
+  const b = typeof bytes === 'number' ? bytes : null;
+  const f = typeof frames === 'number' ? frames : null;
+  const next = { bytes: b, frames: f, progressAt: now, at: now };
+  if (b === null || f === null || w.bytes === null || w.frames === null) return { w: next, stall: null };
+  if (b <= w.bytes || f !== w.frames) return { w: next, stall: null }; // nothing arriving, decoding, or a new stream
+  if (now - w.at > DECODE_GAP_MS) return { w: next, stall: null };
+  const idle = now - w.progressAt;
+  if (idle < windowMs) return { w: { ...next, progressAt: w.progressAt }, stall: null };
+  return { w: { ...next, progressAt: w.progressAt }, stall: `no frame decoded in ${Math.round(idle)} ms (framesDecoded ${f})` };
+}
+
+/**
+ * Every inbound video stream of a getStats() report: `{ id, codec, bytes, frames }` (codec = the
+ * mimeType, bytes = bytesReceived, frames = framesDecoded). Pure.
+ */
+export function inboundVideoOf(report) {
+  const out = [];
+  if (!report || typeof report.forEach !== 'function') return out;
+  const codecs = {};
+  report.forEach((s) => {
+    if (s && s.type === 'codec') codecs[s.id] = s.mimeType;
+  });
+  report.forEach((s) => {
+    if (s && s.type === 'inbound-rtp' && (s.kind || s.mediaType) === 'video') {
+      out.push({ id: s.id, codec: codecs[s.codecId] || null, bytes: s.bytesReceived ?? null, frames: s.framesDecoded ?? null });
+    }
+  });
+  return out;
+}
+
+/** Frames the sender's video source delivered (media-source `frames`) from its getStats() report, or null. Pure. */
+export function sourceFramesOf(report) {
+  let n = null;
+  if (!report || typeof report.forEach !== 'function') return null;
+  report.forEach((s) => {
+    if (s && s.type === 'media-source' && (s.kind || s.mediaType) === 'video' && typeof s.frames === 'number') n = Math.max(n === null ? 0 : n, s.frames);
+  });
+  return n;
+}
+
 /** `maxBitrate` (kbps) for a sender encoding `mimeType`, from the VP9-sized budget. Pure. */
 export function bitrateForCodec(kbps, mimeType) {
   return nameOf({ mimeType }) === 'H264' ? Math.round(kbps * H264_BITRATE_FACTOR) : kbps;
@@ -155,15 +238,18 @@ export function bitrateForCodec(kbps, mimeType) {
 
 /**
  * The `encodingInfo` configuration for one negotiated codec at a send size. The codec's fmtp
- * parameters ride on the content type (`video/H264;packetization-mode=1;profile-level-id=…`). Pure.
+ * parameters ride on the content type (`video/H264;packetization-mode=1;profile-level-id=…`),
+ * except H.265 `level-id`: that is the most the far end can decode (level 6 from a desktop), not
+ * what this sender must encode, and an encoder that tops out lower answers `supported: false`. Pure.
  * @param {{mimeType: string, sdpFmtpLine?: string}} codec
  * @param {{width: number, height: number, framerate: number, bitrate: number}} size  bitrate in bps
  */
 export function encodingConfig(codec, { width, height, framerate, bitrate }) {
+  const h265 = nameOf(codec) === 'H265';
   const fmtp = String(codec.sdpFmtpLine || '')
     .split(';')
     .map((x) => x.trim())
-    .filter(Boolean);
+    .filter((x) => x && !(h265 && x.startsWith('level-id=')));
   return {
     type: 'webrtc',
     video: { contentType: [codec.mimeType, ...fmtp].join(';'), width, height, bitrate, framerate },
