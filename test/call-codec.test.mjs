@@ -14,7 +14,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { preferVideoCodecs, sortCodecCapabilities, videoCodecOrder, VIDEO_CODEC_ORDER } from '../js/call/sdp.js';
-import { decideSendCodec, findCodec, bitrateForCodec, encodingConfig, normalizeVideoCodec, queryEncoding, H264_BITRATE_FACTOR, watchEncode, canEncode, framesEncodedOf, sourceFramesOf, isAndroid, ENCODE_WATCH_MS, watchDecode, inboundVideoOf, DECODE_WATCH_MS } from '../js/call/codec.js';
+import { decideSendCodec, findCodec, bitrateForCodec, encodingConfig, normalizeVideoCodec, queryEncoding, H264_BITRATE_FACTOR, watchEncode, canEncode, framesEncodedOf, sourceFramesOf, isAndroid, ENCODE_WATCH_MS, watchDecode, inboundVideoOf, DECODE_WATCH_MS, DECODE_GAP_MS } from '../js/call/codec.js';
 import { MeshTransport } from '../js/call/transport.js';
 import { maxBitrateKbps, outboundVideoQuality } from '../js/call/wire.js';
 import { normalizeCallOptions } from '../js/call/options.js';
@@ -541,26 +541,35 @@ test('watchDecode: bytes arriving with no frame decoded for the window = stall; 
   const W = DECODE_WATCH_MS;
   // The first sample is a baseline, never a verdict.
   let r = watchDecode({ bytes: null, frames: null, progressAt: 0 }, { now: 100, bytes: 5000, frames: 0 });
-  assert.deepEqual(r, { w: { bytes: 5000, frames: 0, progressAt: 100 }, stall: null });
-  r = watchDecode(r.w, { now: 100 + W - 1, bytes: 90000, frames: 0 });
-  assert.equal(r.stall, null);
-  r = watchDecode(r.w, { now: 100 + W, bytes: 120000, frames: 0 });
+  assert.deepEqual(r, { w: { bytes: 5000, frames: 0, progressAt: 100, at: 100 }, stall: null });
+  // Sampled every second, as the transport does.
+  for (let ms = 1000; ms < W; ms += 1000) {
+    r = watchDecode(r.w, { now: 100 + ms, bytes: 5000 + ms, frames: 0 });
+    assert.equal(r.stall, null);
+  }
+  r = watchDecode(r.w, { now: 100 + W, bytes: 5000 + W, frames: 0 });
   assert.match(r.stall, /no frame decoded in \d+ ms \(framesDecoded 0\)/);
   // The 2-4 s pauses a tablet's hardware H.265 shows now and then are not a stall.
-  assert.equal(watchDecode({ bytes: 1000, frames: 5, progressAt: 0 }, { now: 4000, bytes: 9000, frames: 5 }).stall, null);
+  assert.equal(watchDecode({ bytes: 1000, frames: 5, progressAt: 0, at: 3000 }, { now: 4000, bytes: 9000, frames: 5 }).stall, null);
+  // A page paused longer than DECODE_GAP_MS (a tablet switched apps): the first sample back restarts the clock.
+  r = watchDecode({ bytes: null, frames: null, progressAt: 0 }, { now: 1000, bytes: 1000, frames: 10 });
+  r = watchDecode(r.w, { now: 2000, bytes: 2000, frames: 40 });
+  r = watchDecode(r.w, { now: 32000, bytes: 2500, frames: 40 });
+  assert.deepEqual(r, { w: { bytes: 2500, frames: 40, progressAt: 32000, at: 32000 }, stall: null });
+  assert.equal(watchDecode({ bytes: 1000, frames: 5, progressAt: 0, at: 0 }, { now: DECODE_GAP_MS + 1, bytes: 9000, frames: 5 }).w.progressAt, DECODE_GAP_MS + 1);
   // Decoding: progress.
-  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: 9000, frames: 11 });
-  assert.deepEqual(r, { w: { bytes: 9000, frames: 11, progressAt: 10 * W }, stall: null });
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0, at: 10 * W - 1000 }, { now: 10 * W, bytes: 9000, frames: 11 });
+  assert.deepEqual(r, { w: { bytes: 9000, frames: 11, progressAt: 10 * W, at: 10 * W }, stall: null });
   // Nothing arriving (camera off, pair down) is not a decode failure.
-  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: 1000, frames: 10 });
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0, at: 10 * W - 1000 }, { now: 10 * W, bytes: 1000, frames: 10 });
   assert.equal(r.stall, null);
   assert.equal(r.w.progressAt, 10 * W);
   // A new stream (lower counts) or missing stats re-baselines.
-  r = watchDecode({ bytes: 1e6, frames: 900, progressAt: 0 }, { now: 10 * W, bytes: 4000, frames: 0 });
+  r = watchDecode({ bytes: 1e6, frames: 900, progressAt: 0, at: 10 * W - 1000 }, { now: 10 * W, bytes: 4000, frames: 0 });
   assert.equal(r.stall, null);
   assert.equal(r.w.progressAt, 10 * W);
-  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0 }, { now: 10 * W, bytes: null, frames: null });
-  assert.deepEqual(r, { w: { bytes: null, frames: null, progressAt: 10 * W }, stall: null });
+  r = watchDecode({ bytes: 1000, frames: 10, progressAt: 0, at: 10 * W - 1000 }, { now: 10 * W, bytes: null, frames: null });
+  assert.deepEqual(r, { w: { bytes: null, frames: null, progressAt: 10 * W, at: 10 * W }, stall: null });
 });
 
 test('inboundVideoOf: every inbound video stream with its codec, bytes and frames decoded', () => {
@@ -602,11 +611,11 @@ test('decode watchdog: H.265 bytes arriving with nothing decoded tell the sender
   const stuck = receiverMesh('video/H265', () => ({ bytes: (bytes += 40000), frames: 0 }));
   const t0 = Date.now();
   await stuck.t._checkDecoders(t0);
-  await stuck.t._checkDecoders(t0 + 1000);
+  for (let ms = 1000; ms < DECODE_WATCH_MS; ms += 1000) await stuck.t._checkDecoders(t0 + ms);
   assert.deepEqual(stuck.sent, [], 'inside the window');
   await stuck.t._checkDecoders(t0 + DECODE_WATCH_MS);
   assert.deepEqual(stuck.sent, [{ type: 'undecodable', codec: 'video/H265' }]);
-  await stuck.t._checkDecoders(t0 + 2 * DECODE_WATCH_MS);
+  await stuck.t._checkDecoders(t0 + DECODE_WATCH_MS + 1000);
   assert.equal(stuck.sent.length, 1, 'once');
 
   let frames = 0;

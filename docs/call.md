@@ -210,7 +210,8 @@ the browser cannot select a sender codec (before Chromium 126, other engines), n
 stays frozen while the bytes arrive). Every receiver samples its inbound H.264 / H.265 video every
 second; if bytes keep arriving with no frame decoded for 10 s, it tells that sender once, and the
 sender stops sending that codec to that peer for the rest of the call (other peers keep it). The
-sender logs `send-codec-fallback`, the receiver `recv-decode-stall` (with `debug: true`).
+sender logs `send-codec-fallback`, the receiver `recv-decode-stall` (with `debug: true`). A gap of more
+than 3 s between samples (the page was paused, say a tablet switched apps) restarts the clock.
 
 To check what a device actually sends, read `quality.out` (the `quality` event, or
 `call.diagnostics().peers[i].quality.out`): `codec` (`'video/H264'` / `'video/H265'` / `'video/VP9'`), `encoder`
