@@ -630,3 +630,52 @@ test('fill: read at each raise, so a theme switch is followed', async () => {
   wall.close();
   restore();
 });
+
+const onAndroid = (env) => {
+  globalThis.navigator.userAgentData = { platform: 'Android' };
+  return env;
+};
+
+test("Android without a report: 'auto' raises no cover, so none is woven as a pair", async () => {
+  clock = 0;
+  const env = onAndroid(installEnv());
+  const { wall, canvas, h } = await wovenScene(env, { rectCover: 'auto' });
+  env.runFrame(2);
+  clock = 1000;
+  canvas.clientWidth = 200; // the tablet is turned
+  canvas.clientHeight = 400;
+  for (let i = 0; i < 5; i++) {
+    env.runFrame(2);
+    clock += 16;
+  }
+  assert.equal(env.covers().length, 0);
+  const p = h.rewoven();
+  clock += 200;
+  env.runFrame(2);
+  assert.equal((await peek(p)).woven, true, 'rewoven() still settles for the page');
+  wall.close();
+});
+
+test('Android without a report: a cover the page described itself still goes up', async () => {
+  clock = 0;
+  const env = onAndroid(installEnv());
+  const { wall, canvas } = await wovenScene(env, { rectCover: { color: 'red' } });
+  env.runFrame(2);
+  canvas.left = 100;
+  env.runFrame(2);
+  assert.equal(env.covers()[0]?.style.display, 'block');
+  wall.close();
+});
+
+test("Android with a report: 'auto' follows it, as elsewhere", async () => {
+  clock = 0;
+  const env = onAndroid(installEnv({ report: true }));
+  const { wall, canvas } = await wovenScene(env, { rectCover: 'auto' });
+  env.runFrame(2);
+  canvas.left = 100;
+  env.state = 'withheld';
+  env.runFrame(2);
+  env.runFrame(2);
+  assert.equal(env.covers()[0]?.style.display, 'block');
+  wall.close();
+});

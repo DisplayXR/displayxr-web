@@ -33,6 +33,7 @@ import { undock, undockAvailable, undockUrl, tileScreenRect, setUndockLayerResol
 export { undock, undockAvailable, undockUrl, tileScreenRect };
 import { setSessionViewerEase } from './inline3d-viewer-ease.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
+import { isAndroid } from './inline3d-platform.js';
 import { createFrameClock } from './inline3d-frame-clock.js';
 // The tracking-acquisition ease, for pages that render their own addScene from the views.
 export { ViewerEase, resolveViewerEaseOption, frameTrackingState, VIEWER_EASE_DEFAULT_MS } from './inline3d-viewer-ease.js';
@@ -959,7 +960,7 @@ function sceneBoxOf(canvas) {
 function resolveRectCover(v) {
   if (v === undefined || v === null || v === false || v === 'off') return null;
   // color null: the page named none, so each raise fills with what is behind the canvas (coverFillBehind).
-  if (v === 'auto' || v === true) return { color: null, snapshot: true, live: true };
+  if (v === 'auto' || v === true) return { color: null, snapshot: true, live: true, auto: true };
   if (typeof v === 'object') {
     if (v.color !== undefined && typeof v.color !== 'string') {
       throw new TypeError('[inline3d] rectCover.color must be a CSS color string.');
@@ -4078,7 +4079,8 @@ class Inline3D {
    * tile the browser is still weaving it is worse than nothing, because it is part of the picture
    * that gets woven: a 2D left eye, read as a side-by-side pair, puts each half of it, stretched
    * twice as wide, into one eye (browser-pvt#364, a corner-drag resize on Windows, where the tile
-   * stays 'woven' through every step of the drag).
+   * stays 'woven' through every step of the drag). Android reports nothing and behaves the same, so
+   * 'auto' raises no cover there (_rectCoverChanged).
    */
   _rectCoverCheck(win) {
     const rc = win.rc;
@@ -4113,6 +4115,10 @@ class Inline3D {
       rc.changeFrame = this._frameCount;
       return;
     }
+    // No report on Android, and the browser keeps weaving the tile across the change: the cover would
+    // be woven with it, so its one left eye shows as a stretched, doubled picture until the hold is
+    // over. 'auto' raises nothing there; a cover the page described itself ({ ... }) still goes up.
+    if (rc.cfg.auto && isAndroid(globalThis.navigator)) return;
     if (!rc.up) {
       if (!rc.snapped) rc.aspect = prevH > 0 ? prevW / prevH : 0; // what the eye looked like on screen
       this._raiseCover(win);
@@ -4200,9 +4206,9 @@ class Inline3D {
     rc.el.style.display = 'block';
     rc.up = true;
     // Declared through the existing exclusion path. On a draw-order browser that is a no-op and
-    // the cover is crisp 2D anyway (it sits over the tile in draw order). On an older one the
-    // full-tile guard refuses it, on purpose: a congruent plate would stage the CANVAS as the
-    // overlay. Pre-marked as warned so the SDK's own cover does not trip the page-facing warning.
+    // the cover is crisp 2D where the tile has left the weave; over a tile still in the weave it is
+    // woven with it (_rectCoverCheck). On an older one the full-tile guard refuses it, on purpose:
+    // a congruent plate would stage the CANVAS as the overlay. Pre-marked as warned so the SDK's own cover does not trip the page-facing warning.
     this._fullTileWarned.add(rc.el);
     this._applyExclusion(win, rc.el);
   }

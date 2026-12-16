@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `rectCover: 'auto'` on Android showed a stretched picture after a resize (core; default on `./splat`, `./model`, `./call` with `layout: 'none'`)
+
+- The browser on Android keeps weaving a tile while it moves or resizes, so the 2D cover was woven as a
+  left/right pair: one picture, twice as wide and doubled, for about a second after every change (for
+  example when a tablet is turned). `'auto'` now raises no cover there. `rectCover: { ... }` still does.
+
 ### Fixed — `./call`, `./camera` (preview tier): a 3D camera turned on its side showed a double image
 
 - A tablet or phone turned so that its two lenses are one above the other delivers one upright eye
@@ -472,7 +478,6 @@ rules behind them are the ones tuned on 3D panels for the automatic converter an
   picture stays clean while it is viewed; a pointer move over the element shows it. (Briefly
   defaulted to always visible on main; reverted before any release.)
 
-
 ### Added — lift (`./lift`, preview tier): the wait and the arrival of the 3D scene are visible
 
 - **A pulse while the scene is made.** From *Explore* until the Gaussian scene is ready, a soft
@@ -539,7 +544,6 @@ rules behind them are the ones tuned on 3D panels for the automatic converter an
   its display until the SDK has read it. A cached display info (another page's) also allows the
   panel-aspect shape, so a stale cache never fires it. Found by the inline3d-tools checker's fake
   panel. Leia SR displays (0.5 x 0.5) were not affected.
-
 
 ### Added — `@displayxr/inline3d/lift` ("Convert to 3D", experimental, preview tier)
 
@@ -2127,7 +2131,6 @@ renamed, and no type changes.
 
 Touches the **core** additively (one new handle method, two new exports) and the **preview tier**
 (`./splat`, PlayCanvas backend).
-
 
 ### Hosted signalling server (`signaling/`, not part of the npm package)
 
