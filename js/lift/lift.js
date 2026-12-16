@@ -1015,7 +1015,7 @@ export async function lift(element, opts = {}) {
     const autoHideMs = o.uiAutoHideMs ?? (native ? UI_AUTOHIDE_MS : 0);
     let lastPointerSync = 0;
     chip = createChip(
-      placement.shadow,
+      placement.uiShadow,
       {
         kind: machineKind,
         // No Gaussians converter (caps without `gaussians`, no page provider): no Explore (web#341).
@@ -1040,7 +1040,7 @@ export async function lift(element, opts = {}) {
         },
         // Native (the browser's Convert to 3D): the chip sits on someone else's player, so it
         // keeps off that player's own buttons. A page that lifts its own media keeps top-right.
-        corner: native ? { media: el, host: placement.host, inset: () => pictureInset(el) } : null,
+        corner: native ? { media: el, host: placement.uiHost, inset: () => pictureInset(el) } : null,
       },
     );
   }

@@ -309,7 +309,8 @@ function contentBox(el) {
  *
  * @param {HTMLVideoElement|HTMLImageElement|HTMLCanvasElement} el
  * @returns {{
- *   host: HTMLElement, shadow: ShadowRoot, canvas: HTMLCanvasElement, layout: string,
+ *   host: HTMLElement, shadow: ShadowRoot, uiHost: HTMLElement, uiShadow: ShadowRoot,
+ *   canvas: HTMLCanvasElement, layout: string,
  *   fit: ReturnType<typeof computeFit> & {boxW:number, boxH:number},
  *   update(): boolean,       // re-derive geometry; true when the canvas CSS box changed
  *   setInteractive(on: boolean): void,
@@ -353,9 +354,35 @@ export function mountCanvas(el) {
   veil.className = 'veil';
   shadow.append(style, canvas, veil);
 
+  // The controls (the chip) get a host of their own, the same box as `host` but painted ABOVE the
+  // page's own layers. `host` stays at z-index auto (above) so page captions keep painting over the
+  // picture; the chip must not sink with it, or a page overlay positioned after the element (danmaku
+  // comments scrolling over a video) paints over the chip and hides its buttons. A separate
+  // compositing layer (will-change) also keeps the chip out of the picture's own layer: the
+  // DisplayXR Browser's plane split sends quads drawn in front of the picture to the flat plane, and
+  // a chip painted into the picture's layer would be converted with it.
+  const uiHost = document.createElement('div');
+  uiHost.setAttribute('data-inline3d-lift-ui', layout.mode);
+  const us = uiHost.style;
+  us.position = hs.position;
+  us.margin = '0';
+  us.padding = '0';
+  us.border = '0';
+  us.overflow = 'hidden';
+  us.pointerEvents = 'none';
+  us.boxSizing = 'content-box';
+  us.contain = 'layout style';
+  us.zIndex = '2147483646';
+  us.willChange = 'transform';
+  const uiShadow = uiHost.attachShadow({ mode: 'closed' });
+  const uiStyle = document.createElement('style');
+  uiStyle.textContent = ':host{all:initial}';
+  uiShadow.append(uiStyle);
+
   const container = layout.container || el.parentElement || document.body;
   if (layout.after && layout.after.parentElement === container) layout.after.after(host);
   else container.appendChild(host);
+  host.after(uiHost);
 
   let last = '';
   const fit = { dx: 0, dy: 0, dw: 0, dh: 0, sx: 0, sy: 0, sw: 0, sh: 0, boxW: 0, boxH: 0 };
@@ -392,6 +419,10 @@ export function mountCanvas(el) {
     hs.top = `${top}px`;
     hs.width = `${box.width}px`;
     hs.height = `${box.height}px`;
+    us.left = hs.left;
+    us.top = hs.top;
+    us.width = hs.width;
+    us.height = hs.height;
     canvas.style.left = `${f.dx}px`;
     canvas.style.top = `${f.dy}px`;
     canvas.style.width = `${f.dw}px`;
@@ -417,6 +448,9 @@ export function mountCanvas(el) {
   return {
     host,
     shadow,
+    /** The controls' own host and shadow root: same box as `host`, above the page's layers. */
+    uiHost,
+    uiShadow,
     canvas,
     layout: layout.mode,
     fit,
@@ -434,6 +468,7 @@ export function mountCanvas(el) {
     unmount() {
       setSourceHidden(false);
       host.remove();
+      uiHost.remove();
     },
   };
 }
