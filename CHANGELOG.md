@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.69.1 — 2026-12-15
+
 ### Fixed — `./camera`, `./call` (preview tier): `frameRate` / `cameraFrameRate` was ignored on a first visit
 
 - Before the camera permission is saved, the SDK opens the default camera without any request. Where
