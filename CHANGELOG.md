@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `./call` (preview tier): the self view could disappear behind another participant's tile on Android
+
+- With the phone held sideways at the start of a call and then turned upright, the self view kept its
+  labels but its picture was missing where it overlaps another tile. Its canvas is now made known to the
+  browser before the other tiles. A self view first turned on during the call can still be affected.
+
 ## 1.69.1 — 2026-12-15
 
 ### Fixed — `./camera`, `./call` (preview tier): `frameRate` / `cameraFrameRate` was ignored on a first visit
