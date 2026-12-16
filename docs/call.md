@@ -150,7 +150,7 @@ Disconnecting the element (`el.remove()`, a framework unmounting it) leaves the 
 | `mono3D` | `'auto'` | Lift 2D peers to 3D: `'auto'` · `'off'` · a `lift` function (see [`/call/full`](#callfull-vs-call--lift--which-import)) |
 | `liftOptions` | — | Extra `lift()` options, e.g. `{ models }` for where the depth model is served from, plus `max` (default 4): concurrent lifted tiles; further 2D peers stay flat |
 | `maxPeers` | `4` | Participants including you, clamped to 2–4 (full mesh) |
-| `videoCodec` | `'auto'` | Which codec your video senders encode — see [Video codecs](#video-codecs). `'vp9'` · `'h264'` · `'vp8'` force one where it was negotiated (for testing) |
+| `videoCodec` | `'auto'` | Which codec your video senders encode — see [Video codecs](#video-codecs). `'vp9'` · `'h264'` · `'h265'` · `'vp8'` force one where it was negotiated (for testing) |
 | `layout` | `'grid'` | `'grid'` · `'speaker'` (the active speaker spans the row) · `'none'` (the page lays tiles out — see [Headless](#headless-mode)) |
 | `ui` | `true` | `true` full chrome · `'tiles'` badges and plates only · `false` nothing |
 | `autoJoin` | `ui !== true` | Join without the lobby |
@@ -181,6 +181,11 @@ With `videoCodec: 'auto'` (the default), a sender switches to **H.264** only whe
    (`navigator.mediaCapabilities.encodingInfo` says `supported` and `powerEfficient`);
 3. this device does **not** encode VP9 in hardware (a machine with a hardware VP9 encoder keeps VP9).
 
+If 1 or 2 fails, the sender switches to **H.265** when the same holds for H.265. This is the case
+with a desktop peer: the desktop browser has no H.264 encoder, so H.264 is never negotiated with it
+(each pair negotiates only codecs both ends can send and receive), while H.265 is, where both ends
+have hardware H.265.
+
 That is an Android sender: the DisplayXR Browser there encodes H.264 through the platform's
 hardware encoder, while VP8 and VP9 are software-only and compete with face tracking and the weave
 for the CPU. Desktop senders always send VP9: `encodingInfo` is not proof there — Chrome on macOS
@@ -190,17 +195,26 @@ never *required*, so a peer that cannot decode it keeps receiving VP9. A sender 
 H.264 is set to VP9 explicitly (where VP9 was negotiated), never left to whatever the far end's
 answer listed first.
 
-**Encode watchdog.** After a sender switches to H.264 (on Android, or forced with
-`videoCodec: 'h264'`), its outbound `framesEncoded` is sampled every second. If no new frame is
-encoded for 2.5 s while its track is live, enabled and unmuted and the pair is connected, every
-sender goes back to VP9, `send-codec-fallback` is logged with the reason (with `debug: true`), and
-H.264 is not tried again for the rest of the call. The choice is made
+**Encode watchdog.** After a sender switches to H.264 or H.265 (on Android, or forced with
+`videoCodec: 'h264'` / `'h265'`), its outbound `framesEncoded` is sampled every second. If no new frame is
+encoded for 2.5 s while its track is live, enabled and unmuted, its source keeps delivering frames
+(a camera that pauses is not an encoder failure) and the pair is connected, that
+codec is not tried again for the rest of the call and every sender picks again: H.265 after a
+failed H.264 where the rule above holds for it, else VP9. `send-codec-fallback` is logged with
+the reason and the codec it moved to (with `debug: true`). The choice is made
 again whenever the send size changes (`setCamera`, starting or stopping a share). An H.264 sender
 gets a larger bitrate budget than VP9 (×1.4), since H.264 needs more bits for the same picture. Where
 the browser cannot select a sender codec (before Chromium 126, other engines), nothing changes.
 
+**Decode watchdog.** A receiver can negotiate H.264 or H.265 and still decode nothing (its tile
+stays frozen while the bytes arrive). Every receiver samples its inbound H.264 / H.265 video every
+second; if bytes keep arriving with no frame decoded for 10 s, it tells that sender once, and the
+sender stops sending that codec to that peer for the rest of the call (other peers keep it). The
+sender logs `send-codec-fallback`, the receiver `recv-decode-stall` (with `debug: true`). A gap of more
+than 3 s between samples (the page was paused, say a tablet switched apps) restarts the clock.
+
 To check what a device actually sends, read `quality.out` (the `quality` event, or
-`call.diagnostics().peers[i].quality.out`): `codec` (`'video/H264'` / `'video/VP9'`), `encoder`
+`call.diagnostics().peers[i].quality.out`): `codec` (`'video/H264'` / `'video/H265'` / `'video/VP9'`), `encoder`
 (the browser's encoder implementation) and `powerEfficient` (true for a hardware encoder), plus
 `width`, `height`, `fps` and `kbps`. With `debug: true` each change of a sender's codec is logged
 as `send-codec`.
