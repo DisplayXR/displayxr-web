@@ -487,6 +487,45 @@ test('openCamera without permission in the DisplayXR Browser: the bare prime ope
   assert.ok(!md.opens.some((o) => o.startsWith('facing:')), 'never primes by facing');
 });
 
+test('openCamera without permission: a frame rate the page set is asked of the 3D camera on the first visit too', async () => {
+  const pair = { id: 'pair', label: '3D Camera (DisplayXR)', facing: 'user', w: 2560, h: 720, stereo: { layout: 'side-by-side', rectified: true, baselineMm: 25, horizontalFovDeg: 85 } };
+  const run = async ({ frameRate, reported = 60, apply = () => {} }) => {
+    const md = permissionMedia([pair]);
+    const asked = [];
+    const applied = [];
+    const gum = md.getUserMedia.bind(md);
+    md.getUserMedia = async (c) => {
+      asked.push(c.video);
+      const s = await gum(c);
+      const t = s.getVideoTracks()[0];
+      const st = t.getSettings();
+      t.getSettings = () => ({ ...st, frameRate: reported });
+      t.applyConstraints = async (k) => {
+        applied.push(k);
+        apply(t);
+      };
+      return s;
+    };
+    const cam = await openCamera({ prefer: 'auto', mediaDevices: md, frameRate });
+    assert.equal(cam.format, 'sbs');
+    assert.equal(cam.calibration.baselineMm, 25);
+    assert.equal(asked[0], true, 'the prime stays bare: no constraint that could pick a lens');
+    assert.notEqual(cam.stream.getVideoTracks()[0].readyState, 'ended');
+    return { asked, applied };
+  };
+  const set = await run({ frameRate: 30 });
+  assert.equal(set.asked.length, 1, 'one camera start');
+  assert.deepEqual(set.applied.map((k) => k.frameRate), [{ ideal: 30 }]);
+  const unset = await run({});
+  assert.deepEqual([unset.asked.length, unset.applied.length], [1, 0], 'no rate set: nothing changes');
+  const slow = await run({ frameRate: 30, reported: 30 });
+  assert.deepEqual([slow.asked.length, slow.applied.length], [1, 0], 'already at the rate');
+  const refused = await run({ frameRate: 30, apply: () => { throw new Error('refused'); } });
+  assert.equal(refused.asked.length, 1, 'refused: the camera in hand is kept');
+  const died = await run({ frameRate: 30, apply: (t) => t.stop() });
+  assert.deepEqual([died.asked.length, died.asked[1].deviceId, died.asked[1].frameRate], [2, { exact: 'pair' }, { ideal: 30 }], 'ended: opened by id at the rate');
+});
+
 test('openCamera without permission, pair not listed first: the default primes, then the 3D camera is opened by id', async () => {
   const md = permissionMedia([
     { id: 'front', label: 'camera 1, facing front', facing: 'user', w: 1280, h: 720 },

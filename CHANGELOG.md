@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `./camera`, `./call` (preview tier): `frameRate` / `cameraFrameRate` was ignored on a first visit
+
+- Before the camera permission is saved, the SDK opens the default camera without any request. Where
+  that is the DisplayXR 3D camera, it was kept at its full rate. The open camera is now asked for the
+  page's rate. Pages that set no rate are unchanged.
+
 ## 1.69.0 — 2026-12-15
 
 ### Fixed — a very wide or very tall tile showed a distorted picture (`./call` with `tileAspect: 'fill'`, `addCameraView` with `aspect: 'fill'`)

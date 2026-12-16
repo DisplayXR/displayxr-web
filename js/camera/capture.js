@@ -464,7 +464,15 @@ export async function openCamera(want = 'auto', o = {}) {
       } catch (err) {
         skip('default', err);
       }
-      if (primed && primed.stereo) return result(primed, 'sbs'); // the device says it is the pair
+      // The device says it is the pair. The bare prime asked for no rate, so a page that set one (a
+      // call on a phone or tablet: 30) asks for it on the open track: the browser restarts its source
+      // at that rate. Should the track end over it, the named-pair probe below opens it by id.
+      if (primed && primed.stereo) {
+        if (o.frameRate > 0 && !(primed.track.getSettings().frameRate <= rate)) primed = await withMode(primed, probeC);
+        if (!ended(primed)) return result(primed, 'sbs');
+        log('camera-primed-ended-reopen', { label: primed.label });
+        primed = null;
+      }
       if (primed && primed.deviceId) tried.add(primed.deviceId);
       const named = await tryNamedPairs(await listCameras());
       if (named) {
