@@ -172,7 +172,7 @@ export interface CallTheme {
   /**
    * Tile aspect (w/h) = the woven buffer's per-eye aspect, the same for every tile. Default 16/9.
    * `'fill'`: no aspect is imposed — the page sizes each tile's box (layout: 'none') and each
-   * tile's crop follows its own stage box (clamped to 0.3–4), the self view's too.
+   * tile's crop follows its own stage box, the self view's too.
    */
   tileAspect?: number | 'fill';
   /** Overrides for the chrome's text (also localisation). */

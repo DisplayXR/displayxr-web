@@ -43,6 +43,9 @@ export interface TileOptions {
    * A cover over a tile the browser is still weaving would be woven with it: its 2D left eye, read
    * as a side-by-side pair, puts half of the picture, twice as wide, into each eye.
    *
+   * On Android the browser has no such report but keeps weaving a tile across the change, so `'auto'`
+   * raises no cover there. A cover you describe yourself (`{ ... }`) still goes up.
+   *
    * The fill has to be opaque, because it hides the canvas's own raster under the cover. Without a
    * `color`, each raise takes the page's background behind the canvas: the first background color
    * from the canvas up, if it is opaque, or the document's canvas color (CSS `Canvas`, which follows

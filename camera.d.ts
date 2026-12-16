@@ -107,6 +107,12 @@ export interface CameraSkip {
 export interface CameraEvents {
   /** The camera ended under you: revoked by the runtime, unplugged, or taken by another app. Not fired by `close()`. */
   ended: { reason: string };
+  /**
+   * The camera delivers another shape on the same track: `format` and the frame's new size. A tablet
+   * or phone turned to where its two lenses are one above the other delivers ONE upright eye
+   * (`'mono'`), and the pair again (`'sbs'`) when it is turned back. Views follow by themselves.
+   */
+  format: { format: CameraFormat; width: number; height: number };
 }
 
 /** A photo from {@link StereoCamera.capturePhoto}: the RAW pair (never mirrored, never shifted). */
@@ -183,8 +189,12 @@ export interface CameraClip {
 
 /** An open camera from {@link openCamera}. */
 export interface StereoCamera {
+  /**
+   * What the frames hold NOW. A stereo camera reads `'mono'` while the device is turned so that its
+   * lenses are one above the other; `on('format')` tells. Read it when you need it, do not keep it.
+   */
   readonly format: CameraFormat;
-  /** The pair's description, or null for a mono camera. */
+  /** The pair's description, or null while the frames are mono. */
   readonly stereo: StereoInfo | null;
   /** The MediaStream: hand it to WebRTC, a MediaRecorder, a canvas. Never mirrored. */
   readonly stream: MediaStream;
@@ -253,7 +263,7 @@ export interface CameraViewOptions {
   depth?: number;
   /**
    * The tile's aspect (w/h) = the woven buffer's per-eye aspect. Default 16/9. `'fill'`: the
-   * canvas's own CSS box, read every frame (clamped to 0.3–4), for a page that sizes the tile.
+   * canvas's own CSS box, read every frame, for a page that sizes the tile.
    */
   aspect?: number | 'fill';
   /**

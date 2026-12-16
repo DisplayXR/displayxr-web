@@ -392,7 +392,7 @@ test("tileAspect 'fill': no aspect-ratio on the stage; the crop follows the stag
     assert.ok(Math.abs(conv.width / 2 / conv.height - 0.75) < 0.02, `per eye ${conv.width / 2}x${conv.height} = the stage's 3:4`);
     setBox(stage, 1000, 100);
     rafCb(performance.now());
-    assert.ok(Math.abs(conv.width / 2 / conv.height - 4) < 0.05, 'clamped at 4');
+    assert.ok(Math.abs(conv.width / 2 / conv.height - 10) < 0.2, 'a thin strip is cropped to its own aspect, never stretched');
     const n = paints;
     setBox(stage, 0, 0); // display:none
     rafCb(performance.now());

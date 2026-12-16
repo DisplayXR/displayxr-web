@@ -1,6 +1,6 @@
 {
   "name": "@displayxr/inline3d",
-  "version": "1.68.0",
+  "version": "1.69.0",
   "description": "Turn any HTML <canvas> into a 3D window on a spatial display, inside an ordinary web page, for the DisplayXR Browser. Dependency-free; progressive enhancement (falls back to plain 2D everywhere else).",
   "type": "module",
   "types": "./index.d.ts",
@@ -100,6 +100,7 @@
     "js/inline3d-buffer-limit.js",
     "js/inline3d-viewer-ease.js",
     "js/inline3d-same-picture.js",
+    "js/inline3d-platform.js",
     "js/inline3d-three.js",
     "js/inline3d-three-subject.js",
     "js/inline3d-cursor-option.js",

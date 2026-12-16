@@ -52,6 +52,13 @@ export function eyeCropRect(eyeW, eyeH, aspect, shift, eye) {
   return { sx: Math.max(0, Math.min(eyeW - sw, cx)), sy: (eyeH - sh) / 2, sw, sh };
 }
 
+/**
+ * The aspect of a box the PAGE sizes (`aspect: 'fill'`, `tileAspect: 'fill'`). The crop must have the
+ * box's own aspect, because the weave stretches each eye to the box: any other aspect is a distorted
+ * picture. The limits only keep a box of a pixel or two, mid-layout, from asking for an empty crop.
+ */
+export const boxAspect = (w, h) => Math.max(0.05, Math.min(20, w / h));
+
 /** The output per-eye size for a source eye and a tile aspect: no upscaling, even numbers. */
 export function eyeOutputSize(eyeW, eyeH, aspect) {
   const w = Math.min(eyeW, eyeH * aspect);

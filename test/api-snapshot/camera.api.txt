@@ -28,6 +28,7 @@ interface CameraError extends Error
   CameraError.skipped: skipped:ReadonlyArray<CameraSkip>
 interface CameraEvents
   CameraEvents.ended: ended:{reason:string}
+  CameraEvents.format: format:{format:CameraFormat;width:number;height:number}
 interface CameraOptions
   CameraOptions.calibration?: calibration?:CameraCalibration
   CameraOptions.debug?: debug?:boolean

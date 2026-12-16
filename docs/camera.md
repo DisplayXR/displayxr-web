@@ -129,6 +129,15 @@ cam.video;       // a detached, playing <video> on the stream (never in the DOM)
 unplugged, taken by another app. `close()` never fires it. `close()` stops the tracks this
 module opened (a page-supplied stream is left running) and removes every view of the camera.
 
+**The format can change while the camera is open.** A pair is side by side only while the two lenses
+are. Turn a tablet so that they are one above the other and the browser delivers ONE upright eye on
+the same track (2560x720 becomes 720x1280): `cam.format` reads `'mono'`, `cam.stereo` is null, the
+size follows, and `cam.on('format', ({ format, width, height }) => …)` fires. Turning it back brings
+the pair back, and a camera opened while turned starts as `'mono'`. Views, photos and calls follow by
+themselves; a page that draws `cam.video` itself must read `cam.format` again. The frame's shape
+decides, not the screen's orientation: a phone whose pair is 1440x1280 is stereo when held upright.
+A recording keeps the layout it started with, so do not turn the device while recording.
+
 ---
 
 ## `addCameraView(wall, canvas, cam, opts)` — the self view

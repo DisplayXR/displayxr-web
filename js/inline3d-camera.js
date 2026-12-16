@@ -35,8 +35,9 @@
 // the subject the camera converged on — the face — and a viewer shifts the eyes toward each
 // other by half of it each to put that subject at the display plane.
 
+import { FORMAT_SETTLE_MS, frameFormat, pairAspect, trackPairAspect } from './camera/pair-format.js';
 import { openCamera as openDevice } from './camera/capture.js';
-import { eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
+import { boxAspect, eyeCropRect, eyeOutputSize, mirrorSwapOps } from './camera/geometry.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
 import { createConvergence } from './camera/converge.js';
 import { lumaFromRgba, createDisparityTrack, createFocusTracker } from './camera/disparity.js';
@@ -155,6 +156,13 @@ class StereoCamera {
     this.calibration = Object.freeze({ ...(r.calibration || {}) });
     const c = this.calibration;
     this.stereo = this.format === 'sbs' ? Object.freeze({ rectified: !!c.rectified, baselineMm: c.baselineMm > 0 ? c.baselineMm : null, horizontalFovDeg: c.hfovDeg > 0 ? c.hfovDeg : null }) : null;
+    // The format as DECLARED (by the device, its shape, or the page). `format` is what the frames
+    // hold right now: a turned device delivers one upright eye (camera/pair-format.js).
+    this._declared = { format: this.format, stereo: this.stereo, calibration: this.calibration };
+    this._pair = this.format === 'sbs' ? trackPairAspect(this.stream.getVideoTracks()[0]) : null;
+    this._formatTimer = 0;
+    // Opened turned, and the track already says so.
+    if (this._pair && frameFormat('sbs', this._pair, this.width, this.height) === 'mono') this._setFormat('mono');
     this.state = 'live';
     this._log = log;
     this._listeners = new Map();
@@ -166,6 +174,9 @@ class StereoCamera {
     if (hasDoc()) {
       this.video = Object.assign(document.createElement('video'), { muted: true, playsInline: true, autoplay: true });
       this.video.srcObject = this.stream;
+      this._seen = false; // no frame looked at yet
+      this._onSize = () => this._checkFormat();
+      for (const e of ['loadedmetadata', 'resize']) this.video.addEventListener(e, this._onSize);
       this.video.play?.().catch(() => {});
     }
     this._onEnded = () => this._ended('ended');
@@ -184,6 +195,57 @@ class StereoCamera {
     } catch {
       return null;
     }
+  }
+
+  _setFormat(format) {
+    this.format = format;
+    const turned = format !== this._declared.format;
+    // One eye has no baseline, and its horizontal field of view is not the pair's.
+    this.stereo = turned ? null : this._declared.stereo;
+    this.calibration = turned ? Object.freeze({ rectified: false }) : this._declared.calibration;
+  }
+
+  /** What the frame on `video` right now holds: 'sbs' | 'mono', or null (no frame yet). */
+  _frameFormat() {
+    const v = this.video;
+    return v ? frameFormat(this._declared.format, this._pair, v.videoWidth, v.videoHeight) : null;
+  }
+
+  /** False while the frame is not what `format` says (the device is turning): draw and measure nothing. */
+  get _steady() {
+    const f = this._frameFormat();
+    return f === null || f === this.format;
+  }
+
+  /**
+   * The frame's size changed: follow it. A new format must hold for FORMAT_SETTLE_MS, except on the
+   * first frame (the camera may have been opened turned) or when `now`.
+   */
+  _checkFormat(now = false) {
+    clearTimeout(this._formatTimer);
+    this._formatTimer = 0;
+    const v = this.video;
+    if (!v || this.state === 'closed') return;
+    const W = v.videoWidth;
+    const H = v.videoHeight;
+    if (this._declared.format === 'sbs' && !this._pair) this._pair = pairAspect(W, H);
+    const f = this._frameFormat();
+    if (f === null) return;
+    if (f !== this.format && this._seen && !now) {
+      this._formatTimer = setTimeout(() => this._checkFormat(true), FORMAT_SETTLE_MS);
+      return;
+    }
+    this._seen = true;
+    if (f === this.format && W === this.width && H === this.height) return;
+    const changed = f !== this.format;
+    this.width = W;
+    this.height = H;
+    if (changed) {
+      this._setFormat(f);
+      this.log('format', { format: f, width: W, height: H });
+      for (const view of [...this._views]) view._cameraFormat();
+    }
+    this._emit('format', { format: f, width: W, height: H });
   }
 
   /** Source width of ONE eye (the whole frame for mono). */
@@ -235,6 +297,7 @@ class StereoCamera {
     } catch {
       return null;
     }
+    if (!this._steady) return null;
     this._scratch = this._scratch || document.createElement('canvas');
     const g = grabLuma(this.video, this._scratch);
     if (!g) return null;
@@ -266,6 +329,7 @@ class StereoCamera {
     if (this.state === 'closed') throw asError('the camera is closed', 'closed');
     if (!this.video || !hasDoc()) throw asError('capturePhoto needs a document', 'no-frame');
     await waitForFrame(this.video);
+    this._checkFormat(true); // the file's layout is this frame's
     const W = this.video.videoWidth;
     const H = this.video.videoHeight;
     const conv = typeof convergencePx === 'number' && Number.isFinite(convergencePx) ? convergencePx : await this.measureConvergence();
@@ -327,11 +391,12 @@ class StereoCamera {
         const W = v.videoWidth;
         const H = v.videoHeight;
         if (!W || !H || (v.readyState || 0) < 2) return;
-        if (monoCanvas.width !== W / 2 || monoCanvas.height !== H) {
-          monoCanvas.width = W / 2;
+        const eyeW = this._frameFormat() === 'mono' ? W : W / 2; // turned while recording: one eye already
+        if (monoCanvas.width !== eyeW || monoCanvas.height !== H) {
+          monoCanvas.width = eyeW;
           monoCanvas.height = H;
         }
-        monoCanvas.getContext('2d').drawImage(v, 0, 0, W / 2, H, 0, 0, W / 2, H);
+        monoCanvas.getContext('2d').drawImage(v, 0, 0, eyeW, H, 0, 0, eyeW, H);
       };
       paintMono();
       const ms = monoCanvas.captureStream(fps);
@@ -340,6 +405,10 @@ class StereoCamera {
       monoRec.ondataavailable = (e) => e.data && e.data.size && monoChunks.push(e.data);
     }
     const t0 = performance.now();
+    // The file is what it was when recording started, even if the device is turned meanwhile.
+    const layout = this.format;
+    const stereo = this.stereo;
+    const startMeta = this._meta(null);
     const measured = [];
     // Sample the convergence a few times while recording: the record stores the median.
     const sampler = this.format === 'sbs' ? setInterval(() => this.measureConvergence().then((d) => d !== null && measured.push(d)), 1500) : 0;
@@ -378,28 +447,28 @@ class StereoCamera {
         const type = rec.mimeType || mime || (a[0] && a[0].type) || 'video/webm';
         const sorted = [...measured].sort((x, y) => x - y);
         const conv = sorted.length ? sorted[Math.floor(sorted.length / 2)] : null;
-        const meta = camera._meta(conv);
+        const meta = { ...startMeta, convergencePx: conv };
         const tagged = /webm|matroska/.test(type);
-        const finish = async (parts, layout) => {
+        const finish = async (parts, as) => {
           let blob = new Blob(parts, { type });
           if (tagged && blob.size) {
             try {
-              blob = new Blob([webmWithTags(new Uint8Array(await blob.arrayBuffer()), stereoTagEntries({ ...meta, layout }))], { type });
+              blob = new Blob([webmWithTags(new Uint8Array(await blob.arrayBuffer()), stereoTagEntries({ ...meta, layout: as }))], { type });
             } catch (err) {
               camera.log('record-tag-failed', { message: String(err && err.message) });
             }
           }
           return blob;
         };
-        const blob = await finish(a, camera.format);
+        const blob = await finish(a, layout);
         const out = {
           blob,
           type,
-          layout: camera.format,
+          layout,
           durationMs: Math.round(performance.now() - t0),
           convergencePx: conv,
-          stereo: camera.stereo,
-          suggestedName: suggestedName(base, camera.format, type),
+          stereo,
+          suggestedName: suggestedName(base, layout, type),
           tagged: tagged && blob.size > 0,
         };
         if (monoRec) {
@@ -420,7 +489,9 @@ class StereoCamera {
     for (const t of this.stream.getVideoTracks()) t.removeEventListener?.('ended', this._onEnded);
     for (const v of [...this._views]) v.remove();
     if (this.owned) this.stream.getTracks().forEach((t) => t.stop());
+    clearTimeout(this._formatTimer);
     if (this.video) {
+      for (const e of ['loadedmetadata', 'resize']) this.video.removeEventListener(e, this._onSize);
       this.video.srcObject = null;
     }
     this.log('closed', {});
@@ -540,7 +611,7 @@ class CameraView {
     // A self view mirrors; a rear camera shows the world as it is. Unset: mirror unless the track
     // says it faces the environment (an unknown facing is a webcam pointed at the viewer).
     this.mirror = o.mirror === undefined ? cam.facing !== 'environment' : !!o.mirror;
-    // 'fill': the canvas box's own aspect, read at paint (clamped like a number) — `_eyeAspect()`.
+    // 'fill': the canvas box's own aspect, read at paint — `_eyeAspect()`.
     this.aspect = o.aspect === 'fill' ? 'fill' : typeof o.aspect === 'number' && o.aspect > 0.3 && o.aspect < 4 ? o.aspect : 16 / 9;
     // The core's rect cover on the woven registration (undefined = the core's default, off).
     this.rectCover = o.rectCover;
@@ -707,6 +778,14 @@ class CameraView {
     if (route !== prev) this._routeChanged();
   }
 
+  /** The camera's format changed (the device was turned): another route, and a fresh measurement. */
+  _cameraFormat() {
+    this._track.reset();
+    this._focus.reset();
+    this._luma = null;
+    this._reroute(false);
+  }
+
   _registerWoven() {
     if (!this.buffer) {
       // Empty until the camera's first frame is painted into it: the wall does not count an empty
@@ -795,6 +874,7 @@ class CameraView {
     const v = this.cam.video;
     if (!v || this.cam.state === 'closed') return;
     this._noteFrame(v);
+    if (this.cam._steady === false) return; // turning: keep the last good picture, never half of one eye
     if (this.route === 'woven-sbs') this._paintWoven();
     else this._paintFlat(v);
   }
@@ -870,7 +950,7 @@ class CameraView {
     if (this.aspect !== 'fill') return this.aspect;
     const w = this.canvas.clientWidth || 0;
     const h = this.canvas.clientHeight || 0;
-    if (w > 0 && h > 0) this._fillAspect = Math.max(0.3, Math.min(4, w / h));
+    if (w > 0 && h > 0) this._fillAspect = boxAspect(w, h);
     return this._fillAspect || 16 / 9;
   }
 
