@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — a very wide or very tall tile showed a distorted picture (`./call` with `tileAspect: 'fill'`, `addCameraView` with `aspect: 'fill'`)
+
+- The crop stopped at an aspect of 4:1 (or 0.3:1) while the tile itself went further, so the picture was
+  stretched to fit: a thin strip on a phone held in landscape showed people squashed. The crop now has
+  the tile's own aspect.
+
 ### Fixed — `rectCover: 'auto'` on Android showed a stretched picture after a resize (core; default on `./splat`, `./model`, `./call` with `layout: 'none'`)
 
 - The browser on Android keeps weaving a tile while it moves or resizes, so the 2D cover was woven as a

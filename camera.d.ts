@@ -263,7 +263,7 @@ export interface CameraViewOptions {
   depth?: number;
   /**
    * The tile's aspect (w/h) = the woven buffer's per-eye aspect. Default 16/9. `'fill'`: the
-   * canvas's own CSS box, read every frame (clamped to 0.3–4), for a page that sizes the tile.
+   * canvas's own CSS box, read every frame, for a page that sizes the tile.
    */
   aspect?: number | 'fill';
   /**
