@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.69.0 — 2026-12-15
+
 ### Fixed — a very wide or very tall tile showed a distorted picture (`./call` with `tileAspect: 'fill'`, `addCameraView` with `aspect: 'fill'`)
 
 - The crop stopped at an aspect of 4:1 (or 0.3:1) while the tile itself went further, so the picture was
