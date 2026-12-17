@@ -1087,7 +1087,7 @@ export class MeshTransport {
           if (!WATCHED.includes(st.codec)) continue;
           seen.add(st.id);
           let w = rec.decWatch.get(st.id);
-          if (!w || w.codec !== st.codec) rec.decWatch.set(st.id, (w = { codec: st.codec, bytes: null, frames: null, progressAt: 0, told: false }));
+          if (!w || w.codec !== st.codec) rec.decWatch.set(st.id, (w = { codec: st.codec, bytes: null, frames: null, start: null, progressAt: 0, told: false }));
           const step = watchDecode(w, { now: now !== undefined ? now : Date.now(), bytes: st.bytes, frames: st.frames });
           Object.assign(w, step.w);
           if (step.stall && !w.told) {
