@@ -73,6 +73,7 @@ interface CallContent
   CallContent.readonly on: readonly on:true
   CallContent.readonly width: readonly width:number
 interface CallEvents
+  CallEvents.camera: camera:{state:'reopening'|'back'|'lost'}
   CallEvents.content: content:{id:string;on:boolean;appName:string|null;reason?:'stopped'|'ended'|'left'}
   CallEvents.display: display:{id:string;display:CallDisplay;kind:CallTileKind}
   CallEvents.error: error:{code:CallErrorCode;message:string;error:Error|null}
