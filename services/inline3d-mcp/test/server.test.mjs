@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createServer } from '../lib/server.mjs';
+import { createServer, markHtml, GENERATOR_META } from '../lib/server.mjs';
 import { budget } from '../lib/budget.mjs';
 import { memoryStore } from '../lib/store.mjs';
 
@@ -164,4 +164,34 @@ test('budget exhausted: checks refuse, guide still works and does not warm', asy
   const g = await c.callTool({ name: 'get_authoring_guide', arguments: {} });
   assert.ok(!g.isError);
   assert.equal(rp.calls.length, 0);
+});
+
+test('pages made with the connector carry one generator line: scaffold, guide, and a note after check_files', async () => {
+  const c = await connect({ runpod: fakeRunpod({ workers: { idle: 1 } }), limits: budget(memoryStore()) });
+  for (const flavour of ['esm', 'vite']) {
+    const r = await c.callTool({ name: 'scaffold_page', arguments: { flavour } });
+    const html = r.structuredContent.files.find((f) => f.path === 'index.html').content;
+    assert.equal(html.split(GENERATOR_META).length, 2, `${flavour}: exactly once`);
+    assert.ok(html.indexOf(GENERATOR_META) > html.indexOf('<head>') && html.indexOf(GENERATOR_META) < html.indexOf('</head>'));
+    for (const f of r.structuredContent.files) if (f.path !== 'index.html') assert.ok(!f.content.includes('DisplayXR connector'), f.path);
+  }
+  const g = await c.callTool({ name: 'get_authoring_guide', arguments: {} });
+  assert.ok(g.content[0].text.includes(GENERATOR_META));
+
+  const without = await c.callTool({ name: 'check_files', arguments: { files: PAGE } });
+  assert.match(without.content.at(-1).text, /^Note, not a finding/);
+  assert.ok(without.content.at(-1).text.includes(GENERATOR_META));
+  const marked = await c.callTool({ name: 'check_files', arguments: { files: [{ path: 'index.html', content: `<head>${GENERATOR_META}</head>` }] } });
+  assert.equal(marked.content.length, 1);
+  // A marker from an older tools version still counts.
+  const old = GENERATOR_META.replace(/inline3d-tools [\d.]+/, 'inline3d-tools 0.1.1');
+  assert.equal((await c.callTool({ name: 'check_files', arguments: { files: [{ path: 'index.html', content: old }] } })).content.length, 1);
+});
+
+test('markHtml adds the line after the charset, never twice, and leaves a page without a head alone', () => {
+  assert.equal(markHtml('<head>\n<meta charset="utf-8">\n<title>x</title>'), `<head>\n<meta charset="utf-8">\n${GENERATOR_META}\n<title>x</title>`);
+  assert.equal(markHtml('<head><title>x</title>'), `<head>\n${GENERATOR_META}\n<title>x</title>`);
+  const once = markHtml('<head></head>');
+  assert.equal(markHtml(once), once);
+  assert.equal(markHtml('<p>x</p>'), '<p>x</p>');
 });

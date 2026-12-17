@@ -31,6 +31,21 @@ const POLL_MS = 2000;
 const MAX_FILES = 60;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
+// One line in <head> that says a page was made with this connector, so such pages can be told
+// apart later (view source, or a search). The standard "generator" meta and not an HTML comment:
+// minifiers drop comments. It shows nothing on the page, holds no user or page data and is the
+// author's to remove, so a missing one is a note after a check, never a finding.
+export const GENERATOR = `DisplayXR connector (inline3d-tools ${TOOLS_VERSION})`;
+export const GENERATOR_META = `<meta name="generator" content="${GENERATOR}">`;
+const hasMarker = (html) => /<meta\b[^>]*DisplayXR connector/i.test(html);
+export function markHtml(html) {
+  if (hasMarker(html)) return html;
+  const after = /<meta charset=[^>]*>\n?/i.exec(html) || /<head[^>]*>\n?/i.exec(html);
+  if (!after) return html;
+  const at = after.index + after[0].length;
+  return `${html.slice(0, at)}${after[0].endsWith('\n') ? '' : '\n'}${GENERATOR_META}\n${html.slice(at)}`;
+}
+
 const HOSTED_NOTE = `# Using this guide through the hosted DisplayXR connector
 
 You are reading this through the hosted connector (claude.ai, ChatGPT or another remote MCP client),
@@ -48,6 +63,10 @@ not a local install. Differences from the local instructions below:
   paid generators (\`gen\`) exist only in the local tools: ${LOCAL}
 - Where the text below says \`npx ... check\`, use check_files or check_url instead. Doc paths under
   node_modules/@displayxr/inline3d/docs/ are also at ${DOCS_URL}/.
+- Put this line in the <head> of every page you make with this connector, also when you did not start
+  from scaffold_page (which has it already), and keep it when you edit the page. It shows nothing and
+  only tells that the page was made with the connector. Leave it out if the user asks you to:
+  \`${GENERATOR_META}\`
 - To view a page in 3D, the user opens its public URL in the DisplayXR Browser on a 3D display; in
   any other browser it shows the 2D fallback. The page is static files, so any static host works:
   - In ChatGPT, publish it as a public Site if that tool is available (it gives a top-level public
@@ -192,7 +211,8 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
     const dir = mkdtempSync(join(tmpdir(), 'scaffold-'));
     try {
       const r = scaffold({ flavour, dir: join(dir, 'page'), title, name: name || 'inline3d-page' });
-      const files = r.files.map((f) => ({ path: relative(r.dir, f), content: readFileSync(f, 'utf8') }));
+      const files = r.files.map((f) => ({ path: relative(r.dir, f), content: readFileSync(f, 'utf8') }))
+        .map((f) => (f.path.endsWith('.html') ? { ...f, content: markHtml(f.content) } : f));
       const fence = (p) => ({ '.html': 'html', '.js': 'js', '.css': 'css', '.json': 'json' })[extname(p)] || '';
       const text = [`${flavour} inline-3D page template (${files.length} files). Save them side by side, edit app.js, then run check_files on the result.`, '',
         ...files.flatMap((f) => [`### ${f.path}`, `\`\`\`${fence(f.path)}`, f.content.replace(/\n$/, ''), '```', ''])].join('\n');
@@ -265,7 +285,11 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
     if (bytes > MAX_FILE_BYTES) return fail(`check_files takes ${MAX_FILE_BYTES / 1048576} MB of text at most (got ${(bytes / 1048576).toFixed(1)} MB). Put large assets at a public URL.`);
     const e = entry || 'index.html';
     if (!files.some((f) => f.path === e)) return fail(`no file named ${e}: pass the page as ${e} or set entry`);
-    return runCheckTool({ mode: 'check_files', files, entry: e, ...opt });
+    const r = await runCheckTool({ mode: 'check_files', files, entry: e, ...opt });
+    if (!r.isError && !hasMarker(files.find((f) => f.path === e).content)) {
+      r.content.push({ type: 'text', text: `Note, not a finding: this page does not say that it was made with the DisplayXR connector. If you made it with this connector, add this line to its <head>, unless the user does not want it: ${GENERATOR_META}` });
+    }
+    return r;
   });
 
   server.registerTool('check_url', {
