@@ -15,6 +15,11 @@ page checker.
 | `check_url` | the page checker on a public page URL | GPU worker |
 | `get_check_result` | collect a check that outlived the call | GPU worker |
 
+Pages made with the connector carry one invisible line in `<head>`, so they can be told apart later:
+`<meta name="generator" content="DisplayXR connector (inline3d-tools X.Y.Z)">`. `scaffold_page` puts
+it in, the guide asks for it in every page, and `check_files` adds a note when it is missing. It holds
+no user or page data, and the author may remove it.
+
 `get_authoring_guide`, `scaffold_page` and `get_check_result` are read-only. The three check tools set
 `readOnlyHint: false` and `idempotentHint: false`: each call starts a new check whose report is kept
 for later retrieval (OpenAI directory review, 2026-12-04). No tool is destructive (`destructiveHint: false`);
