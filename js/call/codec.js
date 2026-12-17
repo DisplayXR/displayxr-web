@@ -64,6 +64,19 @@ export function normalizeVideoCodec(v) {
 const nameOf = (c) => String((c && c.mimeType) || '').split('/')[1]?.toUpperCase() || '';
 
 /**
+ * Do two RTCRtpCodec dictionaries name the same codec? Both missing (the negotiated default) counts
+ * as the same. Pure.
+ */
+export function sameCodec(a, b) {
+  if (!a || !b) return !a && !b;
+  return (
+    String(a.mimeType).toLowerCase() === String(b.mimeType).toLowerCase() &&
+    (a.clockRate || 0) === (b.clockRate || 0) &&
+    (a.sdpFmtpLine || '') === (b.sdpFmtpLine || '')
+  );
+}
+
+/**
  * The negotiated codec entry (from `sender.getParameters().codecs`) for a codec name, or null.
  * H.264: a `packetization-mode=1` entry first; VP9: profile 0 first (what every engine decodes);
  * H.265: Main profile (`profile-id=1`) first.

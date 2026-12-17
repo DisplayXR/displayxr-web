@@ -204,6 +204,24 @@ test('tuneSenders: an Android-like sender (HW H.264, SW VP9) encodes H.264 with 
   assert.equal(mc.calls[0].bitrate, Math.round(SBS1 * 1.4) * 1000);
 });
 
+test('tuneSenders: nothing to change = no setParameters (Chromium would restart the encoder after an ICE restart)', async () => {
+  const s = fakeSender();
+  const t = meshWith(s, { android: false });
+  await t.tuneSenders();
+  assert.equal(s.sets.length, 1);
+  await t.tuneSenders(); // what every re-offer runs
+  assert.equal(s.sets.length, 1);
+  // A renegotiation that lost the codec, or an engine that changed the rate, is set again.
+  delete s.params.encodings[0].codec;
+  await t.tuneSenders();
+  assert.equal(s.sets.length, 2);
+  assert.equal(s.params.encodings[0].codec.mimeType, 'video/VP9');
+  s.params.encodings[0].maxBitrate = 1;
+  await t.tuneSenders();
+  assert.equal(s.sets.length, 3);
+  assert.equal(s.params.encodings[0].maxBitrate, SBS1 * 1000);
+});
+
 test('tuneSenders: hardware VP9, software H.264, or no H.264 negotiated → explicit VP9, VP9 budget', async () => {
   for (const [s, answers] of [
     [fakeSender(), { H264: HW, VP9: HW }],
