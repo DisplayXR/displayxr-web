@@ -122,6 +122,16 @@ function dxrCore(cfg, cap, S) {
     // guard's own limit. The first focus is held to the same limit, and a focus that already stands beyond it is
     // re-taken back in. A re-take to a nearer focus is as before. 0: no cap (0.9.4).
     convNearCap: 0.5,
+    // A CAMERA THAT FOLLOWS A CHARACTER (v0.9.10, tester 2026-12-16, a third-person game in a city: "the buildings are
+    // flat, the character is uncomfortable at some angles"). The page is an open scene (the camera stands inside a
+    // world), so the focus was 2 units ahead at real scale, with the character 5 to 8 units away: far behind the glass,
+    // and almost no depth anywhere. In an OPEN scene only: a compact thing that keeps its place near the middle of the
+    // frame while the camera travels followTravel x its distance is what the camera follows (a thing standing in the
+    // world leaves the frame or changes distance long before that). The focus is then on it, live, and the scale is the
+    // one a page target at that distance gets, taken once; both glide there over followMs, and back to the open
+    // scene's fixed focus once it has been gone for followLostMs (a first-person view, a cut scene). false: off.
+    shareFrame: false, // three: both eyes under one info.render.frame on every page, not only with Spark (harness A/B)
+    follow: true, followTravel: 1, followMs: 1200, followLostMs: 700,
     surroundRuns: 2,      // ... on this many consecutive estimates
     // EYES ANCHORED ON THE PAGE CAMERA (v0.7.12, David: "keep the page's original camera; add only IPD +
     // convergence"). The display's nominal viewer maps exactly onto the page camera; only the head's
@@ -402,6 +412,9 @@ function dxrCore(cfg, cap, S) {
   //                               reaches considerActivation without waiting for input
   //   target()                 -> the page's explicit convergence target in world space
   //                               ({ x, y, z, via }) or null (controls .target, an orbit script, lookAt)
+  //   followItems(st, cb)? / followItem(st, key)? -> OPTIONAL (v0.9.10): the things a camera could follow: each
+  //                               { key, x, y, z, r, skinned, name } (world centre, radius); followItem reads one again,
+  //                               null once it is hidden or removed. See followTick.
   //   walkControls()?          -> OPTIONAL (v0.7.12): a string naming first-person / fly controls on the
   //                               page camera (the open-scene walk signal), or null
   //   world()?                 -> OPTIONAL (v0.8.4): a string when the adapter KNOWS the scene is a world
@@ -675,7 +688,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     // ONE RIG DECISION PER PAGE (v0.9.0): the object test's verdict is the page's, not the activation's. A turn-off and
     // on (Ctrl+Alt+3) keeps it, so the switch back is decided exactly as before (the same rig, its glass read from the
     // set the verdict froze) instead of a fresh test on whatever the page shows then: before, the return re-ran it,
@@ -1084,6 +1097,7 @@ function dxrCore(cfg, cap, S) {
       // samples, setScaleOnce: a slow page would otherwise wait seconds per sample).
       if (!estimateConvergence(st, false, true) && st.stats.xrFrames % (st.rigScale ? 30 : 10) === 0) estimateConvergence(st, false);
       convGlideTick(st);
+      try { followTick(st); } catch (e) { st.follow = null; warnOnce('follow', 'followed subject: could not read the scene', e); }
       if (!st.openLatched && st.stats.xrFrames % Math.max(1, T.walkEveryFrames | 0) === 0) walkTick(st);
       if (T.strictObject !== false && st.conv.src !== 'fixed' && !(st.verdict && st.verdict.done)) objectVerdict(st);
       if (st.stats.xrFrames % (st.verdict && st.verdict.done ? Math.max(1, T.overlayEveryFrames | 0) : 10) === 0) overlayTick(st);
@@ -1308,8 +1322,16 @@ function dxrCore(cfg, cap, S) {
       // real IPD, 0.25 = half of it, never above real. Comfort by the formula below, ipd × m2v ×
       // diopters × 0.5 = 1 × 1 × 0.5 × 0.5 = 0.25 at the defaults: the level legacy WebXR had
       // (content at infinity reads a quarter of the viewer's IPD of disparity, whatever the room).
-      rig.metersToVirtual = 1;
-      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1) * nearGuardK(st, clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1), rig.convergenceDiopters);
+      // A followed character (followTick) moves focus and scale together from there to a target's at its distance: w 0..1.
+      const w = st.follow ? st.follow.w : 0, f0 = clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1);
+      let m = 1, share = f0;
+      if (w > 0) {
+        rig.convergenceDiopters += (1 / (st.follow.d * site.convScale) - rig.convergenceDiopters) * w;
+        m = Math.pow(Math.max(1e-6, (depthOf('camera') * st.follow.scale * site.convScale) / 0.5), w);
+        share = f0 + (1 - f0) * w;
+      }
+      rig.metersToVirtual = m;
+      const f = k * share * nearGuardK(st, m * share, rig.convergenceDiopters);
       rig.ipdFactor = f;
       rig.parallaxFactor = f;
       st.rig = rig;
@@ -2407,6 +2429,77 @@ function dxrCore(cfg, cap, S) {
     st.objLike = false;
     if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', `open scene: ${why}`);
   }
+  // The followed subject of an open scene (T.follow). Every 30 session frames the adapter's items (followItems: key,
+  // centre, radius, skinned) that are compact and near the middle of the frame become tracks; every T.walkEveryFrames
+  // each track is checked again, and dropped once it leaves that zone or its distance changes by more than FOLLOW_RATIO.
+  // A track whose camera has travelled T.followTravel x its distance is followed; an animated figure wins over anything
+  // else, then the largest in the picture. The one that is followed is read every frame and held to less: in frame.
+  const FOLLOW_RATIO = 1.6;
+  function followTick(st) {
+    const ad = st.ad, t = now();
+    if (T.follow === false || typeof ad.followItems !== 'function') return;
+    let F = st.follow;
+    if (!(st.openLatched && st.conv.src === 'fixed' && st.active)) { st.follow = null; return; }
+    if (!F) F = st.follow = { w: 0, on: false, d: 0, scale: 0, to: 0, cur: null, name: '', tracks: new Map(), cam: null, travel: 0, seen: 0, at: t, slow: 0, offSince: 0, n: 0, noted: 0 };
+    const dt = Math.max(0, t - F.at);
+    F.at = t;
+    const n = F.n++, scan = n % 30 === 0, check = scan || n % Math.max(1, T.walkEveryFrames | 0) === 0;
+    if (check || F.cur) {
+      let s = null;
+      try { s = ad.sampler(st); } catch (e) { s = null; }
+      if (s && s.cameraPose) {
+        const c = s.cameraPose, vm = s.viewMatrix || invert4(c);
+        const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan(s.verticalFov / 2), tanH = tanV * (s.aspect || 1);
+        // view depth of an item, or 0: outside `zone` x the frame, behind the camera, or not compact there
+        const depthOfItem = (it, zone) => {
+          if (!it || !(it.r > 0)) return 0;
+          const z = -(vm[2] * it.x + vm[6] * it.y + vm[10] * it.z + vm[14]);
+          if (!(z > (s.near > 0 ? s.near : 0)) || !isFinite(z) || it.r > 0.5 * z || it.r < 0.02 * z * tanV) return 0;
+          const vx = vm[0] * it.x + vm[4] * it.y + vm[8] * it.z + vm[12], vy = vm[1] * it.x + vm[5] * it.y + vm[9] * it.z + vm[13];
+          return Math.abs(vx) <= zone * z * tanH && Math.abs(vy) <= zone * z * tanV ? z : 0;
+        };
+        if (check) {
+          // A jump of the camera (a respawn, another camera) starts every track again: it says nothing about following.
+          const p = [c[12], c[13], c[14]], step = F.cam ? Math.hypot(p[0] - F.cam[0], p[1] - F.cam[1], p[2] - F.cam[2]) : 0;
+          F.cam = p; F.travel += step;
+          if (scan) ad.followItems(st, (it) => {
+            if (F.tracks.size >= 256 || F.tracks.has(it.key)) return;
+            const z = depthOfItem(it, 0.5);
+            if (z > 0) F.tracks.set(it.key, { z0: z, from: F.travel, size: it.r / z, skinned: it.skinned });
+          });
+          let best = null, bk = null;
+          for (const [key, K] of F.tracks) {
+            const it = ad.followItem(st, key), z = depthOfItem(it, 0.5);
+            if (!(z > 0) || z > K.z0 * FOLLOW_RATIO || z * FOLLOW_RATIO < K.z0) { F.tracks.delete(key); continue; }
+            if (step > 4 * z) { K.from = F.travel; K.z0 = z; continue; }
+            K.size = it.r / z;
+            if (F.travel - K.from < (+T.followTravel || 1) * z) continue;
+            if (!best || (K.skinned && !best.skinned) || (K.skinned === best.skinned && K.size > best.size)) { best = K; bk = key; K.z = z; K.name = it.name; }
+          }
+          if (best && !F.cur) {
+            F.cur = bk; F.name = best.name; F.slow = t + 1000; F.seen = t;
+            if (!(F.w > 0)) F.d = F.scale = F.to = best.z;
+            else if (Math.abs(Math.log(best.z / F.to)) > Math.log(FOLLOW_RATIO)) F.to = best.z; // the scale it had is kept for about the same distance
+            if (F.noted++ < 3) info(`the camera follows ${F.name ? `"${F.name}"` : 'a subject'}, ${best.z.toPrecision(3)} units away: the focus is on it (scale m2v ${((depthOf('camera') * F.to * site.convScale) / 0.5).toPrecision(3)})`);
+          }
+        }
+        if (F.cur) {
+          const z = depthOfItem(ad.followItem(st, F.cur), 1);
+          if (z > 0) {
+            F.seen = t;
+            F.d *= Math.pow(z / F.d, 1 - Math.exp(-dt / (t < F.slow ? 400 : 120)));
+            // the scale is taken once; only a distance that stays well away from it takes it again
+            if (Math.abs(Math.log(z / F.to)) <= Math.log(FOLLOW_RATIO)) F.offSince = 0;
+            else if (!F.offSince) F.offSince = t;
+            else if (t - F.offSince > (+T.convRetakeMs || 3000)) { F.to = z; F.offSince = 0; }
+          } else if (t - F.seen > (+T.followLostMs || 0)) { F.cur = null; F.tracks.clear(); if (F.noted <= 3) info('the followed subject is gone: back to the open scene\'s fixed focus'); }
+        }
+      }
+    }
+    F.scale *= F.scale > 0 ? Math.pow(F.to / F.scale, 1 - Math.exp(-dt / 500)) : 1;
+    F.u = clamp((F.u || 0) + ((F.cur ? 1 : -1) * dt) / Math.max(1, +T.followMs || 1), 0, 1);
+    F.w = F.u * F.u * (3 - 2 * F.u);
+  }
   function walkTick(st) {
     if (T.openWalk === false || st.openLatched || !st.active) return;
     const why = walkSignal(st);
@@ -2488,6 +2581,7 @@ function dxrCore(cfg, cap, S) {
     if (Math.hypot(dev[0], dev[1], dev[2]) < 1e-6 * (1 + Math.hypot(r[0], r[1], r[2]) + Math.hypot(c[0], c[1], c[2]))) dev[0] = dev[1] = dev[2] = 0;
     const dl = Math.hypot(dev[0], dev[1], dev[2]);
     let lim = Infinity;
+    if (st.follow && st.follow.w > 0) lim = ((+T.eyeLeanMax || 0.5) * st.follow.d) / st.follow.w;
     if (st.conv.src !== 'fixed') {
       const nr = Math.min(st.conv.d > 0 ? st.conv.d : Infinity, st.nearSurf > 0 ? st.nearSurf : Infinity);
       if (isFinite(nr)) lim = (+T.eyeLeanMax || 0.5) * nr;

@@ -324,6 +324,16 @@ function dxrThree(core) {
       const l = lookAts.get(cam);
       return l ? { x: l.x, y: l.y, z: l.z, via: 'camera.lookAt' } : null;
     },
+    // What a camera could follow (core followTick): meshes, never the camera's own children (a weapon, a cockpit),
+    // an instanced crowd, or something drawn over everything (a crosshair).
+    followItems(st, cb) {
+      if (!st.lastScene || !st.mainCam) return;
+      st.lastScene.traverseVisible((o) => { if (o.isMesh && !o.isInstancedMesh) { const it = followRead(st, o); if (it) cb(it); } });
+    },
+    followItem(st, o) {
+      for (let p = o; p; p = p.parent) { if (!p.visible) return null; if (p === st.lastScene) return followRead(st, o); }
+      return null;
+    },
     walkControls(st) {
       const cam = st.mainCam;
       if (!cam) return null;
@@ -1043,7 +1053,7 @@ function dxrThree(core) {
   }
   function eyeEnd(st) { if (st.acc !== undefined) { st.r.autoClearColor = st.acc; st.acc = undefined; } }
 
-  // Both eyes of a pair are ONE renderer frame, as they are when three renders WebXR (one render()
+  // With Spark, both eyes of a pair are ONE renderer frame, as they are when three renders WebXR (one render()
   // call, one info.render.frame for both views). three itself keys its once-per-frame work on that
   // counter (geometry / attribute uploads, video textures, UBOs), and so do engines riding on three:
   // Spark (World Labs' splat renderer) re-generates and re-sorts its splats in onBeforeRender only
@@ -1052,7 +1062,25 @@ function dxrThree(core) {
   // reuses the first one's frame number; afterwards the counter is left at the highest value either
   // eye reached (nested renders — an engine's own render-target passes — advance it too), so the
   // next frame never reuses a number.
-  const frameInfo = (st) => (st.r.info && st.r.info.render && typeof st.r.info.render.frame === 'number' ? st.r.info.render : null);
+  // ONLY WHERE THERE IS A SPARK RENDERER (v0.9.10). A page that uploads its camera ITSELF once per frame number
+  // (a uniform buffer of its own, filled in onBeforeRender when info.render.frame moved: swingverse.app's city, every
+  // building of it) got the left eye's camera in both eyes: the buildings had no depth at all on the panel (tester,
+  // 2026-12-16). Everywhere else each eye's render keeps its own number, as two render() calls of the page would have.
+  // WebGLRenderer only: a WebGPURenderer page went blank without the shared number (README, "Known open (v0.8.3)"),
+  // so it keeps it. core.T.shareFrame: true = for every page, as through 0.9.9 (harness A/B).
+  const sparkScan = new WeakMap(); // scene -> { n: draws until the next look, has }
+  function hasSpark(scene) {
+    if (!scene || typeof scene.traverse !== 'function') return false;
+    let S = sparkScan.get(scene);
+    if (!S) sparkScan.set(scene, S = { n: 0, has: false });
+    if (!S.has && S.n-- <= 0) { S.n = 60; scene.traverse((o) => { if (!S.has && isSparkRenderer(o)) S.has = true; }); }
+    return S.has;
+  }
+  const frameInfo = (st, scene) => {
+    const ri = st.r.info && st.r.info.render;
+    if (!ri || typeof ri.frame !== 'number') return null;
+    return st.common || core.T.shareFrame === true || hasSpark(scene) || (st.lastScene !== scene && hasSpark(st.lastScene)) ? ri : null;
+  };
   function eyeFrame(fi, i, f) {
     if (!fi) return f;
     if (i === 0) return { f0: fi.frame, hi: fi.frame };
@@ -1109,7 +1137,7 @@ function dxrThree(core) {
     const rev = reversedDepth(st);
     const cp = clearPathFor(st);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     let fr = null;
     st.inEye = true;
     try {
@@ -1148,7 +1176,7 @@ function dxrThree(core) {
     hookSpark(st, scene);
     const cp = clearPathFor(st);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     let fr = null;
     st.inEye = true;
     try {
@@ -1703,7 +1731,7 @@ function dxrThree(core) {
     const face = st.call('getActiveCubeFace'), level = st.call('getActiveMipmapLevel');
     const sw = seed ? null : taintedSwaps(st, scene); // read before the left draw: the same textures
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st); // the eye pair is one renderer frame here too (see eyeFrame)
+    const fi = frameInfo(st, scene); // with Spark the eye pair is one renderer frame here too (see eyeFrame)
     let fr = null;
     try {
       fr = eyeFrame(fi, 0, fr);
@@ -1732,7 +1760,7 @@ function dxrThree(core) {
   function renderPostScreen(st, scene, camera) {
     const sw = taintedSwaps(st, scene);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     const cp = clearPathFor(st); // a WebGPURenderer's clear ignores the scissor (eyeBegin); null on WebGL
     let fr = null;
     try {
@@ -1783,6 +1811,32 @@ function dxrThree(core) {
       const m = o.matrixWorld.elements, c = bs.center;
       more = cb(xfX(m, c.x, c.y, c.z), xfY(m, c.x, c.y, c.z), xfZ(m, c.x, c.y, c.z), bs.radius * maxScale(m)) !== false;
     });
+  }
+  const followGeo = new WeakMap();
+  function followRead(st, o) {
+    const g = o.geometry, mt = o.material, cam = st.mainCam;
+    if (!g || !mt || mt.depthTest === false || (cam.layers && o.layers && !cam.layers.test(o.layers))) return null;
+    for (let p = o.parent; p; p = p.parent) if (p === cam) return null;
+    let bs = g.boundingSphere;
+    if (!bs) { if (followGeo.has(g)) return null; followGeo.set(g, 1); try { g.computeBoundingSphere(); bs = g.boundingSphere; } catch (e) { return null; } }
+    if (!bs || !(bs.radius > 0) || !isFinite(bs.radius)) return null;
+    const m = o.matrixWorld.elements, it = { key: o, x: 0, y: 0, z: 0, r: bs.radius * maxScale(m), skinned: false, name: o.name || '' };
+    const B = o.isSkinnedMesh && o.skeleton && o.skeleton.bones;
+    if (B && B.length) {
+      // where the figure IS: its bones move it, often without the mesh or its bounds moving
+      const step = Math.max(1, Math.floor(B.length / 16));
+      let n = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < B.length; i += step) {
+        if (!B[i]) continue;
+        const e = B[i].matrixWorld.elements;
+        it.x += e[12]; it.y += e[13]; it.z += e[14]; n++;
+        for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], e[12 + k]); hi[k] = Math.max(hi[k], e[12 + k]); }
+      }
+      if (!n) return null;
+      it.x /= n; it.y /= n; it.z /= n; it.skinned = true;
+      it.r = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 || it.r;
+    } else { const c = bs.center; it.x = xfX(m, c.x, c.y, c.z); it.y = xfY(m, c.x, c.y, c.z); it.z = xfZ(m, c.x, c.y, c.z); }
+    return it;
   }
   const xfX = (m, x, y, z) => m[0] * x + m[4] * y + m[8] * z + m[12];
   const xfY = (m, x, y, z) => m[1] * x + m[5] * y + m[9] * z + m[13];

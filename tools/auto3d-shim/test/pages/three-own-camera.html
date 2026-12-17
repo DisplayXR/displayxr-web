@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- TEST PAGE (cases/follow.mjs own-camera*, v0.9.10): a page that gives its shader the camera ITSELF, once per
+     renderer frame number, as swingverse.app does for its buildings (there a uniform buffer filled in onBeforeRender
+     when renderer.info.render.frame has moved). window.__used: the camera x the cube was drawn with, draw by draw. -->
+<html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>three own camera (test)</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242c}canvas{display:block}</style>
+<script type="importmap">{ "imports": { "three": "/deps/three/three.module.js" } }</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0, 8);
+const u = { vp: { value: new THREE.Matrix4() } };
+const cube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.ShaderMaterial({ uniforms: u,
+  vertexShader: 'uniform mat4 vp; varying vec3 c; void main() { c = position * 0.5 + 0.5; gl_Position = vp * modelMatrix * vec4(position, 1.0); }',
+  fragmentShader: 'varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }' }));
+scene.add(cube);
+let seen = -1, x = 0;
+window.__used = [];
+cube.onBeforeRender = (r, s, cam) => {
+  if (r.info.render.frame !== seen) {
+    seen = r.info.render.frame;
+    u.vp.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+    x = cam.matrixWorld.elements[12];
+  }
+  window.__used.push(x);
+  if (window.__used.length > 8) window.__used.shift();
+};
+let n = 0;
+(function frame() { requestAnimationFrame(frame); cube.rotation.y += 0.01; renderer.render(scene, camera); if (++n === 30) window.__ready = true; })();
+</script>
+</body></html>
