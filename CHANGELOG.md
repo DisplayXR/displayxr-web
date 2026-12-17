@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.70.1 — 2026-12-16
+
 ### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed
 
 - A call through a relay moves to a new relay before its credentials expire. After that move the SDK
