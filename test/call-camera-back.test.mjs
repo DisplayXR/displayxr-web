@@ -97,6 +97,14 @@ test('bringCameraBack: gives up after the window; a busy camera is tried again m
   assert.equal(b.listeners.size, 0);
 });
 
+test('bringCameraBack: the time a slow try takes counts', async () => {
+  const b = browser([CAM]);
+  let n = 0;
+  const r = search(b, { open: async () => (n++, await sleep(60), Promise.reject(Object.assign(new Error('x'), { code: 'camera-busy' }))) });
+  assert.ok(await until(() => r.gone.length));
+  assert.equal(n, 2, 'two tries of 60 ms fill a window of 100 ms');
+});
+
 test('bringCameraBack: a hidden page neither tries nor runs out of time', async () => {
   const b = browser([CAM]);
   const r = search(b, { windowMs: 60 });

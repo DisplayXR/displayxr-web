@@ -84,6 +84,7 @@ export function bringCameraBack(o) {
     let camera = null;
     let reason = null;
     if (!hidden()) {
+      const t0 = Date.now(); // a try counts too: a runtime can take seconds to refuse
       try {
         if ((await permissions.query({ name: 'camera' })).state !== 'granted') reason = 'permission';
       } catch {
@@ -97,6 +98,7 @@ export function bringCameraBack(o) {
           log('camera-back-try', { error: String((err && (err.code || err.name)) || err) });
         }
       }
+      left -= Date.now() - t0;
     }
     busy = false;
     if (!live) {
