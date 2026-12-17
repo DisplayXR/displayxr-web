@@ -559,6 +559,12 @@ export interface CallEvents {
    * says the tile will not weave (`reason`, e.g. `'layer-failed'`) — it is shown flat.
    */
   weave: { id: string; state: 'woven' | 'flat'; reason?: string; ms: number; kind: CallTileKind };
+  /**
+   * Your camera ended by itself during the call (the 3D runtime restarted, it was unplugged).
+   * `'reopening'`: the call looks for the same camera for about 30 s and opens it again by itself;
+   * then `'back'`, or `'lost'`: audio-only until `retryCamera()`. An `error` `no-camera` comes too.
+   */
+  camera: { state: 'reopening' | 'back' | 'lost' };
   /** A participant (or `'self'`) started / stopped speaking. */
   speaking: { id: string; on: boolean; kind: CallTileKind };
   /**

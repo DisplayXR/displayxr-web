@@ -7,6 +7,14 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added in `./call`: a camera that stops during a call comes back by itself
+
+- When the camera ends without a user action (the 3D runtime restarted, a USB camera was unplugged for
+  a moment), the call looks for the same camera for about 30 s and opens it again. Before, the call
+  stayed without video until "Retry camera". A camera the user turned off, one the page opened itself,
+  and one without a granted permission are left alone.
+- New `camera` event: `{ state: 'reopening' | 'back' | 'lost' }`.
+
 ### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed
 
 - A call through a relay moves to a new relay before its credentials expire. After that move the SDK

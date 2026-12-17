@@ -100,6 +100,7 @@ import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEA
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
 import { openMic } from './camera/capture.js';
 import { openCamera, addCameraView, isStereoCamera } from './inline3d-camera.js';
+import { bringCameraBack, CAMERA_BACK_MIN_LIFE_MS, CAMERA_BACK_SHORT_MAX } from './call/camera-back.js';
 import { FORMAT_SETTLE_MS, frameFormat, isPairOfEye, pairAspect } from './camera/pair-format.js';
 import { drawQr } from './call/qr.js';
 import * as qrMod from './call/qr.js';
@@ -180,6 +181,10 @@ class Call {
     this.wallLive = !!(wall && wall.supported);
     this.weaveLive = false; // see createLiveGate / #172: no woven registration before this
     this.camStatus = 'pending'; // 'ok' | 'busy' | 'none' | 'pending'
+    /** @type {null | (() => void)} stops the search for a camera that ended by itself (_bringCameraBack) */
+    this._camBackStop = null;
+    this._camBackAt = -Infinity; // when a lost camera was last brought back
+    this._camBackShort = 0; // how many times in a row it then ended again soon
     this.id = newPeerId();
     this.room = o.room === 'auto' ? parseInviteLink(globalThis.location) : o.room;
     this.state = 'idle'; // idle | lobby | joining | in-call | full | left
@@ -285,15 +290,15 @@ class Call {
    * Open the camera through `@displayxr/inline3d/camera` (`want` = 'auto' | 'stereo' | 'mono' |
    * deviceId | MediaStream | a StereoCamera the page opened) and the microphone, and rebuild the
    * local stream. A camera this module opened is closed when replaced; a page's StereoCamera or
-   * MediaStream is left alone.
+   * MediaStream is left alone. `opened`: a StereoCamera this module already opened (then its own).
    */
-  async _openMedia(want, format, { keepOnFail = false } = {}) {
+  async _openMedia(want, format, { keepOnFail = false, opened = null } = {}) {
     const log = (t, x) => this.log(t, x);
     let cam = null;
     let camError = null;
     const given = isStereoCamera(want) ? want : null;
     try {
-      cam = given || (await openCamera({ prefer: want, format: format || this.o.format, calibration: this.o.calibration, rectify: this.o.rectify || undefined, exclude: this.o.cameraExclude, frameRate: this.o.cameraFrameRate, log }));
+      cam = opened || given || (await this._openCamera(want, format));
       if (given && given.state !== 'live') throw Object.assign(new Error('the camera given is not live'), { code: 'no-camera', skipped: [] });
     } catch (err) {
       camError = err;
@@ -305,10 +310,13 @@ class Call {
       if (keepOnFail && this.local && this.local.videoTrack) return this.local; // keep the working one
       this.camStatus = busy ? 'busy' : 'none';
     }
-    if (cam) this.camStatus = 'ok';
+    if (cam) {
+      this.camStatus = 'ok';
+      this._stopCameraBack(); // a camera opened: nothing left to look for (a failed try keeps looking)
+    }
     if (cam && cam.rectifyError) this.error('rectify-failed', `rectify() threw — sending the raw pair: ${cam.rectifyError.message}`, cam.rectifyError);
     let audioTrack = this.local ? this.local.audioTrack : null;
-    if (this.o.audio && !audioTrack) audioTrack = await openMic({ log });
+    if (this.o.audio && !audioTrack && !opened) audioTrack = await openMic({ log }); // `opened`: nobody asked, so no microphone prompt
     if (audioTrack) audioTrack.enabled = !this.muted;
     const videoTrack = cam ? cam.stream.getVideoTracks()[0] || null : null;
     if (videoTrack) {
@@ -347,7 +355,9 @@ class Call {
         if (this.local?.cam !== cam) return;
         this.local.videoTrack = null;
         this.camStatus = 'none';
-        this.error('no-camera', 'the camera ended (revoked, unplugged, or taken by another app). Audio-only until "Retry camera".');
+        const looking = this._bringCameraBack(cam);
+        this.error('no-camera', `the camera ended (revoked, unplugged, or taken by another app). Audio-only until ${looking ? 'it is back (the call looks for it) or ' : ''}"Retry camera".`);
+        this.emit('camera', { state: looking ? 'reopening' : 'lost' });
         this.transport?.broadcast(this.stateMsg());
         this._refreshSelf();
         this._refreshBar();
@@ -362,6 +372,57 @@ class Call {
     this._refreshSelf();
     this._refreshLobby();
     return this.local;
+  }
+
+  _openCamera(want, format, log = (t, x) => this.log(t, x)) {
+    return openCamera({ prefer: want, format: format || this.o.format, calibration: this.o.calibration, rectify: this.o.rectify || undefined, exclude: this.o.cameraExclude, frameRate: this.o.cameraFrameRate, log });
+  }
+
+  /**
+   * The working camera ended without anybody asking: look for the same one and open it again
+   * (call/camera-back.js has the rules). Not for a camera the page opened, one the user had turned
+   * off, or one that keeps ending soon after it was brought back. Returns whether it is looking.
+   */
+  _bringCameraBack(cam) {
+    const md = globalThis.navigator?.mediaDevices;
+    const permissions = globalThis.navigator?.permissions;
+    if (!this.local?.owned || this.camOff || this.state === 'left') return false;
+    if (!md?.enumerateDevices || !permissions?.query || !(cam.deviceId || cam.label)) return false;
+    this._camBackShort = performance.now() - this._camBackAt < CAMERA_BACK_MIN_LIFE_MS ? this._camBackShort + 1 : 0;
+    if (this._camBackShort >= CAMERA_BACK_SHORT_MAX) return false;
+    this._stopCameraBack();
+    const format = this._camWant !== undefined ? this._camWantFormat : this.o.format;
+    this._camBackStop = bringCameraBack({
+      lost: { deviceId: cam.deviceId, label: cam.label },
+      mediaDevices: md,
+      permissions,
+      hidden: () => !!globalThis.document?.hidden,
+      open: (id) => this._openCamera(id, format),
+      onBack: async (opened) => {
+        this._camBackStop = null;
+        this._camBackAt = performance.now();
+        try {
+          const before = this.local?.format;
+          const l = await this._openMedia(null, format, { opened });
+          await this._announceCamera(l, before);
+          this._refreshBar();
+          if (this.local === l && l.videoTrack) this.emit('camera', { state: 'back' });
+        } catch (err) {
+          this.error('camera-failed', `the camera came back but could not be sent: ${err.message}`, err);
+        }
+      },
+      onGiveUp: () => {
+        this._camBackStop = null;
+        this.emit('camera', { state: 'lost' });
+      },
+      log: (t, x) => this.log(t, x),
+    });
+    return true;
+  }
+
+  _stopCameraBack() {
+    this._camBackStop?.();
+    this._camBackStop = null;
   }
 
   /**
@@ -946,6 +1007,10 @@ class Call {
 
   setCameraOff(on) {
     this.camOff = on === undefined ? !this.camOff : !!on;
+    if (this.camOff && this._camBackStop) {
+      this._stopCameraBack(); // turned off while it was being looked for: leave it
+      this.emit('camera', { state: 'lost' });
+    }
     if (this.local?.videoTrack) this.local.videoTrack.enabled = !this.camOff;
     this.transport?.broadcast(this.stateMsg());
     this._refreshBar();
@@ -987,16 +1052,21 @@ class Call {
       this._camWant = idOrStream;
       this._camWantFormat = format;
     }
+    await this._announceCamera(l, before);
+    if (failure) throw failure;
+    return { format: l.format, width: l.width, height: l.height, label: l.label };
+  }
+
+  /** Send the camera now in `l` to everyone; `before` = the format sent until now. */
+  async _announceCamera(l, before) {
     this._resetConvSend(); // a new camera: measure afresh, before the hello that announces it
     if (this.transport) {
       await this.transport.replaceTrack('video', l.videoTrack, l.stream);
-      await this.transport.setSendFormat(l.format);
-      this.transport.broadcast(this.hello());
-      this.transport.broadcast(this.stateMsg());
+      await this.transport?.setSendFormat(l.format);
+      this.transport?.broadcast(this.hello());
+      this.transport?.broadcast(this.stateMsg());
     }
     if (before !== l.format) this.log('send-format', { format: l.format });
-    if (failure) throw failure;
-    return { format: l.format, width: l.width, height: l.height, label: l.label };
   }
 
   /** Try the configured camera again (e.g. after the eye tracker released it). */
@@ -1015,6 +1085,7 @@ class Call {
   leave(reason = 'left') {
     if (this.state === 'left') return;
     globalThis.removeEventListener?.('pagehide', this._pagehide);
+    this._stopCameraBack();
     this.transport?.stop();
     this.transport = null;
     this._stopConvSend();
