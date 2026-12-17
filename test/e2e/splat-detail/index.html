@@ -17,6 +17,7 @@ pre{margin:10px;white-space:pre-wrap;font-size:12px}
     ?settle=4 &measure=8   seconds for each step
     ?h=70vh                canvas height
     ?auto                  start without the tap
+    ?search=60             instead of the steps: perf.splatBudget 'auto' for that many seconds
 
   window.__result holds the table; it is also in the console as one line "SPLAT-DETAIL {json}".
 -->
@@ -35,6 +36,7 @@ const URL_ = q.get('url') || 'https://fbocp00kywsybakc.public.blob.vercel-storag
 const budgets = nums('budgets', '1250000,600000,300000');
 const scales = nums('scales', '1,0.75,0.5');
 const settle = Number(q.get('settle') || 4), measure = Number(q.get('measure') || 8);
+const search = Number(q.get('search') || 0);
 if (q.get('h')) document.body.style.setProperty('--h', q.get('h'));
 const canvas = document.getElementById('tile'), out = document.getElementById('out'), go = document.getElementById('go');
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
@@ -50,10 +52,25 @@ async function run() {
   const wall = await createInline3D({ lazy: false });
   const handle = addSplat(wall, canvas, URL_, {
     engine: 'playcanvas', rig: 'auto', orbit: false, idleSpin: 0, flipY: true, ipdFactor: 2,
-    perf: { splatBudget: budgets[0], lodUnderfillLimit: 3 },
+    perf: { splatBudget: search ? 'auto' : budgets[0], lodUnderfillLimit: 3 },
   });
   await handle.ready;
   if (wall.supported && handle.firstWoven) await handle.firstWoven;
+  if (search) {
+    const trace = [];
+    for (let s = 0; s < search; s++) {
+      ivs = [];
+      await sleep(1);
+      const n = ivs.length; ivs = null;
+      const st = handle.stats();
+      trace.push({ s: s + 1, budget: st.budget, drawn: st.resident, fps: n, session: st.frameIntervalMs?.p50 ?? null, ...st.autoBudget });
+      out.textContent = trace.slice(-12).map((r) => JSON.stringify(r)).join('\n');
+    }
+    window.__result = { done: true, woven: wall.supported, buffer: `${canvas.width}x${canvas.height}`, trace };
+    console.log('SPLAT-DETAIL ' + JSON.stringify(window.__result));
+    out.textContent = 'done\n' + out.textContent;
+    return;
+  }
   const steps = [];
   for (const b of budgets) for (const s of scales) steps.push([b, s]);
   steps.push(steps[0]);

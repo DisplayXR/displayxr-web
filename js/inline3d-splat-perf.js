@@ -386,13 +386,13 @@ const PC_UNMAPPED = ['lod', 'lodSplatCount', 'lodSplatScale', 'lodRenderScale', 
  * Resolve `perf` into engine settings. Pure: no engine, no GPU — the adapter applies the result.
  *
  * @param {undefined|null|false|true|string|object} perf  the `addSplat` option, as given.
- * @returns {{settings:object, quadExtent:number|null, applied:object|null, ignored:string[]}}
+ * @returns {{settings:object, quadExtent:number|null, applied:object|null, ignored:string[], autoBudget:{max:number|null}|null}}
  *          `settings` go onto `app.scene.gsplat`; `quadExtent` (a fraction of the √8σ quad, or
  *          null for untouched) goes into the `gsplatCommonVS` override; `applied` is what the
  *          handle reports (null for `perf: false`).
  */
 export function playcanvasPerfSettings(perf) {
-  const out = { settings: {}, quadExtent: null, applied: null, ignored: [] };
+  const out = { settings: {}, quadExtent: null, applied: null, ignored: [], autoBudget: null };
   if (perf === false) return out; // kill switch: engine defaults, untouched
 
   let profile = null;
@@ -428,6 +428,11 @@ export function playcanvasPerfSettings(perf) {
     }
     if (profile.alphaRadius !== undefined) applied.alphaRadius = 'native';
     for (const key of PC_NATIVE) if (isNum(profile[key])) s[key] = profile[key];
+    // 'auto': measured on the device (./inline3d-splat-auto-budget.js). Starts at the streamed default.
+    if (profile.splatBudget === 'auto') {
+      const m = profile.splatBudgetMax;
+      out.autoBudget = { max: isNum(m) && m > 0 ? Math.floor(m) : null };
+    }
     for (const key of PC_LOD_NUMERIC) if (isNum(profile[key]) && profile[key] >= 0) s[key] = profile[key];
     if (profile.lodMode !== undefined) {
       if (PC_LOD_MODES.includes(profile.lodMode)) s.lodMode = profile.lodMode;

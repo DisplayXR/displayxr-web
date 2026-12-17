@@ -1398,6 +1398,10 @@ h.stats(); // { kind:'streamed', resident, peakResident, budget, numSplats, view
 
 ### The budget model
 
+**`splatBudget: 'auto'`** lets the device decide: the SDK measures the frames that really arrive and
+ends on the highest count that stays smooth (`js/inline3d-splat-auto-budget.js` has the search and
+its reasons). Use it for a page that many kinds of device open.
+
 `splatBudget` is **per tile, and covers every view of the tile**. Pinned in
 `SPLAT_BUDGET_MODEL` (`js/inline3d-splat-perf.js`) and held by a test:
 

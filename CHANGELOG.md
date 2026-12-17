@@ -7,6 +7,18 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added to `./splat` (PlayCanvas engine): `perf: { splatBudget: 'auto' }`
+
+- For a Streamed SOG. The page no longer has to guess how many splats a device can draw. It starts
+  low, measures the frames that really arrive, and ends on the highest count that stays smooth: the
+  full scene on a fast computer, fewer splats on a tablet. `splatBudgetMax` sets an upper limit.
+  `handle.stats().autoBudget` says where the search is. Nothing changes for pages that do not ask.
+
+### Fixed in `./splat` (PlayCanvas engine)
+
+- `handle.stats()` now includes the window's frame clock in 3D (`frameIntervalMs`, `cbMs`, `paced`),
+  as on every other scene window. The splat's own numbers had replaced it.
+
 ## 1.70.1 — 2026-12-16
 
 ### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed

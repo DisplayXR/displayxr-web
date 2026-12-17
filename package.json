@@ -117,6 +117,7 @@
     "js/inline3d-splat-deferred.js",
     "js/inline3d-sog.js",
     "js/inline3d-splat-perf.js",
+    "js/inline3d-splat-auto-budget.js",
     "js/inline3d-splat-rig.js",
     "js/inline3d-splat-viewpoints.js",
     "js/inline3d-splat-rig-entry.js",

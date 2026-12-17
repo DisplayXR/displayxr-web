@@ -45,8 +45,15 @@ export interface SplatPerfOptions {
    * drawn through one engine camera, so one budget covers both eyes of a 3D tile. It only acts
    * on a Streamed SOG (a flat `.sog` draws every splat). Unset on a Streamed SOG = 600k
    * (`STREAMED_SPLAT_BUDGET`); unset on anything else, or `perf: false` = the engine's 1M.
+   *
+   * `'auto'` (Streamed SOG only) finds the count this device draws smoothly: it starts at 300k,
+   * measures the frames that really arrive, and searches for the highest count that holds 60 frames
+   * a second (or the display's own rate, where that is lower). It ends at the full scene where the
+   * device can draw it. `handle.stats()` reports where it is.
    */
-  splatBudget?: number;
+  splatBudget?: number | 'auto';
+  /** With `splatBudget: 'auto'`: never go above this count. Unset = the scene's finest level. */
+  splatBudgetMax?: number;
   /**
    * `engine: 'playcanvas'`, Streamed SOG only: how a chunk's LOD is chosen. Unset = the engine's
    * `'distance'`.
@@ -1027,6 +1034,15 @@ export interface SplatStats {
   peakResident: number;
   /** The tile's splat budget (all views included), or null. */
   budget: number | null;
+  /**
+   * `splatBudget: 'auto'` only (null otherwise): whether the search is still running, the last
+   * measured frame rate, and the rate it holds.
+   */
+  autoBudget: { state: 'measuring' | 'settled'; fps: number | null; aimFps: number } | null;
+  /** In 3D only: the window's frame clock, as on any scene window (`TileHandle.stats`). */
+  frameIntervalMs?: { p50: number; p95: number } | null;
+  cbMs?: { p50: number; p95: number } | null;
+  paced?: boolean | null;
   /** The asset's own count: every splat of a flat source, the finest level of a Streamed SOG. */
   numSplats: number;
   /** Views drawn last frame (1 in mono, the runtime's view count in 3D). */

@@ -73,6 +73,7 @@ import {
   tileSplatBudget,
   budgetPerManager,
 } from './inline3d-splat-perf.js';
+import { createAutoBudget } from './inline3d-splat-auto-budget.js';
 import { boundsFromPositions, boundsFromPositionsAsync } from './inline3d-viewer.js';
 import { cameraRigFromPose, displayRig } from './inline3d-three.js';
 import { displayMetricsFrom } from './inline3d-display-metrics.js';
@@ -2203,6 +2204,7 @@ export class PlayCanvasSplatViewer {
     this.resident = n;
     if (n > this.peakResident) this.peakResident = n;
     if (n > 0 && this.firstFrameAt === null) this.firstFrameAt = now();
+    this.autoBudget?.frame(now(), n);
   }
 
   /** A camera entity under the rig node. Tonemapping OFF: splat colours are already display-referred. */
@@ -2607,6 +2609,7 @@ export class PlayCanvasSplatViewer {
     }
     el.width = bufW;
     el.height = h;
+    this.autoBudget?.restart();
     this._bufScale(); // warns once if the browser clamped anyway
     if (this._mode === 'mono') this._drawMono();
     else this._replayLastGood();
@@ -4294,6 +4297,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   } else {
     viewer.startMono();
   }
+  const coreStats = handle && typeof handle.stats === 'function' ? handle.stats.bind(handle) : null;
   // Every rig this tile declares, by VALUE (./inline3d-splat-rig-map.js): which one a frame's
   // views were located for is read off the views, so each photo can be drawn through its own rig
   // while a declaration is in flight or while a live outgoing photo is still on screen.
@@ -4506,7 +4510,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const c = current;
     const oct = c?.kind === 'streamed' ? c.res?.octree : null;
     const budget = viewer.tileBudget;
+    const ab = viewer.autoBudget;
     return {
+      // The window's own counters and frame clock (handle.stats() of any scene window), in 3D.
+      ...(coreStats ? coreStats() : null),
+      autoBudget: ab ? { state: ab.state, fps: ab.fps === null ? null : Math.round(ab.fps * 10) / 10, aimFps: Math.round(ab.aim * 10) / 10 } : null,
       kind: c?.kind ?? null,
       resident: viewer.resident,
       peakResident: viewer.peakResident,
@@ -4799,8 +4807,19 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     out.frame = bounds;
     // The tile budget, now that the kind is known: the caller's, else the streamed default on a
     // Streamed SOG, else the engine's (STREAMED_SPLAT_BUDGET, SPLAT_BUDGET_MODEL).
-    const budget = tileSplatBudget(perfResolved, desc.kind);
+    let budget = tileSplatBudget(perfResolved, desc.kind);
+    viewer.autoBudget = null;
     viewer.setTileBudget(budget);
+    const auto = perfResolved.autoBudget;
+    if (auto && desc.kind === 'streamed') {
+      const finest = desc.numSplats > 0 ? desc.numSplats : Infinity;
+      const max = Math.min(finest, auto.max ?? Infinity);
+      viewer.autoBudget = createAutoBudget({
+        max: Number.isFinite(max) ? max : 4 * budget,
+        apply: (b) => viewer.setTileBudget(b),
+      });
+      budget = viewer.autoBudget.budget;
+    }
     if (perfResolved.applied) {
       out.perf = budget !== undefined ? { ...perfResolved.applied, splatBudget: budget } : perfResolved.applied;
     }

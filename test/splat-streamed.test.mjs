@@ -247,8 +247,9 @@ test('stats(): shape, resident/peak/firstFrameMs from the renderer, octree file 
   await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: pc, focusInput: false }, []);
   const s0 = out.stats();
   assert.deepEqual(Object.keys(s0).sort(), [
-    'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
+    'autoBudget', 'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
   ]);
+  assert.equal(s0.autoBudget, null, "only with splatBudget: 'auto'");
   assert.equal(s0.kind, 'streamed');
   assert.equal(s0.budget, STREAMED_SPLAT_BUDGET);
   assert.equal(s0.numSplats, 364374);
