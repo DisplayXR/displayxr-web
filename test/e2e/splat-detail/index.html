@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>splat detail: count against resolution</title>
+<style>
+html,body{margin:0;background:#101216;color:#e8eaee;font:14px/1.5 system-ui,sans-serif}
+#tile{display:block;width:100vw;height:var(--h,70vh)}
+button{font:inherit;padding:10px 18px;margin:10px}
+pre{margin:10px;white-space:pre-wrap;font-size:12px}
+</style>
+<!--
+  Which lever makes a heavy splat page faster on THIS device: fewer splats, or fewer pixels?
+  One load, every combination live, the first one repeated at the end (heat, other apps).
+
+    ?url=<lod-meta.json>   the scene (default: the website's /browser hero, 1.18M splats, 4 levels)
+    ?budgets=1250000,600000,300000   splat budgets
+    ?scales=1,0.75,0.5     renderScale, per axis (0.5 = a quarter of the pixels)
+    ?settle=4 &measure=8   seconds for each step
+    ?h=70vh                canvas height
+    ?auto                  start without the tap
+
+  window.__result holds the table; it is also in the console as one line "SPLAT-DETAIL {json}".
+-->
+<script type="importmap">{"imports":{
+"playcanvas":"https://cdn.jsdelivr.net/npm/playcanvas@2.22.3/build/playcanvas/src/index.js",
+"@displayxr/inline3d":"../../../js/inline3d.js",
+"@displayxr/inline3d/splat/playcanvas":"../../../js/inline3d-splat-pc-entry.js"}}</script>
+</head><body>
+<canvas id="tile"></canvas><button id="go">Start</button><pre id="out">idle</pre>
+<script type="module">
+import { createInline3D } from '@displayxr/inline3d';
+import { addSplat } from '@displayxr/inline3d/splat/playcanvas';
+const q = new URLSearchParams(location.search);
+const nums = (k, d) => (q.get(k) || d).split(',').map(Number).filter((n) => n > 0);
+const URL_ = q.get('url') || 'https://fbocp00kywsybakc.public.blob.vercel-storage.com/media/browser-hero/streamed-v2/lod-meta.json';
+const budgets = nums('budgets', '1250000,600000,300000');
+const scales = nums('scales', '1,0.75,0.5');
+const settle = Number(q.get('settle') || 4), measure = Number(q.get('measure') || 8);
+if (q.get('h')) document.body.style.setProperty('--h', q.get('h'));
+const canvas = document.getElementById('tile'), out = document.getElementById('out'), go = document.getElementById('go');
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+const pct = (a, p) => (a.length ? +[...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(p * a.length))].toFixed(1) : null);
+
+// Window frames, beside the session's own clock: without a 3D session there is only this one.
+let ivs = null, last = 0;
+(function tick(t) { if (ivs && last) ivs.push(t - last); last = t; requestAnimationFrame(tick); })(0);
+
+async function run() {
+  go.remove();
+  out.textContent = 'loading…';
+  const wall = await createInline3D({ lazy: false });
+  const handle = addSplat(wall, canvas, URL_, {
+    engine: 'playcanvas', rig: 'auto', orbit: false, idleSpin: 0, flipY: true, ipdFactor: 2,
+    perf: { splatBudget: budgets[0], lodUnderfillLimit: 3 },
+  });
+  await handle.ready;
+  if (wall.supported && handle.firstWoven) await handle.firstWoven;
+  const steps = [];
+  for (const b of budgets) for (const s of scales) steps.push([b, s]);
+  steps.push(steps[0]);
+  const rows = [];
+  await sleep(12); // the finest level streams in once, here, not inside the first step
+  for (const [budget, scale] of steps) {
+    handle.viewer.setTileBudget(budget);
+    handle.setRenderScale(scale);
+    out.textContent = `step ${rows.length + 1} of ${steps.length}: ${budget} splats, scale ${scale}\n` + table(rows);
+    await sleep(settle);
+    ivs = [];
+    await sleep(measure);
+    const w = ivs; ivs = null;
+    const st = handle.stats() || {};
+    rows.push({
+      budget, scale, drawn: st.resident ?? null, buffer: `${canvas.width}x${canvas.height}`,
+      sessionMs: st.frameIntervalMs ?? null, cbMs: st.cbMs ?? null, paced: st.paced ?? null,
+      hz: st.displayHz ?? null, windowMs: { p50: pct(w, 0.5), p95: pct(w, 0.95), n: w.length },
+    });
+  }
+  const gl = document.createElement('canvas').getContext('webgl2');
+  const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+  const result = { done: true, woven: wall.supported, dpr: devicePixelRatio, css: `${canvas.clientWidth}x${canvas.clientHeight}`,
+    gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : null, rows };
+  window.__result = result;
+  console.log('SPLAT-DETAIL ' + JSON.stringify(result));
+  out.textContent = `done. woven: ${result.woven}, ${result.gpu}\n` + table(rows);
+}
+const table = (rows) => rows.map((r) => `${String(r.budget).padStart(8)} x${r.scale}  drawn ${r.drawn}  ${r.buffer}  session ${r.sessionMs?.p50 ?? '-'} / ${r.sessionMs?.p95 ?? '-'} ms  window ${r.windowMs.p50} / ${r.windowMs.p95} ms  cb ${r.cbMs?.p50 ?? '-'}`).join('\n');
+const start = () => run().catch((e) => { out.textContent = 'failed: ' + (e?.stack || e); window.__result = { error: String(e) }; });
+go.onclick = start;
+if (q.has('auto')) start();
+</script></body></html>
