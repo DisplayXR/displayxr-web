@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.70.0 — 2026-12-16
+
 ### Fixed in `./call`: an Android camera sent a few frames per second to a desktop peer
 
 - With `videoCodec: 'auto'`, an Android sender switches to its hardware H.264 encoder, but only
