@@ -7,6 +7,13 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed
+
+- A call through a relay moves to a new relay before its credentials expire. After that move the SDK
+  set the same codec and bitrate on the camera again, and Chromium restarts the video encoder for
+  that. On some hardware the picture could stop in both directions for a second or two. The sender is
+  now left alone when nothing changes.
+
 ## 1.70.0 — 2026-12-16
 
 ### Fixed in `./call`: an Android camera sent a few frames per second to a desktop peer

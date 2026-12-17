@@ -54,7 +54,7 @@
 
 import { preferVideoCodecs, sortCodecCapabilities } from './sdp.js';
 import { backoffMs, maxBitrateKbps, usesOwnRelay, DEFAULT_MAX_PEERS, MESH_HARD_CAP } from './wire.js';
-import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding, watchEncode, canEncode, framesEncodedOf, sourceFramesOf, isAndroid, ENCODE_CHECK_MS, watchDecode, inboundVideoOf } from './codec.js';
+import { normalizeVideoCodec, decideSendCodec, findCodec, bitrateForCodec, queryEncoding, watchEncode, canEncode, framesEncodedOf, sourceFramesOf, isAndroid, ENCODE_CHECK_MS, watchDecode, inboundVideoOf, sameCodec } from './codec.js';
 
 export const DEFAULT_ICE_SERVERS = Object.freeze([{ urls: 'stun:stun.l.google.com:19302' }]);
 const DISCONNECTED_GRACE_MS = 4000;
@@ -142,6 +142,8 @@ export class MeshTransport {
     this._codecUnsupported = false;
     /** @type {WeakMap<object, string|null>} the codec each sender was last set to (for the log) */
     this._sendCodec = new WeakMap();
+    /** Senders that took our parameters at least once (tuneSenders skips a call that changes nothing). */
+    this._tuned = new WeakSet();
     // The encode watchdog (call/codec.js watchEncode): every sender switched to H.264 or H.265, its
     // peer, slot and progress; the sampling timer (runs only while something is watched); and
     // whether each codec already failed here (sticky for this transport: never switched to again).
@@ -898,11 +900,19 @@ export class MeshTransport {
           p.degradationPreference = 'maintain-resolution';
           if (!p.encodings || !p.encodings.length) p.encodings = [{}];
           const enc = p.encodings[0];
+          const maxBitrate = bitrateForCodec(budget, codec && codec.mimeType) * 1000;
+          // Nothing to change: leave the sender alone. After an ICE restart, Chromium restarts the
+          // encoder on a setParameters that names the codec already in use, and a hardware encoder
+          // that starts again can stop the picture in both directions for a second or two.
+          const same = this._tuned.has(s) && enc.maxBitrate === maxBitrate && sameCodec(enc.codec, codec);
           if (codec) enc.codec = codec;
           else delete enc.codec; // back to the negotiated default
-          enc.maxBitrate = bitrateForCodec(budget, codec && codec.mimeType) * 1000;
+          enc.maxBitrate = maxBitrate;
           try {
-            await s.setParameters(p);
+            if (!same) {
+              await s.setParameters(p);
+              this._tuned.add(s); // degradationPreference is set too: it is not read back everywhere
+            }
           } catch (err) {
             if (!codec) throw err;
             // The engine refused the codec: keep the default codec, still apply the budget.
