@@ -38,8 +38,9 @@
 // where it holds, else VP9 (`send-codec-fallback`).
 //
 // THE DECODE WATCHDOG, on the receiving side (`watchDecode`): an H.264 / H.265 stream whose bytes
-// keep arriving with no frame decoded for DECODE_WATCH_MS (a receiver that negotiated the codec but
-// cannot decode it: a frozen tile) → the receiver tells the sender once (`undecodable`), and the
+// keep arriving with no frame decoded for DECODE_WATCH_MS since its codec started (a receiver that
+// negotiated the codec but cannot decode it), or for DECODE_STALL_MS once that codec decoded frames
+// (a dead decoder: a frozen tile) → the receiver tells the sender once (`undecodable`), and the
 // sender stops using that codec for that peer only. Pure, except `queryEncoding`, which calls the
 // injected mediaCapabilities.
 
@@ -173,33 +174,42 @@ export function framesEncodedOf(report) {
 export const DECODE_WATCH_MS = 10000;
 
 /**
+ * The same, for a stream that decoded frames since its codec started (ms). A busy receiver can stall
+ * its decoder for 10 s and recover; the sender would then drop its hardware encoder for the call.
+ */
+export const DECODE_STALL_MS = 30000;
+
+/**
  * A gap between two decode samples longer than this (ms) restarts the clock: the page was paused
  * (a tablet switched apps), so the time without a decoded frame says nothing about the decoder.
  */
 export const DECODE_GAP_MS = 3000;
 
 /**
- * One step of the decode watchdog for a received H.264 / H.265 stream. `w` is the watch:
- * `{ bytes, frames, progressAt, at }` (null = no baseline yet; `at` = the last sample's time). Bytes
- * not arriving (the far end's camera is off, the pair is down), a decoded frame or a gap since the
- * last sample longer than DECODE_GAP_MS restarts the clock; lower counts (a new stream) re-baseline.
- * Returns the next watch and `stall`: null, or the reason to tell the sender (bytes kept arriving
- * but no frame decoded for `windowMs`). Pure.
- * @param {{bytes: number|null, frames: number|null, progressAt: number, at?: number}} w
+ * One step of the decode watchdog for a received H.264 / H.265 stream. `w` is the watch, new for
+ * each codec: `{ bytes, frames, start, progressAt, at }` (null = no baseline yet; `start` = frames
+ * decoded at the first sample, as the count goes on across a codec switch; `at` = the last sample's
+ * time). Bytes not arriving (the far end's camera is off, the pair is down), a decoded frame or a gap
+ * since the last sample longer than DECODE_GAP_MS restarts the clock; lower counts (a new stream)
+ * re-baseline. Returns the next watch and `stall`: null, or the reason to tell the sender (bytes kept
+ * arriving but no frame decoded for DECODE_WATCH_MS, or DECODE_STALL_MS once frames decoded since
+ * `start`). Pure.
+ * @param {{bytes: number|null, frames: number|null, start?: number|null, progressAt: number, at?: number}} w
  * @param {{now: number, bytes?: number|null, frames?: number|null}} s
- * @param {number} [windowMs]
- * @returns {{ w: {bytes: number|null, frames: number|null, progressAt: number, at: number}, stall: string|null }}
+ * @returns {{ w: {bytes: number|null, frames: number|null, start: number|null, progressAt: number, at: number}, stall: string|null }}
  */
-export function watchDecode(w, { now, bytes, frames }, windowMs = DECODE_WATCH_MS) {
+export function watchDecode(w, { now, bytes, frames }) {
   const b = typeof bytes === 'number' ? bytes : null;
   const f = typeof frames === 'number' ? frames : null;
-  const next = { bytes: b, frames: f, progressAt: now, at: now };
+  const start = f === null || w.frames === null || f < w.frames ? f : w.start;
+  const next = { bytes: b, frames: f, start, progressAt: now, at: now };
   if (b === null || f === null || w.bytes === null || w.frames === null) return { w: next, stall: null };
   if (b <= w.bytes || f !== w.frames) return { w: next, stall: null }; // nothing arriving, decoding, or a new stream
   if (now - w.at > DECODE_GAP_MS) return { w: next, stall: null };
   const idle = now - w.progressAt;
-  if (idle < windowMs) return { w: { ...next, progressAt: w.progressAt }, stall: null };
-  return { w: { ...next, progressAt: w.progressAt }, stall: `no frame decoded in ${Math.round(idle)} ms (framesDecoded ${f})` };
+  const decoded = f - start;
+  if (idle < (decoded > 0 ? DECODE_STALL_MS : DECODE_WATCH_MS)) return { w: { ...next, progressAt: w.progressAt }, stall: null };
+  return { w: { ...next, progressAt: w.progressAt }, stall: `no frame decoded in ${Math.round(idle)} ms (${decoded} decoded with this codec)` };
 }
 
 /**

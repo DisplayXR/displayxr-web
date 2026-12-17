@@ -16,8 +16,9 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   negotiated H.265. Same rule otherwise (Android only, VP9 not hardware, `encodingInfo` says
   hardware), same encode watchdog (no frame for 2.5 s: that codec is not tried again in that call,
   and the sender picks again: H.265 after a failed H.264 where it holds, else VP9).
-- New decode watchdog: a peer that receives H.264 or H.265 but decodes no frame for 10 s tells the
-  sender, which sends it VP9 for the rest of the call. Before, that peer's tile stayed frozen.
+- New decode watchdog: a peer that receives H.264 or H.265 but decodes no frame with it for 10 s
+  (30 s once it has decoded frames with it) tells the sender, which sends it VP9 for the rest of the
+  call. Before, that peer's tile stayed frozen.
 - New forced choice `videoCodec: 'h265'` (for testing).
 
 ## 1.69.2 — 2026-12-16

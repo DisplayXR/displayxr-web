@@ -208,8 +208,10 @@ the browser cannot select a sender codec (before Chromium 126, other engines), n
 
 **Decode watchdog.** A receiver can negotiate H.264 or H.265 and still decode nothing (its tile
 stays frozen while the bytes arrive). Every receiver samples its inbound H.264 / H.265 video every
-second; if bytes keep arriving with no frame decoded for 10 s, it tells that sender once, and the
-sender stops sending that codec to that peer for the rest of the call (other peers keep it). The
+second; if bytes keep arriving with no frame decoded with that codec for 10 s, or for 30 s once it
+has decoded frames (a busy receiver can stall for a few seconds and recover), it tells that sender
+once, and the sender stops sending that codec to that peer for the rest of the call (other peers
+keep it). The
 sender logs `send-codec-fallback`, the receiver `recv-decode-stall` (with `debug: true`). A gap of more
 than 3 s between samples (the page was paused, say a tablet switched apps) restarts the clock.
 
