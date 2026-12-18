@@ -305,6 +305,10 @@ function dxrThree(core) {
     wake(st) {
       const ops = st.monoOps;
       if (!ops || !ops.length || st.active) return;
+      // v0.9.10 (swingverse.app on the panel, black in 3 of 14 runs): not where a pass samples a target the page freed
+      // since (opsFreed, as in replay): three brought the freed DepthTexture back at its old size, the page's next blit
+      // into the resized target failed ("Attachments are not all the same size"), black for seconds.
+      if (opsFreed(st, ops)) return;
       const r = st.r;
       const prevRT = st.call('getRenderTarget');
       if (prevRT !== null) st.call('setRenderTarget', null);

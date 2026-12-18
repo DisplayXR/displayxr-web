@@ -2688,6 +2688,14 @@ once per number (geometry checks, skeletons, video textures, uniform groups) is 
 
 Harness cases (`three-own-camera.html`): `own-camera`, `own-camera-shared` (the old rule: one camera for both eyes).
 
+**Black after a second conversion** (the panel, 3 of 14 runs, always the first game after loading). The browser
+withheld the canvas while page elements covered it, the shim went back to 2D, and when the canvas was uncovered it
+converted again. Re-enabling redraws the page's last mono frame (`wake`, meant for pages that draw on demand), and
+that redraw had no `opsFreed` guard: the page had resized its targets in the meantime, three brought the freed
+`DepthTexture` back at its old size, and every blit into the resized target failed ("Framebuffer is incomplete:
+Attachments are not all the same size"), the scene black for seconds. Same fault as the replay's in v0.9.9, on the
+other path. `wake` now skips a frame whose passes sample a freed target: the page's own next frame is the repaint.
+
 ### A chain that starts, or is resized, while converted (v0.9.9)
 
 `swingverse.app` went black in 3D on an M1 Pro (Chrome, Metal): the city gone, only the page's own DOM left, and the
