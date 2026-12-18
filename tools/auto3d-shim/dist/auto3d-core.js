@@ -1,9 +1,9 @@
-// DisplayXR auto-3D 0.9.9 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.10 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap, S) {
 'use strict';
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.9'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.10'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -42,6 +42,8 @@ function dxrCore(cfg, cap, S) {
     convFreeze: true, lateOpen: 'walk',
     convRetake: 0.35, convRetakeMs: 3000, convGlideMs: 1500,
     convNearCap: 0.5,
+    shareFrame: false, // three: both eyes under one info.render.frame on every page, not only with Spark (harness A/B)
+    follow: true, followTravel: 1, followMs: 1200, followLostMs: 700,
     surroundRuns: 2,      // ... on this many consecutive estimates
     eyeAnchor: true,      // false: the runtime's views as they come (≤ 0.7.11), harness A/B
     eyeLeanMax: 0.5,
@@ -402,7 +404,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     if (!(st.verdict && st.verdict.done)) { st.verdict = null; st.objLike = false; }
     estimateConvergence(st, true);
     st.piv = null; // the display rig's pivot re-anchors on the page camera's axis (pivotOffset)
@@ -726,6 +728,7 @@ function dxrCore(cfg, cap, S) {
       }
       if (!estimateConvergence(st, false, true) && st.stats.xrFrames % (st.rigScale ? 30 : 10) === 0) estimateConvergence(st, false);
       convGlideTick(st);
+      try { followTick(st); } catch (e) { st.follow = null; warnOnce('follow', 'followed subject: could not read the scene', e); }
       if (!st.openLatched && st.stats.xrFrames % Math.max(1, T.walkEveryFrames | 0) === 0) walkTick(st);
       if (T.strictObject !== false && st.conv.src !== 'fixed' && !(st.verdict && st.verdict.done)) objectVerdict(st);
       if (st.stats.xrFrames % (st.verdict && st.verdict.done ? Math.max(1, T.overlayEveryFrames | 0) : 10) === 0) overlayTick(st);
@@ -864,8 +867,15 @@ function dxrCore(cfg, cap, S) {
     rig.verticalFov = verticalFov;
     rig.convergenceDiopters = 1 / (dg > 0 ? dg : d);
     if (st.conv.src === 'fixed') {
-      rig.metersToVirtual = 1;
-      const f = k * clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1) * nearGuardK(st, clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1), rig.convergenceDiopters);
+      const w = st.follow ? st.follow.w : 0, f0 = clamp(depthOf('camera') / (+T.openSceneRealDepth || 0.5), 0, 1);
+      let m = 1, share = f0;
+      if (w > 0) {
+        rig.convergenceDiopters += (1 / (st.follow.d * site.convScale) - rig.convergenceDiopters) * w;
+        m = Math.pow(Math.max(1e-6, (depthOf('camera') * st.follow.scale * site.convScale) / 0.5), w);
+        share = f0 + (1 - f0) * w;
+      }
+      rig.metersToVirtual = m;
+      const f = k * share * nearGuardK(st, m * share, rig.convergenceDiopters);
       rig.ipdFactor = f;
       rig.parallaxFactor = f;
       st.rig = rig;
@@ -1691,6 +1701,69 @@ function dxrCore(cfg, cap, S) {
     st.objLike = false;
     if (site.rigChoice === 'auto' && site.rig === 'display') fadeRig(st, 'camera', `open scene: ${why}`);
   }
+  const FOLLOW_RATIO = 1.6;
+  function followTick(st) {
+    const ad = st.ad, t = now();
+    if (T.follow === false || typeof ad.followItems !== 'function') return;
+    let F = st.follow;
+    if (!(st.openLatched && st.conv.src === 'fixed' && st.active)) { st.follow = null; return; }
+    if (!F) F = st.follow = { w: 0, on: false, d: 0, scale: 0, to: 0, cur: null, name: '', tracks: new Map(), cam: null, travel: 0, seen: 0, at: t, slow: 0, offSince: 0, n: 0, noted: 0 };
+    const dt = Math.max(0, t - F.at);
+    F.at = t;
+    const n = F.n++, scan = n % 30 === 0, check = scan || n % Math.max(1, T.walkEveryFrames | 0) === 0;
+    if (check || F.cur) {
+      let s = null;
+      try { s = ad.sampler(st); } catch (e) { s = null; }
+      if (s && s.cameraPose) {
+        const c = s.cameraPose, vm = s.viewMatrix || invert4(c);
+        const tanV = s.tanHalfFov !== undefined ? s.tanHalfFov : Math.tan(s.verticalFov / 2), tanH = tanV * (s.aspect || 1);
+        const depthOfItem = (it, zone) => {
+          if (!it || !(it.r > 0)) return 0;
+          const z = -(vm[2] * it.x + vm[6] * it.y + vm[10] * it.z + vm[14]);
+          if (!(z > (s.near > 0 ? s.near : 0)) || !isFinite(z) || it.r > 0.5 * z || it.r < 0.02 * z * tanV) return 0;
+          const vx = vm[0] * it.x + vm[4] * it.y + vm[8] * it.z + vm[12], vy = vm[1] * it.x + vm[5] * it.y + vm[9] * it.z + vm[13];
+          return Math.abs(vx) <= zone * z * tanH && Math.abs(vy) <= zone * z * tanV ? z : 0;
+        };
+        if (check) {
+          const p = [c[12], c[13], c[14]], step = F.cam ? Math.hypot(p[0] - F.cam[0], p[1] - F.cam[1], p[2] - F.cam[2]) : 0;
+          F.cam = p; F.travel += step;
+          if (scan) ad.followItems(st, (it) => {
+            if (F.tracks.size >= 256 || F.tracks.has(it.key)) return;
+            const z = depthOfItem(it, 0.5);
+            if (z > 0) F.tracks.set(it.key, { z0: z, from: F.travel, size: it.r / z, skinned: it.skinned });
+          });
+          let best = null, bk = null;
+          for (const [key, K] of F.tracks) {
+            const it = ad.followItem(st, key), z = depthOfItem(it, 0.5);
+            if (!(z > 0) || z > K.z0 * FOLLOW_RATIO || z * FOLLOW_RATIO < K.z0) { F.tracks.delete(key); continue; }
+            if (step > 4 * z) { K.from = F.travel; K.z0 = z; continue; }
+            K.size = it.r / z;
+            if (F.travel - K.from < (+T.followTravel || 1) * z) continue;
+            if (!best || (K.skinned && !best.skinned) || (K.skinned === best.skinned && K.size > best.size)) { best = K; bk = key; K.z = z; K.name = it.name; }
+          }
+          if (best && !F.cur) {
+            F.cur = bk; F.name = best.name; F.slow = t + 1000; F.seen = t;
+            if (!(F.w > 0)) F.d = F.scale = F.to = best.z;
+            else if (Math.abs(Math.log(best.z / F.to)) > Math.log(FOLLOW_RATIO)) F.to = best.z; // the scale it had is kept for about the same distance
+            if (F.noted++ < 3) info(`the camera follows ${F.name ? `"${F.name}"` : 'a subject'}, ${best.z.toPrecision(3)} units away: the focus is on it (scale m2v ${((depthOf('camera') * F.to * site.convScale) / 0.5).toPrecision(3)})`);
+          }
+        }
+        if (F.cur) {
+          const z = depthOfItem(ad.followItem(st, F.cur), 1);
+          if (z > 0) {
+            F.seen = t;
+            F.d *= Math.pow(z / F.d, 1 - Math.exp(-dt / (t < F.slow ? 400 : 120)));
+            if (Math.abs(Math.log(z / F.to)) <= Math.log(FOLLOW_RATIO)) F.offSince = 0;
+            else if (!F.offSince) F.offSince = t;
+            else if (t - F.offSince > (+T.convRetakeMs || 3000)) { F.to = z; F.offSince = 0; }
+          } else if (t - F.seen > (+T.followLostMs || 0)) { F.cur = null; F.tracks.clear(); if (F.noted <= 3) info('the followed subject is gone: back to the open scene\'s fixed focus'); }
+        }
+      }
+    }
+    F.scale *= F.scale > 0 ? Math.pow(F.to / F.scale, 1 - Math.exp(-dt / 500)) : 1;
+    F.u = clamp((F.u || 0) + ((F.cur ? 1 : -1) * dt) / Math.max(1, +T.followMs || 1), 0, 1);
+    F.w = F.u * F.u * (3 - 2 * F.u);
+  }
   function walkTick(st) {
     if (T.openWalk === false || st.openLatched || !st.active) return;
     const why = walkSignal(st);
@@ -1741,6 +1814,7 @@ function dxrCore(cfg, cap, S) {
     if (Math.hypot(dev[0], dev[1], dev[2]) < 1e-6 * (1 + Math.hypot(r[0], r[1], r[2]) + Math.hypot(c[0], c[1], c[2]))) dev[0] = dev[1] = dev[2] = 0;
     const dl = Math.hypot(dev[0], dev[1], dev[2]);
     let lim = Infinity;
+    if (st.follow && st.follow.w > 0) lim = ((+T.eyeLeanMax || 0.5) * st.follow.d) / st.follow.w;
     if (st.conv.src !== 'fixed') {
       const nr = Math.min(st.conv.d > 0 ? st.conv.d : Infinity, st.nearSurf > 0 ? st.nearSurf : Infinity);
       if (isFinite(nr)) lim = (+T.eyeLeanMax || 0.5) * nr;
@@ -2988,7 +3062,7 @@ function dxrDev(core, ctl) {
           real: [realW(st.canvas), realH(st.canvas)],
           eye: st.R ? [st.R.eyeW, st.R.eyeH] : null,
           active: st.active, pending: !!(st.pending || st.armed), haveViews: st.haveViews, eyesOn: !!st.eyesOn, noDisplay: !!(st.nd || st.noDisplay),
-          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0), gapMs: Math.round(st.verdict.gapMs || 0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, nearGuard: st.ng ? { k: st.ng.k, to: st.ng.to, z: st.ng.z, inFrame: st.ng.inFrame || 0 } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, focus: st.ovl && st.overlayTracked ? st.ovl.r : 1, labels: st.ovl ? st.ovl.n || 0 : 0, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
+          convergence: st.conv.d, convergenceSource: convSource(st), convergenceVia: st.conv.via, verdict: st.verdict && st.verdict.done ? { ...st.verdict.done, R: st.verdict.R, Rf: st.verdict.Rf, d: st.verdict.d, d0: st.verdict.d0, src: st.verdict.src, at: Math.round(performance.now() - st.verdict.t0), gapMs: Math.round(st.verdict.gapMs || 0) } : null, overlayTracked: !!st.overlayTracked, cursor: st.cur ? { support: st.cur.support, over: st.cur.over, last: st.cur.last } : null, morphing: !!st.morph, rigNow: st.rig ? { type: st.rig.type, k: st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1, z: (st.rig.position ? st.rig.position.z : 0) * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1), vfov: st.rig.verticalFov, diopters: st.rig.convergenceDiopters, m2v: st.rig.metersToVirtual, ipd: st.rig.ipdFactor, par: st.rig.parallaxFactor, vdh: st.rig.virtualDisplayHeight * (st.rig.type === 'display' && st.eyeK > 0 ? st.eyeK : 1) } : null, depthSpan: st.depthSpan || 0, nearGuard: st.ng ? { k: st.ng.k, to: st.ng.to, z: st.ng.z, inFrame: st.ng.inFrame || 0 } : null, glass: st.glass && st.glass.d > 0 ? { d: st.glass.d, focus: st.ovl && st.overlayTracked ? st.ovl.r : 1, labels: st.ovl ? st.ovl.n || 0 : 0, lo: st.glass.lo, hi: st.glass.hi, inFrame: st.glass.inFrame, capped: !!st.glass.capped, n: st.glass.n, parts: st.glass.set ? st.glass.set.parts.length : 0, note: st.glass.set ? st.glass.set.note : null, list: st.glass.set ? st.glass.set.parts.map((p) => [p.name || '', p.k, +(+p.zlo).toFixed(1), +(+p.zhi).toFixed(1)]) : null } : null, openLatched: !!st.openLatched, openWhy: st.openWhy || null, follow: st.follow ? { w: st.follow.w, d: st.follow.d, scale: st.follow.scale, name: st.follow.name, on: !!st.follow.cur, tracks: st.follow.tracks.size } : null, anchor: st.anchor ? { ...st.anchor } : null, nearSurf: st.nearSurf || null, eyeShear: st.haveViews ? st.V.map((v) => [v.proj[8], v.proj[9]]) : null, eyeMid: st.haveViews ? [0, 1, 2].map((k) => (st.V[0].pose[12 + k] + st.V[1].pose[12 + k]) / 2) : null, rigScale: st.rigScale ? { ...st.rigScale } : null,
           rig: st.active ? JSON.parse(JSON.stringify(st.rig)) : null, releasing: !!st.releasing, lifted: st.lifted || null,
           pivot: st.piv ? { t: [...st.piv.t], c: [...st.piv.c], d: st.piv.d } : null,
           eyeAt: st.eyeAt ? Array.from(st.eyeAt) : null, // eye 0's world position, as last composed by the adapter
@@ -3218,6 +3292,7 @@ function dxrThree(core) {
     wake(st) {
       const ops = st.monoOps;
       if (!ops || !ops.length || st.active) return;
+      if (opsFreed(st, ops)) return;
       const r = st.r;
       const prevRT = st.call('getRenderTarget');
       if (prevRT !== null) st.call('setRenderTarget', null);
@@ -3236,6 +3311,14 @@ function dxrThree(core) {
       }
       const l = lookAts.get(cam);
       return l ? { x: l.x, y: l.y, z: l.z, via: 'camera.lookAt' } : null;
+    },
+    followItems(st, cb) {
+      if (!st.lastScene || !st.mainCam) return;
+      st.lastScene.traverseVisible((o) => { if (o.isMesh && !o.isInstancedMesh) { const it = followRead(st, o); if (it) cb(it); } });
+    },
+    followItem(st, o) {
+      for (let p = o; p; p = p.parent) { if (!p.visible) return null; if (p === st.lastScene) return followRead(st, o); }
+      return null;
     },
     walkControls(st) {
       const cam = st.mainCam;
@@ -3792,7 +3875,19 @@ function dxrThree(core) {
   }
   function eyeEnd(st) { if (st.acc !== undefined) { st.r.autoClearColor = st.acc; st.acc = undefined; } }
 
-  const frameInfo = (st) => (st.r.info && st.r.info.render && typeof st.r.info.render.frame === 'number' ? st.r.info.render : null);
+  const sparkScan = new WeakMap(); // scene -> { n: draws until the next look, has }
+  function hasSpark(scene) {
+    if (!scene || typeof scene.traverse !== 'function') return false;
+    let S = sparkScan.get(scene);
+    if (!S) sparkScan.set(scene, S = { n: 0, has: false });
+    if (!S.has && S.n-- <= 0) { S.n = 60; scene.traverse((o) => { if (!S.has && isSparkRenderer(o)) S.has = true; }); }
+    return S.has;
+  }
+  const frameInfo = (st, scene) => {
+    const ri = st.r.info && st.r.info.render;
+    if (!ri || typeof ri.frame !== 'number') return null;
+    return st.common || core.T.shareFrame === true || hasSpark(scene) || (st.lastScene !== scene && hasSpark(st.lastScene)) ? ri : null;
+  };
   function eyeFrame(fi, i, f) {
     if (!fi) return f;
     if (i === 0) return { f0: fi.frame, hi: fi.frame };
@@ -3831,7 +3926,7 @@ function dxrThree(core) {
     const rev = reversedDepth(st);
     const cp = clearPathFor(st);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     let fr = null;
     st.inEye = true;
     try {
@@ -3870,7 +3965,7 @@ function dxrThree(core) {
     hookSpark(st, scene);
     const cp = clearPathFor(st);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     let fr = null;
     st.inEye = true;
     try {
@@ -4284,7 +4379,7 @@ function dxrThree(core) {
     const face = st.call('getActiveCubeFace'), level = st.call('getActiveMipmapLevel');
     const sw = seed ? null : taintedSwaps(st, scene); // read before the left draw: the same textures
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st); // the eye pair is one renderer frame here too (see eyeFrame)
+    const fi = frameInfo(st, scene); // with Spark the eye pair is one renderer frame here too (see eyeFrame)
     let fr = null;
     try {
       fr = eyeFrame(fi, 0, fr);
@@ -4311,7 +4406,7 @@ function dxrThree(core) {
   function renderPostScreen(st, scene, camera) {
     const sw = taintedSwaps(st, scene);
     const sm = st.r.shadowMap, smAuto = sm ? sm.autoUpdate : undefined;
-    const fi = frameInfo(st);
+    const fi = frameInfo(st, scene);
     const cp = clearPathFor(st); // a WebGPURenderer's clear ignores the scissor (eyeBegin); null on WebGL
     let fr = null;
     try {
@@ -4359,6 +4454,31 @@ function dxrThree(core) {
       const m = o.matrixWorld.elements, c = bs.center;
       more = cb(xfX(m, c.x, c.y, c.z), xfY(m, c.x, c.y, c.z), xfZ(m, c.x, c.y, c.z), bs.radius * maxScale(m)) !== false;
     });
+  }
+  const followGeo = new WeakMap();
+  function followRead(st, o) {
+    const g = o.geometry, mt = o.material, cam = st.mainCam;
+    if (!g || !mt || mt.depthTest === false || (cam.layers && o.layers && !cam.layers.test(o.layers))) return null;
+    for (let p = o.parent; p; p = p.parent) if (p === cam) return null;
+    let bs = g.boundingSphere;
+    if (!bs) { if (followGeo.has(g)) return null; followGeo.set(g, 1); try { g.computeBoundingSphere(); bs = g.boundingSphere; } catch (e) { return null; } }
+    if (!bs || !(bs.radius > 0) || !isFinite(bs.radius)) return null;
+    const m = o.matrixWorld.elements, it = { key: o, x: 0, y: 0, z: 0, r: bs.radius * maxScale(m), skinned: false, name: o.name || '' };
+    const B = o.isSkinnedMesh && o.skeleton && o.skeleton.bones;
+    if (B && B.length) {
+      const step = Math.max(1, Math.floor(B.length / 16));
+      let n = 0, lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < B.length; i += step) {
+        if (!B[i]) continue;
+        const e = B[i].matrixWorld.elements;
+        it.x += e[12]; it.y += e[13]; it.z += e[14]; n++;
+        for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], e[12 + k]); hi[k] = Math.max(hi[k], e[12 + k]); }
+      }
+      if (!n) return null;
+      it.x /= n; it.y /= n; it.z /= n; it.skinned = true;
+      it.r = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2 || it.r;
+    } else { const c = bs.center; it.x = xfX(m, c.x, c.y, c.z); it.y = xfY(m, c.x, c.y, c.z); it.z = xfZ(m, c.x, c.y, c.z); }
+    return it;
   }
   const xfX = (m, x, y, z) => m[0] * x + m[4] * y + m[8] * z + m[12];
   const xfY = (m, x, y, z) => m[1] * x + m[5] * y + m[9] * z + m[13];

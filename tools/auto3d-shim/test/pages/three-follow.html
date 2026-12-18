@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- TEST PAGE (cases/follow.mjs, v0.9.10): a third-person game. The camera stands inside a sky dome that holds the
+     whole scene (an open scene), behind a figure 6 units ahead that runs through a field of pillars; no lookAt and no
+     controls target (the camera is aimed through camera.rotation).
+       ?fig=skinned (a SkinnedMesh moved by its root bone, the mesh itself at the origin) | mesh | none | weapon (a box
+            held in the lower middle by the camera itself, nothing else) | skyline (one far tower dead ahead)
+     The figure comes in with window.__show(), once the scene has been read as open (a title view, then the game);
+     window.__hide() takes it away. window.__ready after 30 frames. -->
+<html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>three follow (test)</title>
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#20242c}canvas{display:block}</style>
+<script type="importmap">{ "imports": { "three": "/deps/three/three.module.js" } }</script>
+</head><body>
+<script type="module">
+import * as THREE from 'three';
+const FIG = new URLSearchParams(location.search).get('fig') || 'skinned';
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.1, 5000);
+scene.add(camera);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444466, 1.4));
+const mat = (color) => new THREE.MeshStandardMaterial({ color });
+const dome = new THREE.Mesh(new THREE.SphereGeometry(2000, 24, 12), new THREE.MeshBasicMaterial({ color: 0x2a3040, side: THREE.BackSide }));
+scene.add(dome);
+// the field is one mesh, so that nothing bounded is in view and the scene is read as open
+const spots = [];
+for (let z = 0; z > -900; z -= 12) for (const x of [-9, 9]) spots.push([x, z]);
+const pillars = new THREE.InstancedMesh(new THREE.BoxGeometry(1.5, 8, 1.5), mat(0x6a7f55), spots.length);
+spots.forEach(([x, z], i) => pillars.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 2, z)));
+pillars.frustumCulled = false;
+scene.add(pillars);
+let fig = null, place = () => {};
+if (FIG === 'skinned') {
+  const g = new THREE.BoxGeometry(0.7, 1.8, 0.5, 1, 4, 1), n = g.attributes.position.count;
+  const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) { si[i * 4] = g.attributes.position.getY(i) > 0 ? 1 : 0; sw[i * 4] = 1; }
+  g.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
+  const root = new THREE.Bone(), top = new THREE.Bone();
+  root.position.y = -0.9; top.position.y = 1.8; root.add(top);
+  fig = new THREE.SkinnedMesh(g, mat(0xff5533));
+  fig.name = 'runner'; fig.frustumCulled = false;
+  scene.add(root); root.updateMatrixWorld(true);
+  fig.bind(new THREE.Skeleton([root, top]));
+  scene.add(fig);
+  place = (x, y, z) => root.position.set(x, y - 0.9, z);
+} else if (FIG === 'mesh') {
+  fig = new THREE.Mesh(new THREE.BoxGeometry(1, 1.2, 1.6), mat(0xff5533)); fig.name = 'car'; scene.add(fig);
+  place = (x, y, z) => fig.position.set(x, y, z);
+} else if (FIG === 'weapon') {
+  fig = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), mat(0xff5533)); fig.position.set(0, -0.1, -0.6); camera.add(fig);
+} else if (FIG === 'skyline') {
+  fig = new THREE.Mesh(new THREE.BoxGeometry(60, 60, 60), mat(0xff5533)); fig.position.set(0, 0, -1500); scene.add(fig);
+}
+if (fig) fig.visible = false;
+window.__show = () => { if (fig) fig.visible = true; };
+window.__hide = () => { fig.visible = false; };
+let n = 0;
+(function frame() {
+  requestAnimationFrame(frame);
+  const t = ++n / 60, yaw = 0.25 * Math.sin(t * 0.7), z = -5 * t, dist = 6 + 0.4 * Math.sin(t);
+  camera.rotation.set(-0.05, yaw, 0);
+  camera.position.set(dist * Math.sin(yaw), 1.2, z + dist * Math.cos(yaw));
+  place(0, 0.9 + 0.05 * Math.sin(t * 9), z);
+  renderer.render(scene, camera);
+  if (n === 30) window.__ready = true;
+})();
+</script>
+</body></html>
