@@ -3292,6 +3292,7 @@ function dxrThree(core) {
     wake(st) {
       const ops = st.monoOps;
       if (!ops || !ops.length || st.active) return;
+      if (opsFreed(st, ops)) return;
       const r = st.r;
       const prevRT = st.call('getRenderTarget');
       if (prevRT !== null) st.call('setRenderTarget', null);
