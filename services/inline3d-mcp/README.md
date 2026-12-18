@@ -126,9 +126,10 @@ Keep `@displayxr/inline3d-tools` at the same version in `package.json`, `worker/
 
 ## Connect
 
-- **Claude** (claude.ai / desktop): Settings → Connectors → Add custom connector → `https://mcp.displayxr.org/mcp`.
+- **Claude** (claude.ai / desktop): [the Claude directory](https://claude.ai/directory/connectors/displayxr-inline-3d), or Settings → Connectors → Add custom connector → `https://mcp.displayxr.org/mcp`.
 - **Claude Code**: `claude mcp add --transport http displayxr-inline3d https://mcp.displayxr.org/mcp`
-- **ChatGPT** (developer mode): Settings → Apps → Create → the URL, no authentication.
+- **ChatGPT**: listed under **Plugins**, not Connectors: [DisplayXR inline 3D](https://chatgpt.com/plugins/plugin_asdk_app_6afea716345881919f6fe6568cfc4d8e), or search the
+  plugin directory for "DisplayXR inline 3D". (Developer mode can still add the URL under Settings → Apps.)
 - **Codex**: `codex mcp add displayxr-inline3d --url https://mcp.displayxr.org/mcp`
 
 ## OpenAI plugin package
