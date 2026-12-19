@@ -125,19 +125,29 @@
      import time with "Failed to resolve module specifier". Bundler users get it free.
      SDK is mapped to this repo's sources — ./viewer, ./splat and ./model are not in the
      published 1.0.0 yet. The app code still imports the bare specifiers a consumer writes. -->
-<script type="importmap">
-{ "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
-  "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/2.1.0/spark.module.js",
-  "playcanvas": "https://cdn.jsdelivr.net/npm/playcanvas@2.24.0/build/playcanvas.mjs",
-  "meshoptimizer/decoder": "https://cdn.jsdelivr.net/npm/meshoptimizer@1.2.0/meshopt_decoder.mjs",
-  "@displayxr/inline3d": "../../js/inline3d.js",
-  "@displayxr/inline3d/three": "../../js/inline3d-three.js",
-  "@displayxr/inline3d/viewer": "../../js/inline3d-viewer.js",
-  "@displayxr/inline3d/splat": "../../js/inline3d-splat.js",
-  "@displayxr/inline3d/model": "../../js/inline3d-model-entry.js"
-} }
+<!-- ?pc=2.25.0 swaps the engine build for a device A/B, as in the splat sample (exact x.y.z only;
+     default 2.24.0). An import map has to exist before the first module loads, so this one is
+     written by a classic script. -->
+<script>
+  (() => {
+    const v = new URLSearchParams(location.search).get('pc');
+    const pc = /^2\.\d+\.\d+$/.test(v || '') ? v : '2.24.0';
+    const map = document.createElement('script');
+    map.type = 'importmap';
+    map.textContent = JSON.stringify({ imports: {
+      three: 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js',
+      'three/addons/': 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/',
+      '@sparkjsdev/spark': 'https://sparkjs.dev/releases/spark/2.1.0/spark.module.js',
+      playcanvas: `https://cdn.jsdelivr.net/npm/playcanvas@${pc}/build/playcanvas.mjs`,
+      'meshoptimizer/decoder': 'https://cdn.jsdelivr.net/npm/meshoptimizer@1.2.0/meshopt_decoder.mjs',
+      '@displayxr/inline3d': '../../js/inline3d.js',
+      '@displayxr/inline3d/three': '../../js/inline3d-three.js',
+      '@displayxr/inline3d/viewer': '../../js/inline3d-viewer.js',
+      '@displayxr/inline3d/splat': '../../js/inline3d-splat.js',
+      '@displayxr/inline3d/model': '../../js/inline3d-model-entry.js',
+    } });
+    document.currentScript.after(map);
+  })();
 </script>
 <script type="module" src="./app.js"></script>
 </body>
