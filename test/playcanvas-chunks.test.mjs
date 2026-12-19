@@ -16,9 +16,9 @@ import { patchPlayCanvasQuadExtent } from '../js/inline3d-splat-perf.js';
 import { stereoRefractionSource } from '../js/inline3d-pc-look.js';
 import { composeModifier, EFFECTS } from '../js/inline3d-splat-effects.js';
 
-const VERSIONS = ['2.22.3', '2.23.3', '2.24.0'];
+const VERSIONS = ['2.22.3', '2.23.3', '2.24.0', '2.24.4', '2.25.0'];
 const chunk = (v, name) => readFileSync(new URL(`./playcanvas-chunks/${v}/${name}.glsl`, import.meta.url), 'utf8');
-const FIXED_UPSTREAM = new Set(['2.23.3', '2.24.0']); // gsplatCornerVS takes the focal length per axis
+const FIXED_UPSTREAM = new Set(['2.23.3', '2.24.0', '2.24.4', '2.25.0']); // gsplatCornerVS takes the focal length per axis
 
 for (const v of VERSIONS) {
   test(`playcanvas@${v}: footprint — rewritten where the engine has the bug, native where it does not`, () => {
