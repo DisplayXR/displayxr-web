@@ -419,7 +419,12 @@ export class PlayCanvasDepthCursor {
     // projection: keep the two in agreement (GL-style projection: m10 = -(f+n)/(f-n), m14 = -2fn/(f-n)).
     const m10 = e.proj[10], m14 = e.proj[14];
     const near = m14 / (m10 - 1);
-    const far = m14 / (m10 + 1);
+    let far = m14 / (m10 + 1);
+    // An infinite-far projection on a scene with its own depth range (./splat's sceneDepthRange,
+    // a scene larger than the fixed planes): linearise over the far the eye cameras report, or the
+    // pick camera's own far would stop short of the scene. Every other scene: as before.
+    const vd = this.viewer._viewDepth?.();
+    if (vd && vd.scaled && !(Number.isFinite(far) && far > near)) far = vd.far;
     placePickCam(cam, e.proj, e.pose, near, far);
     const eye = this.viewer.eye?.camera;
     const plan = cursorPickPlan(

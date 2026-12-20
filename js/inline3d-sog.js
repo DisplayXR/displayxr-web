@@ -229,7 +229,8 @@ function cameraBlockOf(meta) {
  *       "stereo":     { "baseline_m": 0.063 },
  *       "focus":      { "point": [0,0,1.68], "subject_m":…, "near_m":…, "far_m":…,
  *                       "source": "convergence|manual|auto" },   // v2
- *       "dxr":        { "ipd_factor": 1.0, "parallax_factor": 1.0 }   // v2
+ *       "dxr":        { "ipd_factor": 1.0, "parallax_factor": 1.0 },  // v2
+ *       "metric":     { "unit_scale": 54.75 }          // optional: the scene is a metre-scale lift × this
  *     }
  *
  * `intrinsics` BECAME OPTIONAL IN v2, which is the change with teeth: a block can now say "this
@@ -325,6 +326,11 @@ function validateCameraBlock(c, words) {
   const ipdFactor = num(c.dxr?.ipd_factor);
   const parallaxFactor = num(c.dxr?.parallax_factor);
 
+  // `metric.unit_scale`: the whole scene is the metre-scale lift times this (a pair taken at a
+  // stereo baseline larger than the lifter works at). Only the scale is read; the rest of
+  // `metric` is the lifter's own record. Absent, or not a finite number above 0: null.
+  const unitScale = num(c.metric?.unit_scale);
+
   return {
     convention: 'opencv',
     rig,
@@ -339,6 +345,8 @@ function validateCameraBlock(c, words) {
     },
     intrinsics,
     stereo: baseline > 0 ? { baseline_m: baseline } : null,
+    /** `metric.unit_scale`: the scene is a metre-scale lift times this. Null when the block has none. */
+    unitScale: unitScale !== null && Number.isFinite(unitScale) && unitScale > 0 ? unitScale : null,
     /**
      * Derived, because every consumer needs them and each is one line to get subtly wrong.
      *

@@ -7,6 +7,33 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed in `./splat` (preview tier, PlayCanvas): a scene lifted at a large stereo baseline lost its far parts
+
+- The camera rig drew every scene between fixed planes: near 0.001 and far 5000, in the scene's own
+  units. A scene lifted at a large stereo baseline is the metre-scale scene times a factor, which
+  its camera block gives as `metric.unit_scale`. Its sky and distant parts then sat past the far
+  plane and could be missing. Near and far now follow the scene: both are multiplied by
+  `unit_scale` when it is above 1, so the scaled scene is drawn through the same frustum as the
+  unscaled one, times that factor. A scene with no `unit_scale` whose bound still reaches past the
+  far plane gets a farther one (twice the bound's reach from the capture camera); its near plane
+  is not moved.
+- This holds on every camera path of a camera rig: the 2D camera, the per-eye views in 3D (the
+  runtime's own near and far are multiplied by the same factor, and an infinite far counts as the
+  scene's far), a `setView` flight, and `controls: 'page'` for the `near` / `far` a page leaves out
+  of `setCameraPose`. Values a page gives are kept. The display rig is not changed: its fit already
+  scales the scene to the tile.
+- **Scenes that fit the fixed planes are unchanged**: no `unit_scale` above 1 and a bound inside
+  5000 gives exactly near 0.001 and far 5000, as before. `nearClip` / `farClip` are still a floor and
+  a cap on the result.
+- The focus the SDK derives when a file has no trusted `focus` (the 0.2 to 60 m band, and the 2 m
+  default) is multiplied by `unit_scale` too. Before, such a scene's focus was pulled to 60.
+- New: `SogCamera.unitScale` (null when the block has none) and `handle.sceneDepth`
+  (`{ near, far, k, reachFar, scaled }`, the planes in force for the loaded scene).
+- A file made this way also carries `dxr.ipd_factor` and `dxr.parallax_factor` equal to
+  `unit_scale`. The SDK already passed these to the runtime as the camera rig's factors, so the eye
+  separation and the head parallax grow with the scene and the 3D depth is that of the unscaled
+  scene.
+
 ## 1.70.1 — 2026-12-16
 
 ### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed

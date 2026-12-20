@@ -233,10 +233,11 @@ export function medianDisparityDistance(invz, n) {
  * @param {{tx:ArrayLike<number>,ty:ArrayLike<number>,invz:ArrayLike<number>,w?:ArrayLike<number>,n:number}} cloud
  *        from sampleCloudRestSpace (rest-camera space, x/z, y/z, 1/z, opacity).
  * @param {{fx:number,fy:number,cx:number,cy:number,width:number,height:number}} K  the lens.
+ * @param {number} [unitScale=1]  the scene's uniform scale ({@link focusUnitScale}): the focus band × it.
  * @returns {{distance:number, massFrac:number}|null} null without a lens, or when nothing in the
  *          crop clears the mass floor.
  */
-export function nearestClumpDistance(cloud, K) {
+export function nearestClumpDistance(cloud, K, unitScale = 1) {
   if (!cloud || !cloud.n) return null;
   if (!K || !(K.fx > 0) || !(K.fy > 0) || !(K.width > 0) || !(K.height > 0)) return null;
   const half = CLUMP_CENTRAL_FRAC / 2;
@@ -292,7 +293,7 @@ export function nearestClumpDistance(cloud, K) {
       }
       const c = wSum > 0 ? vSum / wSum : (lo + hi) / 2;
       if (!(c > 0)) return null;
-      return { distance: clamp(1 / c, FOCUS_MIN_M, FOCUS_MAX_M), massFrac: runMass / total };
+      return { distance: clamp(1 / c, FOCUS_MIN_M * unitScale, FOCUS_MAX_M * unitScale), massFrac: runMass / total };
     }
     i = j;
   }
@@ -326,9 +327,20 @@ export function rigNeedsCloud(camera) {
 /** Where a focus ends up when there is nothing at all to go on. */
 export const DEFAULT_FOCUS_M = 2.0;
 
-/** Sane band on a derived focus distance, in metres. */
+/**
+ * Sane band on a derived focus distance, in metres — for a METRE-scale scene. A scene whose block
+ * carries `metric.unit_scale` k > 1 is that scene times k, so the band (and DEFAULT_FOCUS_M) are
+ * multiplied by k for it: a fixed 60 m cap would otherwise pull the focus of a scene whose subject
+ * is 600 m away onto its foreground.
+ */
 export const FOCUS_MIN_M = 0.2;
 export const FOCUS_MAX_M = 60;
+
+/** The scale the focus band is multiplied by: the block's `unitScale` when above 1, else 1. */
+export function focusUnitScale(camera) {
+  const k = camera?.unitScale;
+  return typeof k === 'number' && Number.isFinite(k) && k > 1 ? k : 1;
+}
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const isVec3 = (v) => Array.isArray(v) && v.length >= 3 && v.slice(0, 3).every(Number.isFinite);
@@ -417,6 +429,8 @@ export function resolveRig({ camera = null, opts = {}, cloud = null, canvasAspec
   const blockPoint = isVec3(camera?.focus?.point) ? blockFocusModel(rest, camera.focus.point.slice(0, 3)) : null;
   const blockIsMedian = !!blockPoint && CLOUD_MEDIAN_FOCUS_SOURCES.includes(camera.focus.source);
   const lens = intrinsicsSource === 'block' || intrinsicsSource === 'caller' ? intrinsics : null;
+  // 1 for every scene without a `metric.unit_scale` above 1: the band and the default as they were.
+  const ks = focusUnitScale(camera);
   let clump = null;
   if (isVec3(opts.focus)) {
     point = opts.focus.slice(0, 3);
@@ -428,7 +442,7 @@ export function resolveRig({ camera = null, opts = {}, cloud = null, canvasAspec
   } else if (blockPoint && !blockIsMedian) {
     point = blockPoint;
     focusSource = 'block';
-  } else if (cloud && lens && (clump = nearestClumpDistance(cloud, lens))) {
+  } else if (cloud && lens && (clump = nearestClumpDistance(cloud, lens, ks))) {
     point = aheadOfRest(rest, clump.distance);
     focusSource = 'nearest-clump';
   } else if (blockPoint) {
@@ -437,12 +451,12 @@ export function resolveRig({ camera = null, opts = {}, cloud = null, canvasAspec
   } else if (cloud) {
     const d = medianDisparityDistance(cloud.invz, cloud.n);
     if (d) {
-      point = aheadOfRest(rest, clamp(d, FOCUS_MIN_M, FOCUS_MAX_M));
+      point = aheadOfRest(rest, clamp(d, FOCUS_MIN_M * ks, FOCUS_MAX_M * ks));
       focusSource = 'median-disparity';
     }
   }
   if (!point) {
-    point = aheadOfRest(rest, DEFAULT_FOCUS_M);
+    point = aheadOfRest(rest, DEFAULT_FOCUS_M * ks);
     focusSource = 'default';
   }
 

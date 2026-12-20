@@ -127,6 +127,12 @@ export interface SogCamera {
   intrinsics: SogIntrinsics | null;
   stereo: { baseline_m: number } | null;
   /**
+   * `metric.unit_scale`: the scene is a metre-scale lift times this (a pair taken at a large
+   * stereo baseline). The PlayCanvas backend multiplies its near and far planes and its focus
+   * band by it when it is above 1. Null when the block has none.
+   */
+  unitScale: number | null;
+  /**
    * The point that is simultaneously the orbit centre, the pivot plane and the convergence
    * distance. In the splat's own space. The three distances are advisory.
    */
@@ -1003,9 +1009,12 @@ export interface SplatCameraPose {
   matrixWorld: Float32Array;
   /** Full vertical field of view, degrees. */
   verticalFovDeg: number;
-  /** Page units. Default 0.001. A floor on every projection's near (depth mapping only). */
+  /**
+   * Page units. Default 0.001. A floor on every projection's near (depth mapping only). Left out,
+   * the adapter uses the loaded scene's own near (`handle.sceneDepth`); this still reads 0.001.
+   */
   near: number;
-  /** Page units. Default 5000. A cap on every projection's far. */
+  /** Page units. Default 5000. A cap on every projection's far. Left out: the scene's own far, as `near`. */
   far: number;
   /**
    * Zero-disparity distance along the view axis, page units; null = the adapter's own (the focus
@@ -1134,6 +1143,14 @@ export interface SplatHandle {
    * URL source, a non-`.sog`, or an object splat (which is most of them).
    */
   camera: SogCamera | null;
+  /**
+   * `engine: 'playcanvas'` only: the near and far planes of the loaded scene on a camera rig and on
+   * `controls: 'page'` (where the page gives none). `scaled` is false for every scene that fits the
+   * SDK's fixed planes (near 0.001, far 5000); a scene whose block carries `metric.unit_scale` k > 1
+   * gets both × k, and a scene whose bound reaches past the far plane gets a farther one.
+   * `nearClip` / `farClip` still floor and cap it.
+   */
+  sceneDepth?: { near: number; far: number; k: number; reachFar: number | null; scaled: boolean };
   /** What the waterfall resolved, sources included. Null until `ready` resolves. */
   rig: ResolvedRig | null;
   /** The view-rig descriptor sent to the runtime, on the camera path. */

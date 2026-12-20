@@ -66,6 +66,10 @@ export function addSplatDeferred(wall, canvas, src, opts) {
         );
       }
       const pose = normalizeCameraPose(matrixWorld, o);
+      // Which of near / far the page left out, kept for the replay: the adapter puts those two on
+      // the loaded scene's own depth range (the validated pose carries the defaults by then).
+      pose.nearAuto = o?.near === undefined;
+      pose.farAuto = o?.far === undefined;
       if (pendingPose) pendingPose[1] = [pose.matrixWorld, pose];
       else pending.push((pendingPose = ['setCameraPose', [pose.matrixWorld, pose]]));
       return out;

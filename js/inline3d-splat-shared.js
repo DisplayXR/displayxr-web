@@ -97,6 +97,76 @@ export const MONO_FAR = 1000;
  */
 export const CAPTURE_FAR = 5000;
 
+/**
+ * How far past the scene's own reach the far plane is put when the reach is what sets it: the
+ * camera orbits, pans and dollies around its rest pose, and a far plane exactly at the farthest
+ * gaussian would clip it on the first move.
+ */
+export const SCENE_FAR_MARGIN = 2;
+
+/** The depth range every scene that fits today's planes gets: the constants above, unscaled. */
+export const DEFAULT_SCENE_DEPTH = Object.freeze({ near: MONO_NEAR, far: CAPTURE_FAR, k: 1, reachFar: null, scaled: false });
+
+/**
+ * The camera rig's near/far for ONE scene, so that a scene uniformly scaled by k draws exactly as
+ * the unscaled one does (same pixels, same depth-buffer values).
+ *
+ * MONO_NEAR and CAPTURE_FAR are metres, tuned on scenes lifted at a metre-scale stereo baseline.
+ * A scene lifted at a large baseline is the same scene times k (its camera block says so:
+ * `metric.unit_scale`), and fixed planes cut it: at k = 50 the sky sits past 5000 m. Two inputs:
+ *
+ *   - `unitScale` (the block's `metric.unit_scale`, k > 1): BOTH planes × k. This is the exact
+ *     one: the frustum is the unscaled one times k, so near clipping, far clipping and the depth
+ *     precision (which the NEAR plane sets) are all what the unscaled scene has. It is known from
+ *     the metadata alone, before any gaussian has arrived (a Streamed SOG), and it does not move
+ *     when the camera does.
+ *   - `reach` (the farthest the scene's bound gets from the rest camera, same units): far only,
+ *     and only when the scene does not fit — `reach` beyond the far plane it would otherwise get.
+ *     Then far = SCENE_FAR_MARGIN × reach. The near plane is NOT derived from the bound: one
+ *     stray gaussian far out would raise it into the subject, and a larger far costs no depth
+ *     precision (z resolution at distance z is ~ z² / (near · 2^bits), whatever the far).
+ *
+ * A scene with no `unit_scale` above 1 whose bound stays inside CAPTURE_FAR — every scene the
+ * fixed planes drew whole — gets DEFAULT_SCENE_DEPTH itself: the same two numbers, not a product
+ * that happens to equal them.
+ *
+ * @param {object} [o]
+ * @param {number|null} [o.unitScale]  the block's `metric.unit_scale`; ignored unless finite and > 1.
+ * @param {number|null} [o.reach]  farthest point of the scene's bound from the rest camera.
+ * @returns {{near:number, far:number, k:number, reachFar:number|null, scaled:boolean}}
+ *          `k`: what a runtime projection's own near/far are multiplied by; `reachFar`: the far a
+ *          finite runtime far is raised to, or null.
+ */
+export function sceneDepthRange({ unitScale = null, reach = null } = {}) {
+  const k = typeof unitScale === 'number' && Number.isFinite(unitScale) && unitScale > 1 ? unitScale : 1;
+  const baseFar = k > 1 ? CAPTURE_FAR * k : CAPTURE_FAR;
+  const beyond = typeof reach === 'number' && Number.isFinite(reach) && reach > baseFar;
+  if (k === 1 && !beyond) return DEFAULT_SCENE_DEPTH;
+  const reachFar = beyond ? SCENE_FAR_MARGIN * reach : null;
+  return {
+    near: k > 1 ? MONO_NEAR * k : MONO_NEAR,
+    far: reachFar !== null ? reachFar : baseFar,
+    k,
+    reachFar,
+    scaled: true,
+  };
+}
+
+/**
+ * The farthest a bound gets from a point: the distance to the box's centre plus its half
+ * diagonal (the sphere around the box, so it holds for every direction the camera turns).
+ * `center` / `halfExtents` as arrays or `{x,y,z}`; null when anything is missing or not finite.
+ */
+export function boundReach(center, halfExtents, from = [0, 0, 0]) {
+  const v3 = (v) => (Array.isArray(v) || ArrayBuffer.isView(v) ? [v[0], v[1], v[2]] : v && typeof v === 'object' ? [v.x, v.y, v.z] : null);
+  const c = v3(center);
+  const h = v3(halfExtents);
+  const o = v3(from) || [0, 0, 0];
+  if (!c || !h) return null;
+  const r = Math.hypot(c[0] - o[0], c[1] - o[1], c[2] - o[2]) + Math.hypot(h[0], h[1], h[2]);
+  return Number.isFinite(r) && r > 0 ? r : null;
+}
+
 export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
 /** NaN/Infinity into a transform silently blanks the tile; reject at the setter instead. */

@@ -134,6 +134,9 @@ import {
   MONO_NEAR,
   MONO_FAR,
   CAPTURE_FAR,
+  DEFAULT_SCENE_DEPTH,
+  sceneDepthRange,
+  boundReach,
   captureWindow,
   captureVerticalFovDeg,
   engineFormatFor,
@@ -260,25 +263,53 @@ export function perspectiveFov(fovDeg, aspect, near, far, out) {
  * extraction the engine's XrManager does for a headset's views, so LOD and culling see the
  * frustum the views actually have (the engine reads `camera.fov`, not the matrix).
  */
-export function frustumFromProjection(P) {
+export function frustumFromProjection(P, infiniteFar = CAPTURE_FAR) {
   return {
     fov: (2 * Math.atan(1 / P[5])) / DEG,
     aspectRatio: P[5] / P[0],
     nearClip: P[14] / (P[10] - 1),
     // An infinite-far projection has P[10] = -1 exactly (three's and WebXR's reversed/infinite
     // forms both land here), which would put -Infinity/NaN into setXrProperties. Clamp to the
-    // same large finite far the capture camera uses.
-    farClip: Math.abs(P[10] + 1) < 1e-9 ? CAPTURE_FAR : P[14] / (P[10] + 1),
+    // same large finite far the capture camera uses: CAPTURE_FAR, or the scene's own far
+    // (`infiniteFar`, sceneDepthRange) for a scene that reaches past it.
+    farClip: Math.abs(P[10] + 1) < 1e-9 ? infiniteFar : P[14] / (P[10] + 1),
   };
+}
+
+/**
+ * Put a LOCATED view's projection on the scene's depth range (sceneDepthRange), IN PLACE: its own
+ * near and far × `depth.k` — the frustum the unscaled scene is drawn through, times the scene's
+ * scale — and a finite far raised to `depth.reachFar` when the scene's bound sets one. Only the
+ * depth mapping (P[10], P[14]) is rewritten; fov, skew and principal point stay the runtime's. An
+ * infinite far stays infinite (frustumFromProjection then reports `depth.far`).
+ *
+ * NOT idempotent (it multiplies): call it ONCE, where the runtime's matrix is copied in. A null
+ * or unscaled range (every scene that fits the fixed planes) returns P untouched.
+ */
+export function applySceneDepth(P, depth) {
+  if (!depth || !depth.scaled) return P;
+  if (Math.abs(P[11] + 1) > 1e-6 || Math.abs(P[15]) > 1e-6) return P; // not a perspective: leave it
+  const n = (P[14] / (P[10] - 1)) * depth.k;
+  if (Math.abs(P[10] + 1) < 1e-9) {
+    if (depth.k !== 1) P[14] = -2 * n; // infinite far: only the near plane moves
+    return P;
+  }
+  let f = (P[14] / (P[10] + 1)) * depth.k;
+  if (depth.reachFar !== null && depth.reachFar > f) f = depth.reachFar;
+  if (!(n > 0) || !(f > n)) return P;
+  P[10] = -(f + n) / (f - n);
+  P[14] = (-2 * f * n) / (f - n);
+  return P;
 }
 
 /**
  * Raise a perspective projection's near plane to at least `nearFloor` and lower its far plane to
  * at most `farCap`, IN PLACE, leaving the frustum's shape (fov, skew, principal point) untouched —
  * only the depth mapping (P[10], P[14]) is rewritten. Idempotent. A null bound is left alone.
+ * `infiniteFar`: what an infinite far counts as (frustumFromProjection).
  */
-export function clampProjectionDepth(P, nearFloor, farCap) {
-  const f0 = frustumFromProjection(P);
+export function clampProjectionDepth(P, nearFloor, farCap, infiniteFar = CAPTURE_FAR) {
+  const f0 = frustumFromProjection(P, infiniteFar);
   let n = f0.nearClip;
   let f = f0.farClip;
   if (nearFloor !== null && nearFloor !== undefined && nearFloor > n) n = nearFloor;
@@ -962,8 +993,11 @@ export class PlayCanvasSplatViewer {
     // rig node carries the page's matrix instead of the inverse pivot.
     this.pageCamera = pageCamera === true;
     this.page = this.pageCamera
-      ? { matrix: poseMatrix([0, 0, 0], [0, 0, 0, 1]), fov: MONO_FOV, near: MONO_NEAR, far: CAPTURE_FAR, set: false }
+      ? { matrix: poseMatrix([0, 0, 0], [0, 0, 0, 1]), fov: MONO_FOV, near: MONO_NEAR, far: CAPTURE_FAR, nearAuto: false, farAuto: false, set: false }
       : null;
+    // The loaded scene's own depth range (sceneDepthRange; setSceneDepth). The fixed planes for
+    // every scene that fits them — DEFAULT_SCENE_DEPTH, under which nothing below differs.
+    this.sceneDepth = DEFAULT_SCENE_DEPTH;
     // The engine draws a sky box whenever the scene has something to draw it from — and
     // `scene.envAtlas` counts: a page that sets one to light its own meshes under
     // handle.engine.root got a grey gradient box behind the splat the instant the splat was
@@ -1307,21 +1341,75 @@ export class PlayCanvasSplatViewer {
    * keeps the last pose). `pose` is normalizeCameraPose()'s output. The rig node is written here
    * and by the tick, through _applyTransform (still its only writer).
    */
-  setPageCamera(pose) {
+  setPageCamera(pose, auto = null) {
     if (!this.pageCamera) throw new Error("setPageCamera needs controls:'page'");
     const p = this.page;
     p.matrix.set(pose.matrixWorld);
     p.set = true;
-    if (pose.verticalFovDeg !== p.fov || pose.near !== p.near || pose.far !== p.far) {
+    // `auto`: which of near / far the page LEFT OUT (pose then carries the defaults). Those two
+    // follow the scene's depth range; a value the page gave is the page's, as before.
+    const nearAuto = !!auto?.near;
+    const farAuto = !!auto?.far;
+    if (pose.verticalFovDeg !== p.fov || pose.near !== p.near || pose.far !== p.far || nearAuto !== p.nearAuto || farAuto !== p.farAuto) {
       p.fov = pose.verticalFovDeg;
       p.near = pose.near;
       p.far = pose.far;
+      p.nearAuto = nearAuto;
+      p.farAuto = farAuto;
       this.mono.fov = p.fov;
-      this.mono.near = p.near;
-      this.mono.far = p.far;
+      this.mono.near = this._pageNear();
+      this.mono.far = this._pageFar();
       this._updateMonoProjection();
     }
     this._applyTransform();
+  }
+
+  /** controls:'page': the near / far in force — the page's, or the scene's where the page gave none. */
+  _pageNear() {
+    return this.page.nearAuto ? this.sceneDepth.near : this.page.near;
+  }
+
+  _pageFar() {
+    return this.page.farAuto ? this.sceneDepth.far : this.page.far;
+  }
+
+  /**
+   * The depth range the eye views are on: the scene's on a camera rig and on controls:'page'
+   * (both draw the scene at its own scale), null on the display rig (the fit scales the scene to
+   * the tile, so its planes are the tile's and already follow the scene).
+   */
+  _viewDepth() {
+    return this.pageCamera || this.mono.capture ? this.sceneDepth : null;
+  }
+
+  /** What an infinite-far projection's far counts as for these views (frustumFromProjection). */
+  _infiniteFar() {
+    const d = this._viewDepth();
+    return d ? d.far : CAPTURE_FAR;
+  }
+
+  /** frustumFromProjection for these views. */
+  _frustum(P) {
+    return frustumFromProjection(P, this._infiniteFar());
+  }
+
+  /**
+   * The loaded scene's depth range (sceneDepthRange) — set per asset, before its rig is applied.
+   * Re-lenses the camera in force: the capture / flight camera's near and far, or the page
+   * camera's where the page left them out. The display rig's camera is not touched.
+   */
+  setSceneDepth(depth) {
+    const d = depth || DEFAULT_SCENE_DEPTH;
+    if (d === this.sceneDepth) return;
+    this.sceneDepth = d;
+    if (this.pageCamera) {
+      this.mono.near = this._pageNear();
+      this.mono.far = this._pageFar();
+    } else if (this.mono.capture) {
+      this.mono.near = d.near;
+      this.mono.far = d.far;
+    } else return;
+    this._updateMonoProjection();
   }
 
   /**
@@ -1339,8 +1427,10 @@ export class PlayCanvasSplatViewer {
     const pose = capturePose(rig.rest, this.flipY);
     this.mono.pose = pose.matrix;
     this.mono.capture = rig.intrinsics;
+    // The scene's range: MONO_NEAR and CAPTURE_FAR for every scene that fits them.
+    this.mono.near = this.sceneDepth.near;
     this.mono.fov = captureVerticalFovDeg(rig.intrinsics, NaN, this.mono.near, 'height');
-    this.mono.far = Math.max(this.mono.far, CAPTURE_FAR);
+    this.mono.far = this.sceneDepth.far;
     this._updateMonoProjection();
   }
 
@@ -1508,8 +1598,9 @@ export class PlayCanvasSplatViewer {
     if (this.pageCamera) return;
     this.mono.pose = poseMatrix(position, orientation);
     this.mono.capture = K;
+    this.mono.near = this.sceneDepth.near;
     this.mono.fov = captureVerticalFovDeg(K, NaN, this.mono.near, 'height');
-    this.mono.far = Math.max(this.mono.far, CAPTURE_FAR);
+    this.mono.far = this.sceneDepth.far;
     this._updateMonoProjection();
   }
 
@@ -1518,6 +1609,7 @@ export class PlayCanvasSplatViewer {
     if (this.pageCamera) return;
     this.mono.capture = null;
     this.mono.fov = MONO_FOV;
+    this.mono.near = MONO_NEAR;
     this.mono.far = MONO_FAR;
     this._placeMonoForFit();
     this._updateMonoProjection();
@@ -2345,12 +2437,15 @@ export class PlayCanvasSplatViewer {
     if (this.pageCamera) {
       // The page's near/far join the caller's nearClip/farClip as a floor and a cap: only the
       // depth mapping moves, the runtime's frustum (fov, skew, principal point) stays untouched.
-      const p = this.page;
-      const nf = this.nearClip !== null ? Math.max(this.nearClip, p.near) : p.near;
-      const fc = this.farClip !== null ? Math.min(this.farClip, p.far) : p.far;
-      for (const e of entries) clampProjectionDepth(e.proj, nf, fc);
+      const pn = this._pageNear();
+      const pf = this._pageFar();
+      const nf = this.nearClip !== null ? Math.max(this.nearClip, pn) : pn;
+      const fc = this.farClip !== null ? Math.min(this.farClip, pf) : pf;
+      const inf = this._infiniteFar();
+      for (const e of entries) clampProjectionDepth(e.proj, nf, fc, inf);
     } else if (this.nearClip !== null || this.farClip !== null) {
-      for (const e of entries) clampProjectionDepth(e.proj, this.nearClip, this.farClip);
+      const inf = this._infiniteFar();
+      for (const e of entries) clampProjectionDepth(e.proj, this.nearClip, this.farClip, inf);
     }
     const rect = (e) =>
       sx !== 1 || sy !== 1
@@ -2378,7 +2473,7 @@ export class PlayCanvasSplatViewer {
       this.eye._dxrViews = eyeViews ? rf.cull : null;
       // LOD and FOV-compensation read camera.fov/near/far, which under xrViews come from the
       // XR properties — the frustum the views actually have, as XrManager does it.
-      const f = frustumFromProjection(entries[0].proj);
+      const f = this._frustum(entries[0].proj);
       const key = `${f.fov.toFixed(4)}|${f.aspectRatio.toFixed(4)}|${f.nearClip}|${f.farClip}`;
       if (key !== this._frustumKey) {
         this._frustumKey = key;
@@ -2422,7 +2517,7 @@ export class PlayCanvasSplatViewer {
         const e = entries[i];
         const cam = cams[i];
         cam._dxrProj.set(e.proj);
-        const f = frustumFromProjection(e.proj);
+        const f = this._frustum(e.proj);
         cam.camera.fov = f.fov;
         cam.camera.nearClip = f.nearClip;
         cam.camera.farClip = f.farClip;
@@ -2470,10 +2565,14 @@ export class PlayCanvasSplatViewer {
     g.boxAspect = this.boxAspect || 0; // the CSS shape these views were located for (see _replayLastGood)
     g.rig = this._rigSnap ? { ...this._rigSnap } : null; // a replay re-uses the rig of its views
     g.rigAt = this._rigAtPull ?? null;
+    const depth = this._viewDepth();
     for (let i = 0; i < views.length; i++) {
       const e = g.entries[i];
       const vp = vps[i];
       e.proj.set(views[i].projectionMatrix);
+      // The runtime's near/far onto the scene's range, once, here (a no-op for every scene that
+      // fits the fixed planes): every later draw of these entries, a replay included, reads it.
+      applySceneDepth(e.proj, depth);
       e.pose.set(views[i].transform.matrix);
       e.x = vp.x;
       e.y = vp.y;
@@ -3241,6 +3340,23 @@ export function describeResource(res) {
   return { kind: 'flat', numSplats: res.gsplatData?.numSplats ?? 0, meta: res.gsplatData?.meta || null, bounds: null };
 }
 
+/**
+ * The farthest the resource's own bound (`resource.aabb`: the engine's box over every centre, or
+ * a Streamed SOG's root bound) gets from the rest camera, in MODEL units — boundReach. Null when
+ * the engine exposes no usable box. The PERCENTILE bounds the framing uses are not this: they
+ * drop the far scatter on purpose, and the scatter is exactly what a far plane must not cut.
+ */
+export function resourceReach(res, rest) {
+  let a = null;
+  try {
+    a = res?.aabb;
+  } catch {
+    a = null;
+  }
+  if (!a || !a.center || !a.halfExtents) return null;
+  return boundReach(a.center, a.halfExtents, rest?.position || [0, 0, 0]);
+}
+
 // ── the handle ──────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -3967,6 +4083,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     frame: null,
     camera: null,
     rig: null,
+    sceneDepth: DEFAULT_SCENE_DEPTH, // the loaded scene's near/far (sceneDepthRange), per asset
     perf: perfResolved.applied,
     setPose: (p) => viewer.setPose(p),
     // On a display-rig view (setView) the rest pose is that view's turn of the subject.
@@ -3994,7 +4111,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         );
       }
       lastPagePose = pose;
-      viewer.setPageCamera(pose);
+      // near / far the page left out follow the scene's depth range (sceneDepthRange).
+      // (`nearAuto` / `farAuto`: a call replayed from before the adapter loaded, already defaulted.)
+      viewer.setPageCamera(pose, { near: o?.near === undefined || o?.nearAuto === true, far: o?.far === undefined || o?.farAuto === true });
       return out;
     },
     /** The last pose the page set (a copy), or null before the first setCameraPose. */
@@ -4797,6 +4916,11 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     out.camera = loaded.camera;
     out.rig = resolved;
     out.frame = bounds;
+    // The scene's own near/far, before its rig is applied (sceneDepthRange: the block's
+    // `metric.unit_scale`, and the resource's bound for a scene that reaches past the far plane).
+    // The fixed planes, unchanged, for every scene that fits them.
+    out.sceneDepth = sceneDepthRange({ unitScale: loaded.camera?.unitScale ?? null, reach: resourceReach(loaded.res, resolved.rest) });
+    viewer.setSceneDepth(out.sceneDepth);
     // The tile budget, now that the kind is known: the caller's, else the streamed default on a
     // Streamed SOG, else the engine's (STREAMED_SPLAT_BUDGET, SPLAT_BUDGET_MODEL).
     const budget = tileSplatBudget(perfResolved, desc.kind);
@@ -4822,6 +4946,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
           normalizeCameraPose(poseMatrix(r.position, qmul(r.rotation, FLIP_Q)), {
             verticalFovDeg: captureVerticalFovDeg(resolved.intrinsics, NaN, MONO_NEAR, 'height'),
           }),
+          { near: true, far: true },
         );
       }
     } else {

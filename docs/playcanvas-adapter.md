@@ -171,7 +171,10 @@ write depth. Verified: a skinned fox placed behind the photo's foreground loses 
 pixels to nearer splats, and 0 when placed in front.
 
 The adapter owns the projections: runtime views in 3D, and in 2D the mono camera at near 0.001
-with far 1000 (display rig) or 5000 (camera rig). A mixed scene may want tighter depth precision,
+with far 1000 (display rig) or 5000 (camera rig). On a camera rig both planes are multiplied by
+the block's `metric.unit_scale` when it is above 1 (a scene lifted at a large stereo baseline),
+and the far plane moves out for a scene whose bound reaches past it; `handle.sceneDepth` has the
+values in force. A mixed scene may want tighter depth precision,
 so **`nearClip` / `farClip`** (both optional, `perf`-independent) are a **floor on near and a cap
 on far**. They never widen the range, and they rewrite only the depth mapping, not the frustum.
 Anything nearer than `nearClip` is clipped, splats included.
@@ -796,7 +799,8 @@ const h = addSplat(wall, canvas, src, {
   scale. The rig node takes it, which puts the runtime's eye offsets (metres), the page's
   `near`/`far` and `convergence` in page units. A non-uniform scale warns once and uses the
   geometric mean. A mirrored or singular matrix throws.
-- `near` / `far` (defaults 0.001 / 5000) are a floor and a cap on every projection's depth mapping,
+- `near` / `far` (defaults 0.001 / 5000, or the loaded scene's own planes, `handle.sceneDepth`, for
+  a scene larger than those) are a floor and a cap on every projection's depth mapping,
   combined with `nearClip` / `farClip` as in 1.9.1. The frustum shape never moves.
 - **Last call wins.** A page that stops calling keeps its last pose, with no snapping to anything.
   `getCameraPose()` returns a copy of the last pose, or null before the first call. Until then

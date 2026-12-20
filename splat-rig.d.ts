@@ -19,9 +19,9 @@ export function planeDistance(rest: RestCamera, p: ArrayLike<number>): number;
  * Null when `n` is 0 or the median is not positive.
  */
 export function medianDisparityDistance(invz: ArrayLike<number>, n: number): number | null;
-/** The nearest focus distance the viewers accept, in metres. */
+/** The nearest focus distance the viewers accept, in metres (× the block's `unitScale` when it is above 1). */
 export const FOCUS_MIN_M: number;
-/** The farthest focus distance the viewers accept, in metres. */
+/** The farthest focus distance the viewers accept, in metres (× the block's `unitScale` when it is above 1). */
 export const FOCUS_MAX_M: number;
 
 /** Capture intrinsics, in pixels of a `width` × `height` image (OpenCV convention, y down). */
