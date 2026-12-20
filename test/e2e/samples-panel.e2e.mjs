@@ -368,7 +368,7 @@ const SAMPLES = {
     ['arcade-dino', 'https://azbleia.github.io/arcade/dino3d/'],
     ['arcade-gems', 'https://azbleia.github.io/arcade/gems3d/'],
     ['f1000', 'https://dfattal.github.io/F1000/'],
-    ['gallery', 'https://displayxr-gallery.vercel.app/', { stereo: true }], // stereo photos
+    ['gallery', 'https://gallery.displayxr.org/', { stereo: true }], // stereo photos
     ['ride', 'https://displayxr-ride.vercel.app/', { settleMs: 20000 }], // map tiles + car load first
     ['shop', 'https://displayxr-shop.vercel.app/'],
   ].map(([name, url, more]) => [name, { url, external: true, stereo: 'tracked', canvas: 'canvas', woven: null, input: null, ...more }])),
