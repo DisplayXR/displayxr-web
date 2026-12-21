@@ -116,13 +116,13 @@
      The "three/addons/" trailing-slash entry is REQUIRED, not tidiness: Spark reaches into
      three/addons/postprocessing/Pass.js internally, and without the prefix mapping the page
      dies at import time with "Failed to resolve module specifier". -->
-<!-- ?pc=2.22.3 swaps the engine build for a device A/B (exact x.y.z only; default 2.24.0, the
-     version this page ships on; 2.22.3 is the last one validated on a panel). An import map has
+<!-- ?pc=2.22.3 swaps the engine build for a device A/B (exact x.y.z only; default 2.25.0, the
+     version this page ships on). An import map has
      to exist before the first module loads, so this one is written by a classic script. -->
 <script>
   (() => {
     const v = new URLSearchParams(location.search).get('pc');
-    const pc = /^2\.\d+\.\d+$/.test(v || '') ? v : '2.24.0';
+    const pc = /^2\.\d+\.\d+$/.test(v || '') ? v : '2.25.0';
     const map = document.createElement('script');
     map.type = 'importmap';
     map.textContent = JSON.stringify({ imports: {

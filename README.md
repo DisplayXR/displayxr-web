@@ -84,8 +84,8 @@ The repo's splat sample (`samples/splat/`) keeps `?engine=spark` as an A/B switc
 Bundlers: the engine is reached through a named-import module (`js/inline3d-playcanvas-engine.js`,
 so the unused ~40% of the engine tree-shakes away); its sort workers are Blob URLs (CSP
 `worker-src blob:`), and esbuild needs `node:worker_threads` marked external. Pin the engine to an
-exact version: `playcanvas@2.24.0` is recommended and is what the samples load; 2.22.3, 2.23.3 and
-2.24.0 are all validated on a panel and a tablet ([details](docs/playcanvas-adapter.md)).
+exact version: `playcanvas@2.25.0` is recommended and is what the samples load; 2.22.3, 2.23.3,
+2.24.0 and 2.25.0 are all validated on a panel and a tablet ([details](docs/playcanvas-adapter.md)).
 
 **Splat effects (preview, PlayCanvas).** Shader effects on the splats themselves,
 keyed on world position and time so both eyes agree: `addSplat(…, { reveal: 'inflate' | 'sweep' |

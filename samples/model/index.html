@@ -125,13 +125,13 @@
      import time with "Failed to resolve module specifier". Bundler users get it free.
      SDK is mapped to this repo's sources — ./viewer, ./splat and ./model are not in the
      published 1.0.0 yet. The app code still imports the bare specifiers a consumer writes. -->
-<!-- ?pc=2.25.0 swaps the engine build for a device A/B, as in the splat sample (exact x.y.z only;
-     default 2.24.0). An import map has to exist before the first module loads, so this one is
+<!-- ?pc=2.24.0 swaps the engine build for a device A/B, as in the splat sample (exact x.y.z only;
+     default 2.25.0). An import map has to exist before the first module loads, so this one is
      written by a classic script. -->
 <script>
   (() => {
     const v = new URLSearchParams(location.search).get('pc');
-    const pc = /^2\.\d+\.\d+$/.test(v || '') ? v : '2.24.0';
+    const pc = /^2\.\d+\.\d+$/.test(v || '') ? v : '2.25.0';
     const map = document.createElement('script');
     map.type = 'importmap';
     map.textContent = JSON.stringify({ imports: {
