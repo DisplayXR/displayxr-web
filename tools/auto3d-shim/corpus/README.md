@@ -18,6 +18,8 @@ node run-corpus.mjs                 # all ~70 sites (~35 min at ~30 s/site; use 
 node run-corpus.mjs --group engine  # one group
 node run-corpus.mjs --only google,three-bloom
 node run-corpus.mjs --keep          # also write control/injected screenshots to results/<tag>/
+node run-corpus.mjs --sites /path/to/my-sites.json   # a site list outside this repo (absolute, or relative to this folder)
+node run-corpus.mjs --engine-watch-ms 60000          # watch engine pages for 60 s instead of 12 s
 ```
 
 `CHROME=<binary>` overrides the Chrome path (defaults as in `../test/run.mjs`). Sites run one at a
@@ -54,8 +56,9 @@ so subframes get nothing in either load.
 
 Each load gets a 30 s navigation budget (`--budget-ms`). If `load` never fires, the partial page is
 judged and the site is marked REVIEW. After load the page is watched for 6 s (plain), 12 s
-(engine) or 10 s (sdk); a site's own `"settleMs"` in `sites.json` replaces its group's (a page whose
-scene arrives late: `arrival-space`, 40 s). A terminal report (`live`, `standdown`, `guard`, `optout`)
+(engine) or 10 s (sdk); `--engine-watch-ms` changes the engine default for one run, and a site's own
+`"settleMs"` in `sites.json` replaces its group's (a page whose scene arrives late: `arrival-space`,
+40 s; a `<model-viewer>` page that streams a large GLB: set `settleMs` to 60000). A terminal report (`live`, `standdown`, `guard`, `optout`)
 ends the watch 2 s later. `flat` does not (since v0.7.9): it describes the camera the page had at that
 moment, and a page that is still loading may replace it, so the outcome is the last report of the
 window (arrival.space shows an orthographic loading camera first; the watch used to end there). Then the injected tab is reloaded three times for the **warm** sentinel cost.
@@ -63,6 +66,17 @@ Only the injected load reloads. Console errors, page errors and our log lines fr
 into separate buckets (`warmErrors`, shown as `+N` in the table) and are **not judged**. The verdict
 compares the two first loads, like for like. Repeat visits log things a first visit does not: FedCM
 "Not signed in with the identity provider" (reddit, notion, stackoverflow) and 403s (etsy).
+
+### Metered sites
+
+Some asset platforms bill the **link owner** per view: an echo3D share link counts against its
+project's credits, and a site loads five times in a run (two loads and three warm reloads). Mark such
+a site `"metered": true` in `sites.json`. It is then loaded twice (control and injected) and **not
+reloaded**, so it has no warm sentinel figure: the cold cost is recorded and not judged
+(`costNotJudged`), and everything else is judged as usual.
+
+Rule: a metered site uses a **project-owned** link only, never a third party's. Billing someone for
+running this harness is not acceptable.
 
 Both loads use `setBypassCSP(true)` and a user agent without "Headless". The real injector is
 exempt from a page's CSP, but the fake host uses `eval`, which a strict CSP or Trusted Types would
@@ -136,8 +150,11 @@ Add an entry to `sites.json`:
 ```json
 { "id": "short-unique-id", "group": "plain|engine|sdk", "url": "https://…",
   "expect": "none|convert|standdown", "engine": "three.js|playcanvas|custom",
-  "webgl": true, "sample": false, "note": "why it is in the corpus" }
+  "webgl": true, "sample": false, "settleMs": 12000, "metered": false, "note": "why it is in the corpus" }
 ```
+
+`settleMs` (optional) replaces the group's watch time; `metered` (optional) skips the warm reloads,
+see "Metered sites".
 
 - `group` decides how the site is judged; `engine`, `webgl` and `note` are for readers. The runner
   detects WebGL itself.
