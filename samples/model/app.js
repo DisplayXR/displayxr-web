@@ -5,6 +5,8 @@ import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { createInline3D } from '@displayxr/inline3d';
 import { addModel } from '@displayxr/inline3d/model';
 import { addSplat, measureSplatBounds } from '@displayxr/inline3d/splat';
+import { installCommandBar } from '@displayxr/inline3d/commands';
+import { PAGES, HOME } from '../pages.js';
 
 // Khronos DamagedHelmet (glTF-Sample-Assets, pinned commit; credit on the page and in
 // THIRD_PARTY_NOTICES.md), the same file the DisplayXR model-viewer demo bundles. Served from
@@ -344,6 +346,10 @@ document.getElementById('reset').addEventListener('click', () => {
   a.resetPose();
   b.resetPose();
 });
+
+// Voice / text commands (@displayxr/inline3d/commands) drive tile A's viewer: "rotate left 45",
+// "zoom in", "back view", "reset". "next demo" / "open the splat sample" navigate.
+installCommandBar({ target: () => a.viewer, pages: PAGES, home: HOME });
 Promise.allSettled([a.ready, mixed]).then(applyFit);
 
 Object.assign(window, { __model: a, __mixed: b, __mixedEngine: mixedEngine, __THREE: THREE }); // debug hooks, as in other samples

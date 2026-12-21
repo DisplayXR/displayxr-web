@@ -299,6 +299,14 @@
     <p class="lead">Product models and captured scenes, one call each.</p>
     <div class="grid">
 <div class="card">
+    <h2><a href="samples/earth/">Earth</a></h2>
+    <p class="shows">Shows: a globe you fly around by voice (<code>./commands</code>).</p>
+    <p>A 3D globe with its near surface on the glass. Say &ldquo;fly to Tokyo&rdquo;, &ldquo;zoom in&rdquo; or
+       &ldquo;go east&rdquo; to a voice agent such as OpenAI Skydive, or type it: the
+       <code>@displayxr/inline3d/commands</code> bar gives agents a labelled box and buttons to drive the
+       3D view. Every sample with a 3D view has one.</p>
+  </div>
+<div class="card">
     <h2><a href="samples/model/">glTF model</a></h2>
     <p class="shows">Shows: a 3D model you can turn (<code>addModel</code>), mixed with a splat.</p>
     <p>A glTF mesh as a 3D tile via <code>addModel()</code> — and, beside it, a mesh and a
@@ -455,5 +463,12 @@ if (wall.supported) wall.addImage(canvas, 'photo-sbs.png');</code></pre>
      which makes it the one place a check reaches users without shipping an updater. It is a
      no-op in every other browser and on an up-to-date one — see js/version-check.js. -->
 <script type="module" src="js/version-check.js"></script>
+<!-- Voice / text navigation (@displayxr/inline3d/commands): "open the Earth sample", "next demo",
+     "scroll down". A voice agent that operates the screen (OpenAI Skydive) types into the box. -->
+<script type="module">
+  import { installCommandBar } from './js/inline3d-commands.js';
+  import { PAGES, HOME } from './samples/pages.js';
+  installCommandBar({ pages: PAGES, home: HOME, collapsed: true, placeholder: 'e.g. open the Earth sample, scroll down' });
+</script>
 </body>
 </html>

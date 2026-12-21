@@ -9,6 +9,8 @@
 import * as THREE from 'three';
 import { createInline3D, inline3dViewRigSupported, sceneBufferSize } from '@displayxr/inline3d';
 import { EdgeFeather, displayRig, DepthCursor, raycastHitTest } from '@displayxr/inline3d/three';
+import { installCommandBar } from '@displayxr/inline3d/commands';
+import { PAGES, HOME } from '../pages.js';
 
 const canvas = document.getElementById('cube');
 const statusEl = document.getElementById('status');
@@ -59,7 +61,11 @@ cube.geometry.setAttribute('uv2', cube.geometry.attributes.uv);  // aoMap sample
 // glass and half behind — the strongest depth cue available without a floor. (It used to be
 // lifted to y=0.03 to stand ON the grid; with the grid gone that would just sit it high.)
 cube.position.set(0, 0, 0);
-scene.add(cube);
+// `posed` carries the pose the command bar asks for (rotate / tilt / zoom); the cube's own spin
+// stays inside it, so "rotate left 90" turns the spinning cube as a whole.
+const posed = new THREE.Group();
+posed.add(cube);
+scene.add(posed);
 
 // Opt-in depth-aware cursor (?cursor=depth): the pointer rises to the cube instead of being drawn
 // on the glass behind the half of it that pops out. Hit-tests the cube and, while the cube under it
@@ -117,7 +123,40 @@ function sizeToCanvas() {
 window.addEventListener('resize', sizeToCanvas);
 sizeToCanvas();
 
-function spin(dt) { cube.rotation.y += dt * 0.7; cube.rotation.x += dt * 0.25; }
+// ---- voice / text commands (@displayxr/inline3d/commands) ------------------------------------
+// The bar speaks the SDK viewers' pose surface (nudgePose / setPose / resetPose / getPose), so this
+// page hands it a tiny one of its own: eased yaw / pitch / roll in degrees and a zoom multiplier.
+const goal = { yaw: 0, pitch: 0, roll: 0, zoom: 1 };
+const now3 = { ...goal };
+let cubeSpin = true;
+const cubePose = {
+  nudgePose({ yaw = 0, pitch = 0, roll = 0, zoom = 1 } = {}) {
+    goal.yaw += yaw; goal.pitch += pitch; goal.roll += roll;
+    goal.zoom = THREE.MathUtils.clamp(goal.zoom * zoom, 0.4, 2.2);
+  },
+  setPose(p = {}) { Object.assign(goal, p); },
+  resetPose() { Object.assign(goal, { yaw: 0, pitch: 0, roll: 0, zoom: 1 }); cube.rotation.set(0, 0, 0); },
+  getPose() { return { ...goal }; },
+};
+installCommandBar({
+  target: cubePose,
+  pages: PAGES,
+  home: HOME,
+  commands: [
+    // the cube spins on its own: "stop" / "spin" switch THAT spin rather than adding a turntable
+    { match: /^(stop|pause|freeze|hold still)\b|\bstop (spinning|rotating)\b/, run: () => { cubeSpin = false; return 'cube stopped'; } },
+    { match: /^(spin|start spinning|resume|play|keep spinning)$/, run: () => { cubeSpin = true; return 'cube spinning'; } },
+  ],
+});
+const D2R = Math.PI / 180;
+
+function spin(dt) {
+  if (cubeSpin) { cube.rotation.y += dt * 0.7; cube.rotation.x += dt * 0.25; }
+  const k = 1 - Math.exp(-dt * 8);
+  for (const n of ['yaw', 'pitch', 'roll', 'zoom']) now3[n] += (goal[n] - now3[n]) * k;
+  posed.rotation.set(now3.pitch * D2R, now3.yaw * D2R, now3.roll * D2R, 'ZXY'); // the viewers' R = Rz·Rx·Ry
+  posed.scale.setScalar(now3.zoom);
+}
 
 // Per-eye edge fade. MUST be per-eye: each eye's image spans the whole window, so each needs a
 // fade on all four of ITS edges — a CSS mask on the canvas would fade only the element box's

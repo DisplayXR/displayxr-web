@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Earth — fly around the globe with voice — DisplayXR inline-3D sample</title>
+<style>
+  :root { color-scheme: dark; }
+  html,body{margin:0;background:#05070d;color:#e8ecf6;font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif}
+  .wrap{max-width:980px;margin:0 auto;padding:28px 20px 220px}
+  a{color:#8fb0ff}
+  h1{font-size:28px;margin:0 0 4px}
+  .sub{opacity:.75;margin:0 0 18px}
+  /* The woven tile: bare (no border, radius, shadow or background — woven-canvas-rules §7). The
+     viewer clears to the same colour as the page, so the 2D fallback and the 3D tile match. */
+  #globe{display:block;width:100%;aspect-ratio:16/9;margin:0 auto;touch-action:none}
+  .badge{margin:8px 0 0;font-size:13px;opacity:.75;text-align:center;min-height:1.4em}
+  .places{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:12px 0 0}
+  .places button{font:inherit;font-size:14px;color:#e8ecf6;background:#1b2340;border:1px solid #34437a;border-radius:999px;padding:5px 12px;cursor:pointer}
+  .places button:hover{background:#26315a}
+  code{background:#ffffff14;padding:1px 5px;border-radius:4px}
+  .cols{display:flex;gap:18px;flex-wrap:wrap;margin-top:26px}
+  .cols div{flex:1;min-width:240px}
+  h2{font-size:17px;margin:0 0 4px}
+  .foot{margin-top:30px;font-size:13px;opacity:.65}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Earth</h1>
+  <p class="sub">Fly around a 3D globe with your voice: say <b>“fly to Paris”</b>, <b>“zoom in”</b>,
+     <b>“go east”</b> or <b>“spin”</b> to a voice agent, or type it in the command box.</p>
+
+  <canvas id="globe" width="1600" height="900" aria-label="3D globe. Drag to turn it, scroll to zoom. Use the command box to fly somewhere."></canvas>
+  <div class="badge" id="status">initializing…</div>
+  <div class="places" id="places" aria-label="Fly to a place"></div>
+
+  <div class="cols">
+    <div>
+      <h2>Made for voice agents</h2>
+      <p>A drag on a canvas has no name, so an agent that operates the screen (OpenAI Skydive, OS voice
+         control, a computer-use model) cannot use it. The command box in the corner is
+         <code>@displayxr/inline3d/commands</code>: a labelled text box, a Run button, a status line that
+         says what happened, and labelled buttons. Every sample with a 3D view has one.</p>
+    </div>
+    <div>
+      <h2>What it understands here</h2>
+      <p><code>fly to &lt;city, country or landmark&gt;</code> · <code>fly to 48.86, 2.35</code> ·
+         <code>go north / south / east / west</code> · <code>zoom in / out</code> ·
+         <code>rotate left 45</code> · <code>spin</code> / <code>stop</code> · <code>where am I</code> ·
+         <code>clouds off</code> · <code>night lights on</code> · <code>reset</code> ·
+         <code>next demo</code> · <code>go home</code>. Press <kbd>/</kbd> to jump to the box.</p>
+    </div>
+  </div>
+
+  <p class="foot">The globe is a <code>SceneViewer</code> subject with its near surface on the glass
+     (<code>fitTo(…, { screenPlaneZ })</code>), so flying and zooming turn it under you instead of pushing
+     it out of the screen. Textures: the three.js example planet set (NASA Blue Marble / Black Marble).
+     Outside the DisplayXR Browser it is an ordinary flat globe. <a href="../../">All samples</a>.</p>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+  "@displayxr/inline3d": "../../js/inline3d.js",
+  "@displayxr/inline3d/three": "../../js/inline3d-three.js",
+  "@displayxr/inline3d/viewer": "../../js/inline3d-viewer.js",
+  "@displayxr/inline3d/commands": "../../js/inline3d-commands.js"
+} }
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
