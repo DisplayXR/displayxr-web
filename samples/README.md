@@ -9,6 +9,7 @@ repo's root [`index.html`](../index.html), published at
 
 | Sample | What it shows |
 |---|---|
+| [`earth/`](earth/) | A 3D globe you fly around **by voice**: `SceneViewer` with the near surface on the glass, plus `@displayxr/inline3d/commands`, so a screen-driving voice agent (OpenAI Skydive) can type "fly to Paris", "zoom in", "go east" or "where am I". The other 3D samples carry the same command bar (rotate, zoom, views, next demo). |
 | [`hello-cube/`](hello-cube/) | The minimum complete page: one rotating three.js cube in a woven canvas. Append `?debug` for a bring-up HUD (physical-pixel readout) and tap-to-toggle fullscreen; both are off by default. |
 | [`camera-rig/`](camera-rig/) | The **camera rig**: the page sends its own orbiting camera each frame instead of a virtual-display height. Convergence, the camera-rig depth rule (`ipdFactor` from `cameraRigComfortFactor`, the share of the comfort zone used, the comfort ceiling), the `attach` pattern, and <kbd>C</kbd> to A/B it against a display rig. |
 | [`orbit-labels/`](orbit-labels/) | The **optional depth helpers** on an ordinary three.js orbit viewer (the DamagedHelmet glTF the model sample uses): `orbitDisplayRig` (display rig at the model's glass distance, zoom in step with the camera), `onEyesMoved` (render on demand; the last render is still copied to the canvas every frame), two in-scene labels placed with `placeSceneLabel`, `suggestSceneRig` advice in the readout, and a **2D** button that morphs to the page camera's picture with `rigTransition`. |

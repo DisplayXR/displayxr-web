@@ -72,6 +72,10 @@
       "types": "./call-full.d.ts",
       "import": "./js/inline3d-call-full.js"
     },
+    "./commands": {
+      "types": "./commands.d.ts",
+      "import": "./js/inline3d-commands.js"
+    },
     "./undock": {
       "types": "./index.d.ts",
       "import": "./js/inline3d-undock.js"
@@ -92,6 +96,7 @@
     "js/inline3d.js",
     "js/inline3d-undock.js",
     "js/inline3d-install-hint.js",
+    "js/inline3d-commands.js",
     "js/inline3d-display-metrics.js",
     "js/inline3d-frame-clock.js",
     "js/inline3d-depth-budget.js",
@@ -168,6 +173,7 @@
     "camera.d.ts",
     "call.d.ts",
     "call-full.d.ts",
+    "commands.d.ts",
     "CHANGELOG.md",
     "README.md",
     "LICENSE",

@@ -7,6 +7,21 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — preview: `@displayxr/inline3d/commands`, voice and text commands for 3D pages
+
+- `installCommandBar({ target, commands, pages, home })` puts a labelled command box, a status line
+  and big labelled buttons (rotate, tilt, zoom, spin, reset, previous and next demo) on the page, so a
+  voice agent that works the screen (OpenAI Skydive, OS voice control) can drive the 3D view by typing
+  "rotate left 45", "zoom in", "back view" or "open the splat demo" and pressing Enter. `target` is
+  anything with the viewers' `nudgePose` (a `SceneViewer`, a `ModelHandle`/`SplatHandle`'s `.viewer`,
+  or a small adapter). Page commands run first, and one that returns `false` passes the command on.
+  Browser navigation is built in (back, forward, reload, scroll, fullscreen). The bar is opaque and marked
+  `data-inline3d-overlay`, following the woven-canvas rules. `handle.run(text)` is the same path for
+  tests and scripts. The parser (`parseCommand`, `splitCommands`, `matchPage`) is pure and exported.
+- New sample `samples/earth/`: a 3D globe you fly around by voice ("fly to Tokyo", "go east", "where
+  am I", "night lights on"), with its near surface on the glass. hello-cube, model, splat and
+  orbit-labels each get a command bar, and the samples landing page gets a navigation-only one.
+
 ### Changed — core: `installHint()` takes `offset` and `zIndex`, and sits below modal layers
 
 - New options `offset: { x, y }` (pixels, or any CSS length such as

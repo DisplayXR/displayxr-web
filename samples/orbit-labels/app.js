@@ -32,6 +32,8 @@ import {
   suggestSceneRig,
   settleWatch,
 } from '@displayxr/inline3d/three';
+import { installCommandBar } from '@displayxr/inline3d/commands';
+import { PAGES, HOME } from '../pages.js';
 
 // The Khronos DamagedHelmet, the same pinned asset the model sample loads.
 const GLB = new URLSearchParams(location.search).get('glb') ||
@@ -64,6 +66,40 @@ controls.target.set(0, 0, 0);
 controls.minDistance = 1.2;
 controls.maxDistance = 8;
 controls.update();
+
+// ---- voice / text commands (@displayxr/inline3d/commands) --------------------------------------
+// The bar speaks the SDK viewers' pose surface; this page orbits a camera with OrbitControls, so it
+// hands the bar a small adapter. Turning the SUBJECT left is the camera orbiting right: the object
+// yaw / pitch the bar sends become −Δazimuth / −Δpolar here, eased a step per frame, and each step
+// goes through controls.update() so the page's own 'change' path (render, labels) runs as for a drag.
+const HOME_CAM = camera.position.clone();
+const pend = { yaw: 0, pitch: 0, zoom: 0 };
+const sph = new THREE.Spherical();
+let orbitRaf = 0;
+function stepOrbit() {
+  const k = 0.18, dy = pend.yaw * k, dp = pend.pitch * k, dz = pend.zoom * k;
+  pend.yaw -= dy; pend.pitch -= dp; pend.zoom -= dz;
+  const off = camera.position.clone().sub(controls.target);
+  sph.setFromVector3(off);
+  sph.theta -= THREE.MathUtils.degToRad(dy);
+  sph.phi = THREE.MathUtils.clamp(sph.phi - THREE.MathUtils.degToRad(dp), 0.05, Math.PI - 0.05);
+  sph.radius = THREE.MathUtils.clamp(sph.radius / Math.exp(dz), controls.minDistance, controls.maxDistance);
+  camera.position.copy(controls.target).add(off.setFromSpherical(sph));
+  controls.update();
+  orbitRaf = Math.abs(pend.yaw) + Math.abs(pend.pitch) + Math.abs(pend.zoom) > 1e-3 ? requestAnimationFrame(stepOrbit) : 0;
+}
+const orbitPose = {
+  nudgePose({ yaw = 0, pitch = 0, zoom = 1 } = {}) {
+    pend.yaw += yaw; pend.pitch += pitch; pend.zoom += Math.log(zoom || 1);
+    if (!orbitRaf) orbitRaf = requestAnimationFrame(stepOrbit);
+  },
+  resetPose() { pend.yaw = pend.pitch = pend.zoom = 0; camera.position.copy(HOME_CAM); controls.target.set(0, 0, 0); controls.update(); },
+  getPose() {
+    sph.setFromVector3(camera.position.clone().sub(controls.target));
+    return { yaw: -THREE.MathUtils.radToDeg(sph.theta) + pend.yaw, pitch: 90 - THREE.MathUtils.radToDeg(sph.phi) + pend.pitch, zoom: 1, roll: 0 };
+  },
+};
+installCommandBar({ target: orbitPose, pages: PAGES, home: HOME });
 
 const model = new THREE.Group();
 scene.add(model);

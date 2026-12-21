@@ -6,6 +6,8 @@
 
 import { createInline3D } from '@displayxr/inline3d';
 import { addSplat } from '@displayxr/inline3d/splat';
+import { installCommandBar } from '@displayxr/inline3d/commands';
+import { PAGES, HOME } from '../pages.js';
 
 const canvas = document.getElementById('tile');
 const statusEl = document.getElementById('status');
@@ -45,6 +47,18 @@ function setSpin(on) {
 }
 spinBtn.addEventListener('click', () => setSpin(!spinning));
 document.getElementById('reset').addEventListener('click', () => handle?.resetPose());
+
+// Voice / text commands (@displayxr/inline3d/commands): rotate / zoom / views / reset move the
+// splat's own viewer; "spin" and "stop" drive the same turntable as the button above.
+installCommandBar({
+  target: () => handle?.viewer,
+  pages: PAGES,
+  home: HOME,
+  commands: [
+    { match: /^(spin|start (the )?turntable|turntable on|start spinning|keep spinning)$/, run: () => { setSpin(true); return 'turntable on'; } },
+    { match: /^(stop|pause|freeze)\b|\b(stop|pause) (spinning|the turntable)\b|^turntable off/, run: () => { setSpin(false); return 'turntable off'; } },
+  ],
+});
 
 // Spark reads a .sog's camera block from BYTES only, so on the Spark path a .sog is fetched
 // here and handed over as bytes. Without that the two engines would open the same file with
