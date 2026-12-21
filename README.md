@@ -207,6 +207,10 @@ flash, and releasing a poster on `handle.firstWoven`. A page that swaps content 
 carousel, a catalogue): [`docs/content-lifecycle-rules.md`](docs/content-lifecycle-rules.md).
 Three.js glue (an off-axis `EyeCamera`) in [`js/inline3d-three.js`](js/inline3d-three.js).
 
+A demo or showcase page can opt in to a small "View in 3D" chip for visitors in an ordinary browser
+with `installHint()`; it never shows inside the DisplayXR Browser and stays closed once dismissed
+([authoring guide](docs/authoring-inline-3d.md#an-install-hint-for-2d-visitors--installhint)).
+
 ## Convert to 3D (`./lift`, experimental)
 
 `lift(element)` turns an ordinary `<video>` or `<img>` into 3D in place: a playing video is

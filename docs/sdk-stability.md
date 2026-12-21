@@ -28,6 +28,10 @@ The **exported** surface of the package entry points:
     four holds. The hold length and the cap are timing, not contract.
   - `inline3DAvailable()`, `inline3dOverlaySupported()`, `inline3dOcclusionByDrawOrder()`,
     `inline3dViewRigSupported()`
+  - (unreleased) `installHint(opts?)` and its options (`position`, `text`, `href`, `onShow`,
+    `onDismiss`) and handle (`shown`, `element`, `remove`). What is frozen is the contract: opt-in,
+    shown only where `inline3DAvailable()` is false, dismissal remembered. The chip's look, copy and
+    markup are not an API.
   - the **`XRViewRigInit` descriptor**: the two `type`s and the meaning, units and ranges of every
     field. Additions to it arrive as new optional fields, never as a changed meaning for an
     existing one, and an out-of-range value is clamped by the runtime rather than rejected.

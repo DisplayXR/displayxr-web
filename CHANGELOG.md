@@ -7,6 +7,16 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — core: `installHint()`, an opt-in "View in 3D" chip for the 2D fallback
+
+- `installHint({ position, text, href, onShow, onDismiss })` puts one compact chip in a corner of a
+  page that is in its 2D fallback, linking (new tab) to `https://displayxr.org/get?from=<page URL>`.
+  It uses the same gate as `inline3DAvailable()`, so it never appears inside the DisplayXR Browser.
+  One click on its close button hides it, and the dismissal is kept in `localStorage`
+  (`dxr-install-hint-dismissed`) where storage is available. Returns `{ shown, element?, remove() }`.
+- Opt-in only: the SDK never shows it on its own. Additive to the core entry (`.`); nothing existing
+  changes. Guidance: [authoring guide](docs/authoring-inline-3d.md#an-install-hint-for-2d-visitors--installhint).
+
 ### Changed — samples load PlayCanvas 2.25.0 (samples only; no SDK change)
 
 - The splat, model, call and Shopify samples and the cursor e2e pages now load `playcanvas@2.25.0`

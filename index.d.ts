@@ -1026,6 +1026,42 @@ export interface StartInline3DResult {
  */
 export function inline3DAvailable(): boolean;
 
+/** Options for {@link installHint}. Every field is optional. */
+export interface InstallHintOptions {
+  /** Corner the chip sits in. Default `'bottom-right'`. */
+  position?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+  /** Chip label. Default `'View in 3D'`. */
+  text?: string;
+  /**
+   * Link target (opens in a new tab, `rel="noopener"`). Default
+   * `https://displayxr.org/get?from=<encodeURIComponent(location.href)>`.
+   */
+  href?: string;
+  /** Called once, right after the chip is added to the page. */
+  onShow?: () => void;
+  /** Called once when the visitor closes the chip. */
+  onDismiss?: () => void;
+}
+
+/** The return of {@link installHint}. */
+export interface InstallHintHandle {
+  /** `true` when a chip was added (2D fallback, not dismissed before). */
+  readonly shown: boolean;
+  /** The chip's root element, when shown. */
+  readonly element?: HTMLElement;
+  /** Take the chip off the page (does not record a dismissal). Safe to call more than once. */
+  remove(): void;
+}
+
+/**
+ * OPT-IN "View in 3D" chip: a compact corner link to where visitors get the browser for spatial
+ * displays. Never shown by default. Shown only when {@link inline3DAvailable} is false (the page is
+ * in its 2D fallback) — never inside the DisplayXR Browser — and only until the visitor closes it;
+ * the dismissal is remembered in `localStorage` (`'dxr-install-hint-dismissed'`) where storage is
+ * available. No modal, no animation; self-styled, keyboard accessible.
+ */
+export function installHint(opts?: InstallHintOptions): InstallHintHandle;
+
 /**
  * True when a 2D element painted ON a woven tile composites as crisp 2D over the woven 3D
  * instead of being woven — by declaration (browser#18 overlay exclusion) or automatically

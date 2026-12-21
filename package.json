@@ -91,6 +91,7 @@
     "docs/porting-three-js-apps.md",
     "js/inline3d.js",
     "js/inline3d-undock.js",
+    "js/inline3d-install-hint.js",
     "js/inline3d-display-metrics.js",
     "js/inline3d-frame-clock.js",
     "js/inline3d-depth-budget.js",
