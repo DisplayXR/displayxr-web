@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.71.0 — 2026-12-20
+
 ### Added — core: `installHint()`, an opt-in "View in 3D" chip for the 2D fallback
 
 - `installHint({ position, text, href, onShow, onDismiss })` puts one compact chip in a corner of a
