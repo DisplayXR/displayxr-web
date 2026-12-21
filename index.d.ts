@@ -1030,6 +1030,17 @@ export function inline3DAvailable(): boolean;
 export interface InstallHintOptions {
   /** Corner the chip sits in. Default `'bottom-right'`. */
   position?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+  /**
+   * Distance from the corner's two edges. A number is pixels; a string is any CSS length, e.g.
+   * `{ y: 'calc(56px + env(safe-area-inset-bottom))' }` to clear a bottom tab bar. Default 12px
+   * each. Page CSS can also set `--dxr-hint-x` / `--dxr-hint-y`, which win over this option.
+   */
+  offset?: { x?: number | string; y?: number | string };
+  /**
+   * Stacking order. Default 900: above ordinary page chrome, below typical modal and fullscreen
+   * layers. Page CSS can also set `--dxr-hint-z`, which wins over this option.
+   */
+  zIndex?: number;
   /** Chip label. Default `'View in 3D'`. */
   text?: string;
   /**

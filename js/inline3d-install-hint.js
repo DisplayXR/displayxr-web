@@ -16,6 +16,17 @@
 export const INSTALL_HINT_STORAGE_KEY = 'dxr-install-hint-dismissed';
 export const INSTALL_HINT_BASE_URL = 'https://displayxr.org/get';
 const POSITIONS = ['bottom-right', 'bottom-left', 'top-right', 'top-left'];
+// Below the usual modal / fullscreen layers (modal libraries sit around 1000-1400), above ordinary
+// page chrome. A page that needs it elsewhere passes zIndex, or sets --dxr-hint-z in CSS.
+const DEFAULT_Z = 900;
+
+// A length for the offset: a number is pixels, a string is any CSS length (e.g.
+// 'calc(56px + env(safe-area-inset-bottom))'). Anything else falls back.
+function len(v, fallback) {
+  if (typeof v === 'number' && Number.isFinite(v)) return `${v}px`;
+  if (typeof v === 'string' && v.trim() && !/[;{}]/.test(v)) return v.trim();
+  return fallback;
+}
 
 function storage() {
   try {
@@ -54,13 +65,17 @@ export function installHintHref(pageUrl) {
   return `${INSTALL_HINT_BASE_URL}?from=${encodeURIComponent(String(from || ''))}`;
 }
 
-function css(position) {
+function css(position, offset = {}, zIndex) {
   const [v, h] = position.split('-');
+  const y = len(offset.y, '12px');
+  const x = len(offset.x, '12px');
+  const z = Number.isFinite(zIndex) ? Math.round(zIndex) : DEFAULT_Z;
   return [
     'position:fixed',
-    `${v}:12px`,
-    `${h}:12px`,
-    'z-index:2147483000',
+    // Page CSS can move or re-layer the chip without options: --dxr-hint-x / -y / -z.
+    `${v}:var(--dxr-hint-y,${y})`,
+    `${h}:var(--dxr-hint-x,${x})`,
+    `z-index:var(--dxr-hint-z,${z})`,
     'display:inline-flex',
     'align-items:center',
     'gap:2px',
@@ -107,7 +122,8 @@ export function createInstallHint(opts = {}, available = () => false) {
   root.setAttribute('role', 'complementary');
   root.setAttribute('aria-label', 'Spatial display hint');
   root.setAttribute('data-dxr-install-hint', '');
-  root.style.cssText = css(position);
+  const offset = opts.offset && typeof opts.offset === 'object' ? opts.offset : {};
+  root.style.cssText = css(position, offset, opts.zIndex);
 
   const link = document.createElement('a');
   link.href = href;
