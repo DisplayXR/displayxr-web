@@ -7,6 +7,13 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Changed — samples load PlayCanvas 2.25.0 (samples only; no SDK change)
+
+- The splat, model, call and Shopify samples and the cursor e2e pages now load `playcanvas@2.25.0`
+  (was 2.24.0), and it is the recommended pin. Compared with 2.24.0 on a 3D panel and a 3D tablet:
+  same stereo, splat look, depth and frame rate. The peer range (`>=2.22.3 <3`) is unchanged, so apps pinned to an
+  earlier engine keep working. 2.25.0 also reads SOG version 3, which 2.24.0 drew smeared.
+
 ## 1.70.1 — 2026-12-16
 
 ### Fixed in `./call`: a call through a relay could freeze for a moment when its relay was renewed

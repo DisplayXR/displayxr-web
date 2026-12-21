@@ -20,7 +20,11 @@ const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
   engine release changed something the SDK depends on, the SDK detects the shape it finds (shader
   chunk text, which uniforms exist), never the version number. Pin an exact version in your app
   (no caret), because an unpinned install picks up the newest 2.x the day it ships:
-  - **`2.24.0` — recommended, and what the samples load.** Validated on a 3D panel (Windows,
+  - **`2.25.0` — recommended, and what the samples load.** Validated on a 3D panel (Windows,
+    DisplayXR Browser) and an Android 3D tablet on 2026-12-20 against 2.24.0 on the splat and model samples: every tile in
+    stereo, splat edges, softness and colours unchanged (pixel-identical splat tile with `?spin=0`),
+    same frame rate, no console errors. Its splat shader chunks are byte-identical to 2.24.0's.
+  - **`2.24.0` — the previous sample version.** Validated on a 3D panel (Windows,
     DisplayXR Browser) and an Android 3D tablet on 2026-11-10: splats in stereo through orbit, zoom,
     resize and rotation, the depth cursor riding on a splat, transmissive glTF refracting in stereo,
     no footprint warning. The unit tests run every SDK shader rewrite against its real chunks.
@@ -29,7 +33,7 @@ const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
     woven canvas; that page also had overlapping woven canvases (woven-canvas rules), which flatten
     a tile on their own. Existing apps pinned to either need no change to keep working.
 
-  To A/B engines on a device without a rebuild: `samples/splat/?pc=2.22.3` (or `2.23.3`, `2.24.0`) swaps the
+  To A/B engines on a device without a rebuild: `samples/splat/?pc=2.22.3` (or `2.23.3`, `2.24.0`, `2.25.0`; `samples/model/` takes it too) swaps the
   engine build, and `&viewPath=cameras` renders each eye with its own camera instead of one camera
   with N `RenderView`s (`playcanvasViewPath: 'cameras'` on `addSplat`). Stereo on `cameras` but not
   on the default path points at the engine's per-view path; flat on both points at the page.
