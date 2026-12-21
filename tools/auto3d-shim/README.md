@@ -1609,6 +1609,8 @@ dev build only.
 | `scaleSamples` / `scaleSpread` / `scaleMaxWaitMs` | 3 / 0.1 / 8000 | the rig's scale is decided once per activation: from this many consistent estimates within this spread, on a quiet page, or after this long (v0.7.11) |
 | `scaleLoadMaxMs` | 45000 | v0.8.3: with no real estimate yet, on a loading page or with nothing in view, the wait before the fallback scale |
 | `openSceneConvM` | 2 | `'fixed'`: the focus distance in front of the page camera, in scene units read as metres |
+| `follow` / `followTravel` / `followMs` / `followLostMs` | true / 1 / 1200 / 700 | `'fixed'`: the focus and the scale go to a character the camera follows (v0.9.10); see [A camera that follows a character](#a-camera-that-follows-a-character-v0910) |
+| `shareFrame` | false | three: both eyes under one `info.render.frame` on every page, not only with Spark (test only; v0.9.10) |
 | `openSceneRealDepth` | 0.5 | `'fixed'`: the camera-rig depth that means the viewer's real IPD (`ipdFactor` 1); less scales it down linearly |
 | `convRoomPercentile` | 0.7 | `'percentile'`: the percentile of the in-view apparent-size-weighted depths; `'fixed'`: only the scale-sanity note |
 
@@ -2644,6 +2646,55 @@ built by `compileAsync()` before the page's first `render()`) and `-raw` (`?raw=
 right = left shifted by the fake's parallax. Controls: `-raw-ctl` (`gpuClearFix: false`: the right eye's quad clears
 the whole canvas and wipes the left eye) and `-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no
 `getForRender` to wrap: flat with the v0.9.7 reason, nothing converted).
+
+### A camera that follows a character (v0.9.10)
+
+`swingverse.app`, a third-person game in a city, on the panel with 0.9.9: the buildings look flat, and the character is
+uncomfortable to look at from some angles. The page is an open scene (the camera stands inside a world), so the focus was
+2 units ahead at real scale. Measured over a run of walking, sprinting, turning and swinging, the character stays 5.4 to
+8 units from the camera, near the middle of the frame: always well behind the glass, with almost no depth in the scene.
+
+In an **open scene only**, the shim now looks for what the camera follows (`followTick`): a compact thing that keeps its
+place near the middle of the frame, at about the same distance, while the camera travels `followTravel` x that distance.
+Something that just stands in the world leaves the frame or changes distance before that. An animated figure wins over
+anything else, then the largest in the picture. Left out: what the camera carries (its children: a weapon, a cockpit),
+instanced crowds, and what is drawn over everything (`depthTest` off). three.js only so far (`followItems`).
+
+- The **focus** is on the followed thing, every frame.
+- The **scale** is the one a page target at that distance gets. It is taken once, and again only if the distance stays
+  more than 1.6 x away from it for `convRetakeMs`.
+- Both glide in over `followMs`, and back to the fixed 2 units at real scale once it has been gone (hidden, removed, out
+  of frame) for `followLostMs`.
+
+The near guard still applies. Content far beyond the character still looks fairly flat: past a few times the focus
+distance, all of it sits near the depth limit. The same run on `swingverse.app`: "Rook" picked up half a second into
+the first move, then held to the end. **Not yet seen on the panel.**
+
+Harness cases (`three-follow.html`): `follow-skinned`, `follow-mesh`, `follow-off` (A/B), and what must not be followed:
+`follow-none`, `follow-weapon`, `follow-skyline`.
+
+### A page that uploads its own camera (v0.9.10)
+
+The other half of "the buildings look flat" on `swingverse.app`, and the larger one: the buildings were drawn with the
+left eye's camera in **both** eyes, so they had no depth at all whatever the focus. Only the character, the sky and a few
+effects were in 3D. The page puts its camera in a uniform buffer of its own, filled in `onBeforeRender` when
+`renderer.info.render.frame` has moved. The shim gave both eyes the same frame number (for Spark, which sorts its splats
+once per number), so the second eye never got its camera.
+
+Each eye's render now keeps its own number, as two `render()` calls of the page would. Both eyes share one only where
+the scene holds a Spark renderer (`hasSpark`). `WebGPURenderer` pages are unchanged: one of them went blank
+without the shared number (v0.8.3). `shareFrame: true` is the old rule (harness A/B). What three itself does
+once per number (geometry checks, skeletons, video textures, uniform groups) is done per eye.
+
+Harness cases (`three-own-camera.html`): `own-camera`, `own-camera-shared` (the old rule: one camera for both eyes).
+
+**Black after a second conversion** (the panel, 3 of 14 runs, always the first game after loading). The browser
+withheld the canvas while page elements covered it, the shim went back to 2D, and when the canvas was uncovered it
+converted again. Re-enabling redraws the page's last mono frame (`wake`, meant for pages that draw on demand), and
+that redraw had no `opsFreed` guard: the page had resized its targets in the meantime, three brought the freed
+`DepthTexture` back at its old size, and every blit into the resized target failed ("Framebuffer is incomplete:
+Attachments are not all the same size"), the scene black for seconds. Same fault as the replay's in v0.9.9, on the
+other path. `wake` now skips a frame whose passes sample a freed target: the page's own next frame is the repaint.
 
 ### A chain that starts, or is resized, while converted (v0.9.9)
 
