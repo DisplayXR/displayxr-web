@@ -32,6 +32,7 @@
 import { undock, undockAvailable, undockUrl, tileScreenRect, setUndockLayerResolver } from './inline3d-undock.js';
 export { undock, undockAvailable, undockUrl, tileScreenRect };
 import { setSessionViewerEase } from './inline3d-viewer-ease.js';
+import { createInstallHint } from './inline3d-install-hint.js';
 import { drawSamePicture } from './inline3d-same-picture.js';
 import { isAndroid } from './inline3d-platform.js';
 import { createFrameClock } from './inline3d-frame-clock.js';
@@ -337,6 +338,15 @@ function noteAutomaticOcclusion() {
  */
 export function inline3DAvailable() {
   return hasWebXR() && hasLayer();
+}
+
+/**
+ * Opt-in "View in 3D" chip for the 2D fallback (./inline3d-install-hint.js). Shown only where
+ * inline3DAvailable() is false — never inside the DisplayXR Browser — and only until the visitor
+ * closes it. Never shown by default.
+ */
+export function installHint(opts = {}) {
+  return createInstallHint(opts, inline3DAvailable);
 }
 
 /**

@@ -1830,6 +1830,28 @@ start().catch((err) => {
 });
 ```
 
+### An install hint for 2D visitors — `installHint()`
+
+A page made for spatial-display owners (a demo, a showcase app) can tell a visitor who arrived in an
+ordinary browser where to see it in 3D. `installHint()` adds one compact "View in 3D" chip in a
+corner, linking to the install page in a new tab:
+
+```js
+import { installHint } from '@displayxr/inline3d';
+installHint({ position: 'bottom-right' }); // 'bottom-left' | 'top-right' | 'top-left'
+```
+
+- It shows **only** when `inline3DAvailable()` is false, so never inside the DisplayXR Browser.
+- One click on its close button hides it for good on this site (`localStorage`,
+  `dxr-install-hint-dismissed`; where storage is blocked, for this page view).
+- It is a small corner chip: no modal, no animation, its own styling, readable on light and dark
+  pages, keyboard reachable, with an `aria-label`.
+- Options: `position`, `text`, `href` (default `https://displayxr.org/get?from=<this page>`),
+  `onShow`, `onDismiss`. It returns `{ shown, element, remove() }`.
+
+It is off unless you call it. Use it on pages built for spatial-display owners; leave it off pages
+where 3D is a bonus, where a visitor in 2D already has everything the page is for.
+
 ## Knowing when nobody is tracked
 
 A glasses-free display only shows 3D to a viewer it can **see**. The page can know whether it
