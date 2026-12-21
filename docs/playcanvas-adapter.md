@@ -21,7 +21,7 @@ const h = addSplat(wall, canvas, bytesOrUrl);   // same handle as Spark
   chunk text, which uniforms exist), never the version number. Pin an exact version in your app
   (no caret), because an unpinned install picks up the newest 2.x the day it ships:
   - **`2.25.0` — recommended, and what the samples load.** Validated on a 3D panel (Windows,
-    DisplayXR Browser) on 2026-12-20 against 2.24.0 on the splat and model samples: every tile in
+    DisplayXR Browser) and an Android 3D tablet on 2026-12-20 against 2.24.0 on the splat and model samples: every tile in
     stereo, splat edges, softness and colours unchanged (pixel-identical splat tile with `?spin=0`),
     same frame rate, no console errors. Its splat shader chunks are byte-identical to 2.24.0's.
   - **`2.24.0` — the previous sample version.** Validated on a 3D panel (Windows,
