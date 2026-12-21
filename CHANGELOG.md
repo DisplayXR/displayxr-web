@@ -7,6 +7,15 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Changed — core: `installHint()` takes `offset` and `zIndex`, and sits below modal layers
+
+- New options `offset: { x, y }` (pixels, or any CSS length such as
+  `'calc(56px + env(safe-area-inset-bottom))'`) and `zIndex`. Page CSS can set `--dxr-hint-x`,
+  `--dxr-hint-y` and `--dxr-hint-z` instead (they win over the options), for example under a
+  breakpoint.
+- The default stacking order is now 900 (was the top of the page): the chip stays above ordinary page
+  chrome and below typical modal sheets and fullscreen viewers. Additive; nothing else changes.
+
 ## 1.71.0 — 2026-12-20
 
 ### Added — core: `installHint()`, an opt-in "View in 3D" chip for the 2D fallback

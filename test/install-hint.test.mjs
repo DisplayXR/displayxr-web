@@ -104,7 +104,7 @@ test('install hint: shown in the 2D fallback, bottom-right by default, a link th
     const [chip] = chips(body);
     assert.ok(chip);
     assert.equal(h.element, chip);
-    assert.match(chip.style.cssText, /position:fixed;bottom:12px;right:12px/);
+    assert.match(chip.style.cssText, /position:fixed;bottom:var\(--dxr-hint-y,12px\);right:var\(--dxr-hint-x,12px\);z-index:var\(--dxr-hint-z,900\)/);
     assert.doesNotMatch(chip.style.cssText, /animation|transition/);
     const [link, close] = chip.children;
     assert.equal(link.tagName, 'A');
@@ -133,10 +133,10 @@ test('install hint: href carries from=<encoded page URL>; href, text and positio
     const o = installHint({ href: 'https://example.org/get', text: 'See it in 3D', position: 'top-left' });
     assert.equal(o.element.children[0].href, 'https://example.org/get');
     assert.equal(o.element.children[0].textContent, 'See it in 3D');
-    assert.match(o.element.style.cssText, /top:12px;left:12px/);
+    assert.match(o.element.style.cssText, /top:var\(--dxr-hint-y,12px\);left:var\(--dxr-hint-x,12px\)/);
     o.remove();
     const bad = installHint({ position: 'middle' });
-    assert.match(bad.element.style.cssText, /bottom:12px;right:12px/, 'unknown position falls back to the default');
+    assert.match(bad.element.style.cssText, /bottom:var\(--dxr-hint-y,12px\);right:var\(--dxr-hint-x,12px\)/, 'unknown position falls back to the default');
     bad.remove();
     assert.equal(chips(body).length, 0);
   } finally {
@@ -181,6 +181,28 @@ test('install hint: throwing storage is tolerated (shown, and close still works 
     assert.equal(h.shown, true);
     h.element.children[1].click();
     assert.equal(chips(body).length, 0);
+  } finally {
+    restore();
+  }
+});
+
+test('install hint: offset and zIndex reach the style; bad values fall back', () => {
+  const { body } = installPage();
+  try {
+    installHint({ position: 'bottom-left', offset: { x: 20, y: 'calc(56px + env(safe-area-inset-bottom))' }, zIndex: 40 });
+    const css = chips(body)[0].style.cssText;
+    assert.match(css, /bottom:var\(--dxr-hint-y,calc\(56px \+ env\(safe-area-inset-bottom\)\)\)/);
+    assert.match(css, /left:var\(--dxr-hint-x,20px\)/);
+    assert.match(css, /z-index:var\(--dxr-hint-z,40\)/);
+  } finally {
+    restore();
+  }
+  const page = installPage();
+  try {
+    installHint({ offset: { x: 'x;color:red', y: NaN }, zIndex: 'high' });
+    const css = chips(page.body)[0].style.cssText;
+    assert.match(css, /bottom:var\(--dxr-hint-y,12px\);right:var\(--dxr-hint-x,12px\);z-index:var\(--dxr-hint-z,900\)/);
+    assert.doesNotMatch(css, /color:red/);
   } finally {
     restore();
   }

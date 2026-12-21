@@ -1846,8 +1846,11 @@ installHint({ position: 'bottom-right' }); // 'bottom-left' | 'top-right' | 'top
   `dxr-install-hint-dismissed`; where storage is blocked, for this page view).
 - It is a small corner chip: no modal, no animation, its own styling, readable on light and dark
   pages, keyboard reachable, with an `aria-label`.
-- Options: `position`, `text`, `href` (default `https://displayxr.org/get?from=<this page>`),
-  `onShow`, `onDismiss`. It returns `{ shown, element, remove() }`.
+- Options: `position`, `offset` (`{ x, y }`, pixels or any CSS length; default 12px), `zIndex`
+  (default 900, below typical modal and fullscreen layers), `text`, `href` (default
+  `https://displayxr.org/get?from=<this page>`), `onShow`, `onDismiss`. Page CSS can also set
+  `--dxr-hint-x`, `--dxr-hint-y` and `--dxr-hint-z` (they win over the options), e.g. to raise the
+  chip above a phone tab bar only below a breakpoint. It returns `{ shown, element, remove() }`.
 
 It is off unless you call it. Use it on pages built for spatial-display owners; leave it off pages
 where 3D is a bonus, where a visitor in 2D already has everything the page is for.
