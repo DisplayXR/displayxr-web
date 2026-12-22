@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.72.0 — 2026-12-21
+
 ### Changed — core: `installHint()` takes `offset` and `zIndex`, and sits below modal layers
 
 - New options `offset: { x, y }` (pixels, or any CSS length such as
