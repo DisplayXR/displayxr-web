@@ -91,6 +91,17 @@ const TILE_OPTS = { virtualDisplayHeight: 0.16, idleSpin: 12, feather: 24, rende
 // its face-on width.
 const SPLAT_H = 0.7;
 const GAP = 0.25;
+// Where the pair sits in depth. It turns about the union's centre, so what matters is the depth
+// it SWEEPS, not its face-on depth: put the glass a third of the way into that sweep, so about a
+// third of the pair comes out of the screen at any angle (docs/making-3d-look-right.md, rule 1).
+// The old default, the centre on the glass, put half of it in front whenever the pair turned
+// side-on, and that ghosted on a panel. `?plane=centre` brings the old placement back for a
+// side-by-side comparison.
+function pairFitOpts(u) {
+  if (pageParams.get('plane') === 'centre') return undefined;
+  const r = Math.hypot(u.extent[0], u.extent[2]) / 2;
+  return { screenPlaneZ: u.center[2] + r / 3 };
+}
 const tileB = document.getElementById('tileB');
 
 const { handle: b, ready: mixed } = mixedEngine === 'playcanvas' ? mixedPlayCanvas() : mixedSpark();
@@ -172,7 +183,7 @@ function mixedPlayCanvas() {
     // TWO SUBJECTS, ONE FRAME: re-fit to the union of both boxes, as the Spark path does.
     const union = unionBox(splatBox, meshBox);
     h.union = union;
-    h.viewer.fitTo(union.center, union.extent);
+    h.viewer.fitTo(union.center, union.extent, pairFitOpts(union));
     return h.mesh.numSplats;
   });
   return { handle: h, engine: 'playcanvas', ready };
@@ -219,7 +230,7 @@ function mixedSpark() {
       };
       const union = unionBox(mesh, splatBox);
       h.union = union;
-      h.viewer.fitTo(union.center, union.extent);
+      h.viewer.fitTo(union.center, union.extent, pairFitOpts(union));
     }
     return splat.numSplats;
   });
@@ -282,7 +293,7 @@ let swept = true;
 
 const refit = (h) => {
   const bounds = h === b && b.union ? b.union : h.frame;
-  if (bounds) h.viewer.fitTo(bounds.center, bounds.extent);
+  if (bounds) h.viewer.fitTo(bounds.center, bounds.extent, h === b && b.union ? pairFitOpts(b.union) : undefined);
 };
 
 const applyFit = () => {
