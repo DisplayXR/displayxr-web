@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `/splat`: Space typed in a text field is no longer swallowed
+
+- With the pointer resting on a splat window, Space reset the focus even while the user was
+  typing in an input, textarea, select or contenteditable element, and the space was lost. The key is
+  now left alone there. Space still resets the focus everywhere else.
+
 ## 1.72.0 — 2026-12-21
 
 ### Changed — core: `installHint()` takes `offset` and `zIndex`, and sits below modal layers

@@ -126,11 +126,21 @@ export function canvasNdc(canvas, clientX, clientY) {
 }
 
 /**
+ * Is the user typing? True when the key event started in a form field or contenteditable text.
+ * `composedPath()` sees a field inside an open shadow root, where `target` is only its host.
+ */
+function isTyping(e) {
+  const t = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+  return !!t && (/^(INPUT|TEXTAREA|SELECT)$/i.test(t.tagName || '') || t.isContentEditable === true);
+}
+
+/**
  * The two focus gestures: double-click focuses what was clicked, Space goes back to the resolved
  * focus.
  *
  * Space is scoped to THIS window: a page with four splat tiles must not have one key reset all
- * four. Hover OR keyboard focus, so it works with a pointer and with a keyboard.
+ * four. Hover OR keyboard focus, so it works with a pointer and with a keyboard. A space typed
+ * into a text field stays a space, also while the pointer rests on the window.
  *
  * @param {HTMLCanvasElement} canvas
  * @param {object} h
@@ -154,6 +164,7 @@ export function bindFocusGestures(canvas, { onDoubleClick, onReset }) {
   const onKeyDown = (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
     if (!hovering && document.activeElement !== canvas) return;
+    if (e.target !== canvas && isTyping(e)) return;
     e.preventDefault();
     onReset();
   };
