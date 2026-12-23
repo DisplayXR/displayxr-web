@@ -98,7 +98,9 @@ async function stats(request, env) {
   if (!m || !(await verifyOidc(m[1], env))) return new Response('unauthorized', { status: 401, headers });
   const asked = Number(new URL(request.url).searchParams.get('days'));
   const days = Number.isInteger(asked) && asked > 0 ? Math.min(asked, 400) : 90;
-  const since = utcDay(Date.now() - (days - 1) * 86400000);
+  const from = utcDay(Date.now() - (days - 1) * 86400000);
+  // First full day of counting: readers average over days since then.
+  const since = env.COUNT_START > from ? env.COUNT_START : from;
   const { results } = await env.DB.prepare(
     'SELECT day, country, platform, n FROM active_browsers WHERE day >= ?1 ORDER BY day, country, platform',
   ).bind(since).all();
