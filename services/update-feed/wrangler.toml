@@ -1,0 +1,26 @@
+# See README.md. Nothing secret in here.
+name = "displayxr-update-feed"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+account_id = "ee1192962dfd260c76dd37d7b97d90c8"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "feed.displayxr.org", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "displayxr-usage"
+database_id = "0aa083eb-4c0d-404c-a82e-2abf89ee98a2"
+
+[vars]
+FEED_URL = "https://updates.displayxr.org/feed.json"
+START_PAGE_ORIGIN = "https://displayxr.github.io"
+COUNT_START = "2026-12-24"   # first full UTC day of counting
+# Who may read /stats: the production deployment of displayxr.org, by its Vercel OIDC token.
+OIDC_ISS = "https://oidc.vercel.com/dfattals-projects"
+OIDC_AUD = "https://vercel.com/dfattals-projects"
+OIDC_SUB = "owner:dfattals-projects:project:displayxr-website:environment:production"
+
+# Request logs would hold IP addresses. Keep them off.
+[observability]
+enabled = false
