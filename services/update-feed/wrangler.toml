@@ -1,0 +1,20 @@
+# See README.md. Nothing secret in here.
+name = "displayxr-update-feed"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+account_id = "ee1192962dfd260c76dd37d7b97d90c8"
+workers_dev = true   # the test address; feed.displayxr.org is added when the privacy page is live
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "displayxr-usage"
+database_id = "0aa083eb-4c0d-404c-a82e-2abf89ee98a2"
+
+[vars]
+FEED_URL = "https://updates.displayxr.org/feed.json"
+START_PAGE_ORIGIN = "https://displayxr.github.io"
+
+# Request logs would hold IP addresses. Keep them off.
+[observability]
+enabled = false

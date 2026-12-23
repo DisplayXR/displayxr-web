@@ -69,8 +69,19 @@
 // `latest` ONLY for windows or an unknown platform (browser-pvt docs/auto-update-design.md
 // §1 "Migration" step 2). Linux updates through apt, so its banner says so.
 
-const FEED_URL = 'https://updates.displayxr.org/feed.json';
+// ── THE DAILY COUNT ──────────────────────────────────────────────────────────────────────
+//
+// feed.displayxr.org returns the same feed (services/update-feed) and keeps one number per day,
+// country and operating system. The first successful check of a UTC day says so with
+// `?first=1`; this page remembers the day, so no identifier is needed. It is described on
+// https://displayxr.org/privacy. When that address does not answer, the feed is read from
+// updates.displayxr.org as before, and nothing is counted.
+
+const FEED_URL = 'https://feed.displayxr.org/feed.json';
+const FALLBACK_FEED_URL = 'https://updates.displayxr.org/feed.json';
+const FEED_TIMEOUT_MS = 5000;
 const DISMISS_KEY = 'dxr-update-dismissed';
+const COUNTED_DAY_KEY = 'dxr-update-counted-day';
 /** The UA-CH brand the browser reports its DisplayXR release under (browser-pvt 0245). */
 export const DISPLAYXR_BRAND = 'DisplayXR Browser';
 /**
@@ -243,6 +254,43 @@ export async function runningChromiumVersion() {
   return v ? v.chromium : null;
 }
 
+/** Is this the first check of the UTC day? False when that cannot be remembered, or in a test run. */
+function firstCheckToday(day) {
+  if (typeof navigator !== 'undefined' && navigator.webdriver) return false;
+  try {
+    return window.localStorage.getItem(COUNTED_DAY_KEY) !== day;
+  } catch {
+    return false; // storage blocked: every page load would look like the first
+  }
+}
+
+async function readJson(url) {
+  const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/** The feed, or null when no address answers. Exported for the tests. */
+export async function readFeed(feedUrl = FEED_URL, now = Date.now()) {
+  // A caller's own feed address is read as it is: no count, no second address.
+  if (feedUrl !== FEED_URL) return readJson(feedUrl).catch(() => null);
+  const day = new Date(now).toISOString().slice(0, 10);
+  const first = firstCheckToday(day);
+  try {
+    const feed = await readJson(first ? `${FEED_URL}?first=1` : FEED_URL);
+    if (first) {
+      try {
+        window.localStorage.setItem(COUNTED_DAY_KEY, day);
+      } catch {
+        /* storage full */
+      }
+    }
+    return feed;
+  } catch {
+    return readJson(FALLBACK_FEED_URL).catch(() => null);
+  }
+}
+
 function dismissed(key) {
   try {
     return window.localStorage.getItem(DISMISS_KEY) === key;
@@ -306,14 +354,8 @@ export async function checkForUpdate({ feedUrl = FEED_URL, version } = {}) {
   // `version` may be a Chromium string (the original override) or a runningVersions() object.
   const running = version ?? (await runningVersions());
   if (!running) return null; // version not knowable exactly ⇒ say nothing
-  let feed;
-  try {
-    const res = await fetch(feedUrl, { cache: 'no-cache' });
-    if (!res.ok) return null;
-    feed = await res.json();
-  } catch {
-    return null; // offline, blocked, malformed
-  }
+  const feed = await readFeed(feedUrl);
+  if (!feed) return null; // offline, blocked, malformed
   const info = evaluate(feed, running);
   if (!info || dismissed(info.dismissKey)) return null;
   if (document.body) render(info);
