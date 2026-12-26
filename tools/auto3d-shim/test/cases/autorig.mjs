@@ -97,6 +97,20 @@ export default function cases({ P, NEW }) {
       { fovDeg: 30, verdict: { object: true, like: true }, glass: 'display', stage: '2 left out as stage \\(0 of them other', front: true, lines: 1, store: true }),
     rigCase('rig-object-still', 'the same, no autoRotate (nothing moves): still a simple object', TT + '?still=1', 'display', 'a simple object', { fovDeg: 30, verdict: { object: true, like: true }, glass: 'display' }),
     rigCase('rig-object-late', 'the same, the subject added 1.5 s after load: decided after it arrives', TT + '?late=1500', 'display', 'a simple object', { fovDeg: 30, verdict: { object: true, like: true }, glass: 'display', ms: 14000 }),
+    // A model that takes longer than the test waits (T.settleMaxMs 8 s; v0.9.11, panel 2026-12-26: three.js's glTF
+    // example on a slow host). The empty stage gets the camera rig; the model, when it comes, the display rig.
+    (() => {
+      const c = rigCase('rig-object-late-12s', 'the subject added 12 s after load, after the verdict on an empty stage: tested when it appears -> display rig', TT + '?late=12000', 'display', 'a simple object',
+        { fovDeg: 30, verdict: { object: true, like: true }, glass: 'display', ms: 24000, lines: 2, // (the switch is a morph, pushed in camera form until it ends)
+          until: 'R.rigScale && R.glass && S.rigMode === "display" && window.__fakeXR.lastRig && window.__fakeXR.lastRig.type === "display"' });
+      const check = c.check;
+      c.check = (r, t) => {
+        check(r, t);
+        const tests = r.log.filter((l) => /object test: /.test(l)).map((l) => l.replace(/^.*object test: /, '').slice(0, 60));
+        t('empty scene, then the model, then an object', tests.length === 3 && /nothing in the scene yet/.test(tests[0]) && /a model appeared/.test(tests[1]) && /a simple object/.test(tests[2]), tests.join(' | '));
+      };
+      return c;
+    })(),
     // Not certain: the camera rig, with the core focus.
     rigCase('rig-hotspot', 'product viewer with a DOM hotspot that follows a 3D point: camera rig, core focus', TT + '?hotspot=1', 'camera', 'follow the 3D scene',
       { fovDeg: 30, glass: 'camera', overlay: true, labels: true, until: 'R.rigScale && R.overlayTracked && S.rigMode === "camera" && R.glass && R.glass.labels && Math.abs(R.glass.focus - 1) > 0.005', ms: 16000 }),
