@@ -5,13 +5,14 @@
 //
 // Status per version (a patch "no-ops" only where the engine fixed the thing natively):
 //   footprint (gsplatCornerVS)     2.22.3 rewritten · 2.23.3 / 2.24.0 native (per-axis focal upstream)
+//   unused helper (gsplatPackingPS) resolveCodebook removed (Chromium 160 rejects its array parameter)
 //   quad extent (gsplatCommonVS)   rewritten on all three
 //   stereo grab UV (refraction)    rewritten on all three; uScreenSize (2.22) vs screen_size (2.23+)
 //   effect hooks (gsplatModify*)   the engine's default signatures = the ones the SDK generates
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { patchGsplatFootprint, installGsplatFootprint } from '../js/inline3d-splat-playcanvas.js';
+import { patchGsplatFootprint, installGsplatFootprint, dropUnusedCodebookHelper } from '../js/inline3d-splat-playcanvas.js';
 import { patchPlayCanvasQuadExtent } from '../js/inline3d-splat-perf.js';
 import { stereoRefractionSource } from '../js/inline3d-pc-look.js';
 import { composeModifier, EFFECTS } from '../js/inline3d-splat-effects.js';
@@ -19,6 +20,33 @@ import { composeModifier, EFFECTS } from '../js/inline3d-splat-effects.js';
 const VERSIONS = ['2.22.3', '2.23.3', '2.24.0', '2.24.4', '2.25.0'];
 const chunk = (v, name) => readFileSync(new URL(`./playcanvas-chunks/${v}/${name}.glsl`, import.meta.url), 'utf8');
 const FIXED_UPSTREAM = new Set(['2.23.3', '2.24.0', '2.24.4', '2.25.0']); // gsplatCornerVS takes the focal length per axis
+
+// ANGLE's OpenGL backend in Chromium 160 rejects any function parameter that is an array longer than
+// the sampler limit (16), whatever its type: angle 51fdd109746b.
+const LONG_ARRAY_PARAM = /\b(?:float|u?int|[iu]?vec\d|mat\d)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*[,)]/g;
+const tooLong = (src) => [...src.matchAll(LONG_ARRAY_PARAM)].filter((m) => Number(m[2]) > 16).map((m) => m[1]);
+
+for (const v of VERSIONS) {
+  test(`playcanvas@${v}: no array parameter over the sampler limit is left (Chromium 160)`, () => {
+    const src = chunk(v, 'gsplatPackingPS');
+    const store = new Map([['gsplatPackingPS', src], ['other', 'void main(void) {}']]);
+    if (tooLong(src).length) assert.equal(dropUnusedCodebookHelper(store), true);
+    const out = store.get('gsplatPackingPS');
+    assert.deepEqual(tooLong(out), []);
+    for (const fn of ['pack8888', 'pack101010', 'pack111110', 'unpack8888', 'unpack101010', 'unpack111110']) {
+      if (src.includes(`${fn}(`)) assert.ok(out.includes(`${fn}(`), `${fn} kept`);
+    }
+    assert.equal(dropUnusedCodebookHelper(store), false, 'idempotent');
+  });
+}
+
+test('the codebook helper stays when an engine uses it, and a missing chunk is fine', () => {
+  const src = chunk('2.25.0', 'gsplatPackingPS');
+  const used = new Map([['gsplatPackingPS', src], ['gsplatSogVS', 'vec3 s = resolveCodebook(a, b);']]);
+  assert.equal(dropUnusedCodebookHelper(used), false);
+  assert.equal(used.get('gsplatPackingPS'), src);
+  assert.equal(dropUnusedCodebookHelper(new Map()), false);
+});
 
 for (const v of VERSIONS) {
   test(`playcanvas@${v}: footprint — rewritten where the engine has the bug, native where it does not`, () => {
