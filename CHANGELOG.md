@@ -7,6 +7,13 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `/splat`, `/model`: PlayCanvas splats are no longer blurred or black on Chromium 160 (Android, Linux)
+
+- Chromium 160's OpenGL shader compiler rejects a helper in the engine's splat shader that nothing
+  uses, because it takes a long array as a parameter. The splat was then spread over the whole tile
+  or not drawn. The SDK now removes the helper before the shader compiles. Pictures are unchanged
+  everywhere else.
+
 ### Fixed — `/splat`: Space typed in a text field is no longer swallowed
 
 - With the pointer resting on a splat window, Space reset the focus even while the user was

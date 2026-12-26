@@ -646,6 +646,29 @@ let warnedFootprint = false;
 let warnedQuadExtent = false;
 
 /**
+ * Drop an unused helper that Chromium 160 cannot compile. The engine's `gsplatPackingPS` chunk
+ * carries `resolveCodebook(vec3 s, vec4 codebook[64])`, which nothing calls. ANGLE's OpenGL
+ * backend (Android, Linux) gained a sampler-count check in 51fdd109746b that counts ANY array
+ * parameter, samplers or not, so 64 > 16 fails the whole shader ("'codebook' : sampler count is
+ * above the per-stage limit") and splats draw as a blur over the tile, or not at all. Removed only
+ * when no other chunk mentions it, so an engine that starts to use it keeps it.
+ *
+ * @param {Iterable<[string,string]> & {get:Function,set:Function}} chunks the engine's GLSL store
+ * @returns {boolean} whether the chunk was rewritten
+ */
+export function dropUnusedCodebookHelper(chunks) {
+  const src = chunks?.get?.('gsplatPackingPS');
+  if (typeof src !== 'string') return false;
+  const out = src.replace(/vec3\s+resolveCodebook\s*\([^)]*\)\s*\{[^{}]*\}/, '');
+  if (out === src || out.includes('resolveCodebook')) return false;
+  for (const [name, code] of chunks) {
+    if (name !== 'gsplatPackingPS' && typeof code === 'string' && code.includes('resolveCodebook')) return false;
+  }
+  chunks.set('gsplatPackingPS', out);
+  return true;
+}
+
+/**
  * Apply patchGsplatFootprint to the engine's GLSL chunk store (anything with get/set): rewrite the
  * chunk on an engine that has the bug (≤ 2.22), leave it alone on one that fixed it (≥ 2.23,
  * `native`), and warn once only when neither shape is there. Feature-detected on the chunk text,
@@ -1698,7 +1721,10 @@ export class PlayCanvasSplatViewer {
     // after it; before any gsplat material compiles.
     // ./model passes patchSplats:false: its subject is a mesh, and a page adding a splat under
     // handle.engine.root on a model tile gets the engine's stock footprint (documented).
-    const chunks = patchSplats ? pc.ShaderChunks.get(device, pc.SHADERLANGUAGE_GLSL) : null;
+    const glsl = pc.ShaderChunks.get(device, pc.SHADERLANGUAGE_GLSL);
+    // Every tile, ./model included: without it a splat does not compile at all on Chromium 160.
+    dropUnusedCodebookHelper(glsl);
+    const chunks = patchSplats ? glsl : null;
     const corner = chunks ? installGsplatFootprint(chunks) : { ok: false, skipped: true };
     this.footprintPatched = corner.ok;
     if (chunks && perf?.quadExtent) {
