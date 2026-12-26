@@ -418,6 +418,17 @@ export function meshesOfPlayCanvasEntity(entity) {
   return out;
 }
 
+// PlayCanvas's dataType constants for the integer types glTF allows a normalized position in
+// (KHR_mesh_quantization): TYPE_INT8, TYPE_UINT8, TYPE_INT16, TYPE_UINT16, and their full scale.
+const NORMALIZED_SCALE = Object.freeze([127, 255, 32767, 65535]);
+
+/** getPositions() returns the stored integers of a quantized mesh; the shader sees them / full scale. */
+function unpackNormalized(mesh, out) {
+  const e = mesh.vertexBuffer?.format?.elements?.find((el) => el.name === 'POSITION');
+  const scale = e && e.normalize ? NORMALIZED_SCALE[e.dataType] : 0;
+  if (scale) for (let i = 0; i < out.length; i++) out[i] = Math.max(out[i] / scale, -1);
+}
+
 function trianglesOfMeshInstance(mi) {
   const mesh = mi && mi.mesh;
   if (!mesh || typeof mesh.getPositions !== 'function') return null;
@@ -427,6 +438,7 @@ function trianglesOfMeshInstance(mi) {
   if (!nv) return null;
   const local = new Float32Array(nv * 3);
   if (mesh.getPositions(local) !== nv) return null;
+  unpackNormalized(mesh, local);
   let indices = null;
   if (prim.indexed && mesh.indexBuffer && mesh.indexBuffer[0]) {
     const all = new Uint32Array(mesh.indexBuffer[0].numIndices);

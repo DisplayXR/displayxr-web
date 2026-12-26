@@ -340,6 +340,16 @@ test("PlayCanvas: frameOfEntity reads the triangles through the node's world tra
   assert.deepEqual(frameOfEntity({}, aabbOnly), { center: [0, 1, 0], extent: [1, 2, 0.5] });
 });
 
+test('PlayCanvas: a quantized mesh (normalized int16 positions, KHR_mesh_quantization) reads at its real size', () => {
+  const wall = rect('x', 0, [0, 1], [-1, 1]);
+  const e = fakeEntity({ positions: wall.positions.map((v) => Math.round(v * 32767)) }, { translate: [0, 0, 2] });
+  const vb = e.findComponents('render')[0].meshInstances[0].mesh.vertexBuffer;
+  assert.ok(meshesOfPlayCanvasEntity(e)[0].positions[2] < -30000, 'not flagged as normalized: taken as is');
+  vb.format = { elements: [{ name: 'POSITION', dataType: 2, normalize: true }] };
+  const P = meshesOfPlayCanvasEntity(e)[0].positions;
+  wall.positions.forEach((v, i) => near(P[i], v + (i % 3 === 2 ? 2 : 0), 1e-4));
+});
+
 // ── the viewers' fitTo(center, extent, opts) ────────────────────────────────────────────────
 
 function viewers(opts = {}) {
