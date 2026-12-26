@@ -188,6 +188,7 @@ function dxrThree(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    sceneEmpty: (st) => { const C = coreCache.get(st); return !!(C && C.empty); },
     fakeViewParams(st) {
       const cam = st.mainCam;
       return {
@@ -1948,7 +1949,7 @@ function dxrThree(core) {
   // Fallbacks: a mesh whose vertex data cannot be read (freed after upload), a skinned or instanced
   // mesh -> points spread through its bounding box; Spark splats -> their sampled centres.
   const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
-  const coreCache = new WeakMap(); // state -> { at, key, set }
+  const coreCache = new WeakMap(); // state -> { at, key, set, empty }
   // A position attribute as a plain xyz Float32Array (its own array when it already is one).
   function positionsOf(pos) {
     if (!pos || !(pos.count >= 3)) return null;
@@ -1967,7 +1968,7 @@ function dxrThree(core) {
     if (C && now - C.at < CORE_CHECK_MS) return C.set;
     const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
     const found = [];
-    let key = '', skipped = 0, other = 0;
+    let key = '', skipped = 0, other = 0, world = false;
     scene.traverseVisible((o) => {
       const splat = isSplatMesh(o);
       if (!splat && !(o.isMesh || o.isPoints)) return;
@@ -1978,7 +1979,7 @@ function dxrThree(core) {
         const S = splatSample(o);
         if (!S) return;
         const wx = xfX(m, S.cx, S.cy, S.cz), wy = xfY(m, S.cx, S.cy, S.cz), wz = xfZ(m, S.cx, S.cy, S.cz);
-        if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= S.r * sc) { skipped++; return; } // a splat world: no core
+        if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= S.r * sc) { skipped++; world = true; return; } // a splat world: no core
         found.push({ o, splat: S }); key += `s${o.id}:${S.n};`;
         return;
       }
@@ -1995,7 +1996,8 @@ function dxrThree(core) {
       found.push({ o, g, pos, bb });
       key += `${o.id}:${g.id}:${pos ? pos.count + '.' + (pos.version || 0) : 0};`;
     });
-    if (C && C.key === key) { C.at = now; return C.set; }
+    const empty = !found.length && !other && !world;   // nothing, or only a floor / a backdrop
+    if (C && C.key === key) { C.at = now; C.empty = empty; return C.set; }
     const t0 = performance.now(), cands = [];
     let boxed = 0;
     for (const e of found) {
@@ -2008,7 +2010,7 @@ function dxrThree(core) {
     }
     const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
     const set = parts.length ? { parts, other, note: `${found.length} mesh(es) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
-    coreCache.set(st, { at: now, key, set });
+    coreCache.set(st, { at: now, key, set, empty });
     return set;
   }
 
