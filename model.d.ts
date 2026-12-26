@@ -28,15 +28,15 @@ export interface ModelOptions {
   frame?: SubjectBounds;
   /**
    * How the model is framed when `frame` is not given (both engines). Default `'robust'`: the
-   * surface is sampled at load (uniform by triangle area, bind / rest pose), the screen plane goes
-   * at its 75th-percentile depth toward the viewer (about 25% of the surface in front of the
-   * glass, the runtime's own auto-convergence target), the model turns about the surface's median
+   * surface is sampled at load (uniform by triangle area, bind / rest pose), a third of the model's
+   * depth is in front of the glass and two thirds behind, at every angle as it turns (1.73; fixed at
+   * load at the 75th-percentile depth before, which `'area'` keeps), the model turns about the surface's median
    * (x, z; y is the box centre), and the fit uses the per-axis 1st–99th percentile extent, never
    * tighter than the full box at 90% of the tile — so a thin tail or antenna moves neither size nor
    * depth. `'box'`: the axis-aligned bounding box, centre on the glass, as before robust framing became the default. Falls back to
    * the box (one console line) when the triangles cannot be read. Anything else throws at the call.
    */
-  framing?: 'robust' | 'box';
+  framing?: 'robust' | 'area' | 'box';
   /** Degrees/second of turntable once idle (default 8). */
   idleSpin?: number;
   orbit?: boolean;

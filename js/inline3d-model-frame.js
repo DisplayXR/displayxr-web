@@ -18,17 +18,19 @@
 //                                                   about the pivot) at FULL_BOX_CAP of the tile
 //   turn pivot (x, z)      box centre               area-weighted median
 //   pivot y                box centre               box centre (unchanged)
-//   screen plane (z)       box centre               area-weighted SCREEN_PLANE_PERCENTILE of depth
-//                                                   toward the viewer (+z): ~25% of the surface
-//                                                   is in front of the glass
+//   screen plane (z)       box centre               a third of the depth in front of the glass, two
+//                                                   thirds behind, read again at every orientation
+//                                                   (GlassFollower, below)
 //
-// The 25% target matches the runtime's own default for auto-convergence. The native model viewer
-// (displayxr-demo-modelviewer#192) applies the same rule, so an undocked product keeps its size
-// and placement.
+// The third is the shared DisplayXR rule for one object (displayxr-runtime,
+// docs/guides/depth-and-convergence.md section 2). `framing: 'area'` keeps the rule used before it:
+// the surface's SCREEN_PLANE_PERCENTILE depth (~25% of the surface in front), fixed at load.
 //
 // ANIMATION. Sampled once, at load, in the model's bind / rest pose (the pose the SDK first draws;
 // it does not play clips itself). A page that plays a clip which moves the subject a long way can
 // pass `frame:` or `framing: 'box'`.
+
+import { selectKth } from './inline3d-depth-prims.js';
 
 /** Area-weighted surface samples drawn at load (deterministic: a fixed seed). */
 export const ROBUST_SAMPLES = 65536;
@@ -40,23 +42,23 @@ export const ROBUST_SAMPLES = 65536;
 export const ROBUST_SEED = 0x9e3779b97f4a7c15n;
 /** Trimmed extent: this percentile and its complement, per axis. */
 export const TRIM_PERCENTILE = 0.01;
-/** The depth (content z, + toward the viewer) placed on the glass: ~25% of the surface in front. */
+/** `framing: 'area'`: the depth (content z, + toward the viewer) on the glass, ~25% of the surface in front. */
 export const SCREEN_PLANE_PERCENTILE = 0.75;
 /** The full box (about the pivot) may fill at most this fraction of the tile. */
 export const FULL_BOX_CAP = 0.9;
 /** Values `framing` accepts; the first is the default. */
-export const FRAMINGS = Object.freeze(['robust', 'box']);
+export const FRAMINGS = Object.freeze(['robust', 'area', 'box']);
 
 /**
- * Throws for a `framing` value other than the two modes. Returns the resolved mode.
+ * Throws for a `framing` value other than the three modes. Returns the resolved mode.
  * @param {unknown} v
  * @param {string} [tag]
- * @returns {'robust'|'box'}
+ * @returns {'robust'|'area'|'box'}
  */
 export function resolveFraming(v, tag = '@displayxr/inline3d/model') {
   if (v === undefined || v === null) return 'robust';
   if (!FRAMINGS.includes(v)) {
-    throw new Error(`${tag}: framing must be 'robust' or 'box' (got ${typeof v === 'string' ? `"${v}"` : String(v)}).`);
+    throw new Error(`${tag}: framing must be 'robust', 'area' or 'box' (got ${typeof v === 'string' ? `"${v}"` : String(v)}).`);
   }
   return v;
 }
@@ -193,11 +195,16 @@ export function sampleSurface(meshes, { samples = ROBUST_SAMPLES, seed = ROBUST_
   return { x, y, z, area: total, triangles: kept };
 }
 
+/** robust_frame.h's nearest-rank index of the q-quantile among n sorted values, in float32. */
+function percentileIndex(n, q) {
+  return Math.min(n - 1, Math.max(0, Math.trunc(f32(f32(f32(q) * f32(n - 1)) + 0.5))));
+}
+
 /** The q-quantile of a SORTED array: robust_frame.h's nearest-rank index, in float32. */
 export function percentileSorted(a, q) {
   const n = a.length;
   if (!n) return NaN;
-  return a[Math.min(n - 1, Math.max(0, Math.trunc(f32(f32(f32(q) * f32(n - 1)) + 0.5))))];
+  return a[percentileIndex(n, q)];
 }
 
 /**
@@ -208,14 +215,16 @@ export function percentileSorted(a, q) {
  * @param {object} [o]
  * @param {number} [o.margin=0.8]  the fit's margin, so the full-box guard means "the full box at
  *        FULL_BOX_CAP of the tile" whatever margin the page asked for.
+ * @param {'robust'|'area'} [o.framing='robust']  what goes on the glass: a third of the depth at every
+ *        orientation (the frame then carries `glassPoints`, not enumerable), or the area percentile.
  * @param {number} [o.samples]
  * @param {number} [o.seed]
- * @returns {{center: number[], extent: number[], screenPlaneZ: number, depthRange: number[], box: {center: number[], extent: number[]}}|null}
+ * @returns {{center: number[], extent: number[], screenPlaneZ: number, depthRange: number[], glassPoints?: Float32Array, box: {center: number[], extent: number[]}}|null}
  *          null when the meshes have no usable surface, or when the surface does not lie inside the
  *          box (geometry the sampler cannot read faithfully, e.g. a quantized stream): the caller
  *          then frames on the box.
  */
-export function robustFrame(meshes, box, { margin = 0.8, samples = ROBUST_SAMPLES, seed = ROBUST_SEED } = {}) {
+export function robustFrame(meshes, box, { margin = 0.8, framing = 'robust', samples = ROBUST_SAMPLES, seed = ROBUST_SEED } = {}) {
   if (!box || !box.center || !box.extent) return null;
   const S = sampleSurface(meshes, { samples, seed });
   if (!S) return null;
@@ -235,6 +244,8 @@ export function robustFrame(meshes, box, { margin = 0.8, samples = ROBUST_SAMPLE
     }
   }
   if (outside > 0.005 * S.x.length) return null;
+  // Before the sort: the glass points are the FIRST samples drawn, x, y, z still in step.
+  const points = framing === 'area' ? null : glassPointsOf(S);
   for (const a of axes) a.sort();
   const p = (i, q) => percentileSorted(axes[i], q);
   const center = [p(0, 0.5), box.center[1], p(2, 0.5)];
@@ -244,25 +255,109 @@ export function robustFrame(meshes, box, { margin = 0.8, samples = ROBUST_SAMPLE
   // The full box measured about the pivot (the subject turns about it), so a fit on `extent`
   // at `margin` never puts the full box past FULL_BOX_CAP of the tile.
   const extent = robustFitExtent(trimmed, min, max, center, fill);
-  return {
+  const frame = {
     center,
     extent,
-    screenPlaneZ: p(2, SCREEN_PLANE_PERCENTILE),
+    screenPlaneZ: points ? center[2] + new GlassFollower(points, center).depthAt(0, 0) : p(2, SCREEN_PLANE_PERCENTILE),
     depthRange: [p(2, TRIM_PERCENTILE), p(2, 1 - TRIM_PERCENTILE)],
     box: { center: box.center.slice(0, 3), extent: box.extent.slice(0, 3) },
   };
+  // Not enumerable: a frame logged, copied or saved as JSON stays the small object it was, and then
+  // keeps its `screenPlaneZ` as a fixed plane. The object itself carries the points.
+  if (points) Object.defineProperty(frame, 'glassPoints', { value: points });
+  return frame;
+}
+
+// ── The glass, at every orientation ──────────────────────────────────────────────────────────
+// ONE RULE for a single object, the same numbers as the native model viewer:
+//   - points: the first GLASS_POINTS samples in the order drawn, relative to the turn pivot;
+//   - for the current orientation, z = p · d in float32, with d the direction to the viewer in the
+//     model's own axes (roll does not change it);
+//   - lo, hi = the GLASS_TRIM and 1 - GLASS_TRIM percentiles of z (percentileSorted's index);
+//   - on the glass: hi - GLASS_FRONT · (hi - lo).
+// Read from the points and not from per-axis sizes: on a lopsided model (a body with a long tail)
+// a formula on per-axis sizes leaves anything from none to half of the depth in front as it turns.
+
+/** Surface points the glass is read from. */
+export const GLASS_POINTS = 2048;
+/** The share of the subject's depth in front of the glass. */
+export const GLASS_FRONT = 1 / 3;
+/** The depth range runs from this percentile of the surface (by area) to its complement. */
+export const GLASS_TRIM = 0.05;
+
+/** The first GLASS_POINTS samples of a sampleSurface() result, as xyz triplets in content space. */
+export function glassPointsOf(S) {
+  const n = Math.min(GLASS_POINTS, S.x.length);
+  const out = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) {
+    out[3 * i] = S.x[i];
+    out[3 * i + 1] = S.y[i];
+    out[3 * i + 2] = S.z[i];
+  }
+  return out;
+}
+
+/** Where the glass goes in a subject that turns: see "ONE RULE" above. */
+export class GlassFollower {
+  /**
+   * @param {ArrayLike<number>} points  xyz triplets, model space.
+   * @param {number[]} center  the turn pivot, model space.
+   */
+  constructor(points, center) {
+    const n = Math.floor(points.length / 3);
+    this._p = new Float32Array(3 * n);
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const x = points[3 * i] - center[0], y = points[3 * i + 1] - center[1], z = points[3 * i + 2] - center[2];
+      if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) continue;
+      this._p[3 * k] = x;
+      this._p[3 * k + 1] = y;
+      this._p[3 * k + 2] = z;
+      k++;
+    }
+    this.n = k;
+    this._z = new Float32Array(k);
+    this._yaw = NaN;
+    this._pitch = NaN;
+    this._depth = 0;
+  }
+
+  /**
+   * The depth to put on the glass, in model units toward the viewer from the pivot, for the
+   * viewers' R = Rz(roll) · Rx(pitch) · Ry(yaw), degrees. Read again only when the angles change.
+   */
+  depthAt(yaw, pitch) {
+    if (yaw === this._yaw && pitch === this._pitch) return this._depth;
+    this._yaw = yaw;
+    this._pitch = pitch;
+    const { _p: P, _z: z, n } = this;
+    if (!n) return this._depth;
+    const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
+    // R's third row: the display's +z (toward the viewer) in the model's axes.
+    const dx = f32(-Math.cos(p) * Math.sin(y)), dy = f32(Math.sin(p)), dz = f32(Math.cos(p) * Math.cos(y));
+    for (let i = 0; i < n; i++) z[i] = f32(f32(P[3 * i] * dx) + f32(P[3 * i + 1] * dy)) + f32(P[3 * i + 2] * dz);
+    const lo = selectKth(z, n, percentileIndex(n, GLASS_TRIM));
+    const hi = selectKth(z, n, percentileIndex(n, 1 - GLASS_TRIM));
+    this._depth = hi - GLASS_FRONT * (hi - lo);
+    return this._depth;
+  }
 }
 
 /**
  * fitTo's third argument for a frame: its `screenPlaneZ` / `depthRange` when it carries them
  * (a robust frame, or a page's `frame:` that names them), else undefined: a plain box frame then
- * makes the 2-argument call, bit for bit as before.
+ * makes the 2-argument call, bit for bit as before. `glassPoints` (a robust frame) goes along only
+ * while `screenPlaneZ` is still the one read from them: a page that sets its own plane gets it, fixed.
  */
 export function fitOptionsOf(bounds) {
   if (!bounds) return undefined;
   const o = {};
   if (Number.isFinite(bounds.screenPlaneZ)) o.screenPlaneZ = bounds.screenPlaneZ;
   if (Array.isArray(bounds.depthRange) && bounds.depthRange.length === 2) o.depthRange = bounds.depthRange;
+  const c = bounds.center;
+  if (bounds.glassPoints && c && bounds.screenPlaneZ === c[2] + new GlassFollower(bounds.glassPoints, c).depthAt(0, 0)) {
+    o.glassPoints = bounds.glassPoints;
+  }
   return Object.keys(o).length ? o : undefined;
 }
 

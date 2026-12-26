@@ -7,6 +7,17 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Changed — `/model` (and `/viewer`): a third of the model in front of the glass, at every angle
+
+- `addModel`'s default framing now keeps a third of the model's depth in front of the glass and two
+  thirds behind **as the model turns**, on both engines. Before, the plane was fixed at load at the
+  surface's 75th-percentile depth, so a long or lopsided model could end up mostly in front of the
+  glass, or wholly behind it, at some angles. **This moves pixels**: size and turn pivot are unchanged,
+  depth placement is not. `framing: 'area'` keeps the previous rule.
+- `handle.frame.screenPlaneZ` is the plane at yaw 0, pitch 0. A `frame:` of your own, a `screenPlaneZ`
+  you set, or a saved copy of `handle.frame` stays a fixed plane, as before.
+- `SceneViewer.fitTo(center, extent, { glassPoints })` gives a page's own subject the same rule.
+
 ### Fixed — `/splat`: Space typed in a text field is no longer swallowed
 
 - With the pointer resting on a splat window, Space reset the focus even while the user was
