@@ -93,6 +93,7 @@ import {
   sequenceSpans,
 } from './inline3d-splat-effects.js';
 import { LiveOutgoing, resolveOutgoingOption, defaultOutgoing, yieldIdle } from './inline3d-splat-live.js';
+import { GlassFollower } from './inline3d-model-frame.js';
 import { viewerEaseFor, frameTrackingState } from './inline3d-viewer-ease.js';
 import { VideoPlane, validateSetVideo, PAGE_VIDEO_ERROR, eyeSplit, EYE_SPLIT_UNIFORM, makeSbsMaterial } from './inline3d-splat-video.js';
 import { LayerRigCameras, validateLayerRig, validateLayerRigOptions, DEFAULT_VIEWER_DISTANCE_M } from './inline3d-splat-layer-rig.js';
@@ -1060,6 +1061,7 @@ export class PlayCanvasSplatViewer {
     // fitTo's opts.screenPlaneZ, as model units the pivot sits in front of the glass (0 = none):
     // SceneViewer's, same use.
     this._screenPlaneShift = 0;
+    this._glass = null; // fitTo's opts.glassPoints
     this._framedDepth = null;
     this._yaw = 0;
     this._pitch = 0;
@@ -1167,7 +1169,8 @@ export class PlayCanvasSplatViewer {
   /**
    * SceneViewer.fitTo, same arithmetic. `opts.screenPlaneZ` (addModel's robust framing): the
    * model-space z put on the glass when it is not the pivot's; the subject still turns about
-   * `center`. Unset: the centre is on the glass, as before. `opts.depthRange`: the subject's
+   * `center`. Unset: the centre is on the glass, as before. `opts.glassPoints`: that plane follows
+   * the turn (SceneViewer.fitTo). `opts.depthRange`: the subject's
    * [back, front] model z for the `depth` option's measure (SceneViewer's, same use).
    */
   fitTo(center, extent, opts) {
@@ -1176,6 +1179,9 @@ export class PlayCanvasSplatViewer {
     const e = Array.isArray(extent) ? extent : [extent.x, extent.y, extent.z];
     const zp = opts && opts.screenPlaneZ;
     this._screenPlaneShift = Number.isFinite(zp) && Number.isFinite(c[2]) ? c[2] - zp : 0;
+    // opts.glassPoints: the plane follows the turn (a third of the depth in front at every angle),
+    // read in _applyTransform; `screenPlaneZ` is then only its value at yaw 0, pitch 0.
+    this._glass = opts && opts.glassPoints ? new GlassFollower(opts.glassPoints, c) : null;
     // opts.depthRange: the subject's [back, front] model z as the `depth` option should measure it
     // (robust framing: the surface's 1st–99th percentile), kept relative to the glass. Null = the
     // fit box (±extent/2 about the centre), as before.
@@ -1473,6 +1479,7 @@ export class PlayCanvasSplatViewer {
     this._fitScale = 1;
     this._subjectHalf = [0, 0, 0];
     this._screenPlaneShift = 0;
+    this._glass = null; // fitTo's opts.glassPoints
     this._framedDepth = null;
     this._applyTransform();
   }
@@ -1492,6 +1499,7 @@ export class PlayCanvasSplatViewer {
     this._roll = this._targetRoll = roll;
     this._depthOffset = 0;
     this._screenPlaneShift = 0;
+    this._glass = null;
     const fs = this._fitScale > 0 ? this._fitScale : 1;
     this._zoom = this._targetZoom = this._restZoom = scale / fs;
     this._focusRecentres = !!recentre;
@@ -2823,6 +2831,7 @@ export class PlayCanvasSplatViewer {
    * node carries the inverse pivot, so the eyes move and the splat stays put.
    */
   _applyTransform() {
+    if (this._glass) this._screenPlaneShift = -this._glass.depthAt(this._yaw, this._pitch);
     if (!this.rigNode) return;
     const trs = this.pageCamera ? pageRigTRS(this.page.matrix, this.flipY) : pivotInverseTRS(this.pivotState());
     this.rigNode.setLocalPosition(trs.position[0], trs.position[1], trs.position[2]);
@@ -5405,6 +5414,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     if (!(vHc > 0)) return;
     viewer._fitScale = viewer.vH / vHc;
     viewer._screenPlaneShift = 0; // the pivot is on the glass
+    viewer._glass = null;
     viewer._applyTransform();
   }
 
@@ -5904,7 +5914,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         // are kept APART, as the viewer holds them: exitVideo assigns these back, so recording the
         // effective sum in _depthOffset would apply the screen-plane slide twice on restore.
         _zoom: v._zoom, _targetZoom: v._targetZoom, _depthOffset: v._depthOffset,
-        _screenPlaneShift: v._screenPlaneShift, _framedDepth: v._framedDepth,
+        _screenPlaneShift: v._screenPlaneShift, _glass: v._glass, _framedDepth: v._framedDepth,
         _focusSettled: v._focusSettled, _focusRecentres: v._focusRecentres, _orbitMode: v._orbitMode, _lastInput: v._lastInput,
       },
       focus: { ...v._focus },

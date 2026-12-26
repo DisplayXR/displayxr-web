@@ -42,7 +42,7 @@ export const SURFACE_DEFAULTS = Object.freeze({ budget: 12000, maxTris: 24000 })
 const v3 = (p) => (Array.isArray(p) || ArrayBuffer.isView(p) ? [+p[0], +p[1], +p[2]] : p && typeof p === 'object' ? [+p.x, +p.y, +p.z] : null);
 
 // The k-th smallest of a[0..n) (quickselect, in place).
-function selectKth(a, n, k) {
+export function selectKth(a, n, k) {
   let lo = 0;
   let hi = n - 1;
   while (lo < hi) {
