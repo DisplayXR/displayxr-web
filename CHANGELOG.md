@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.73.0 — 2026-12-27
+
 ### Changed — `/model` (and `/viewer`): a third of the model in front of the glass, at every angle
 
 - `addModel`'s default framing now keeps a third of the model's depth in front of the glass and two
