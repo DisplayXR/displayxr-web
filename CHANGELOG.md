@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.72.1 — 2026-12-26
+
 ### Fixed — `/splat`, `/model`: PlayCanvas splats are no longer blurred or black on Chromium 160 (Android, Linux)
 
 - Chromium 160's OpenGL shader compiler rejects a helper in the engine's splat shader that nothing
