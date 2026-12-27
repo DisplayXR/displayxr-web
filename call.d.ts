@@ -136,13 +136,13 @@ export type CallAccent = 'azure' | 'violet' | 'magenta' | 'sunset' | 'amber' | '
  */
 export type CallStrings = Partial<Record<
   | 'lobbyStartTitle' | 'lobbyJoinTitle' | 'lobbyFullTitle' | 'lobbyLeftTitle' | 'lobbyFullText' | 'lobbyText'
-  | 'cameraDefault' | 'kindBusy' | 'kindNone' | 'kindSbs' | 'kindMono'
+  | 'cameraDefault' | 'kindBusy' | 'kindNone' | 'kindPending' | 'kindSbs' | 'kindMono'
   | 'liftOff' | 'liftChecking' | 'liftMissing' | 'liftNoProvider' | 'liftNative' | 'liftWeb' | 'liftProven' | 'liftUnproven'
   | 'start' | 'join' | 'rejoin' | 'retryCamera' | 'cameraSelect' | 'joining'
   | 'waitingTitle' | 'waitingText' | 'inviteTitle' | 'inviteText' | 'inviteLink' | 'copyLink' | 'copied' | 'pressCopy' | 'qrLabel'
   | 'banner2D' | 'bannerLink'
   | 'mute' | 'unmute' | 'cameraOn' | 'cameraOff' | 'cameraRetry' | 'cameraBusyRetry' | 'depth' | 'invite' | 'leave'
-  | 'connecting' | 'reconnecting' | 'leftCall' | 'cameraOffPlate' | 'noCamera' | 'unreachable' | 'cameraBusy'
+  | 'connecting' | 'reconnecting' | 'leftCall' | 'cameraOffPlate' | 'noCamera' | 'cameraStarting' | 'unreachable' | 'cameraBusy'
   | 'you' | 'badge3D' | 'badge2D3D' | 'badge2D' | 'badgePending',
   string
 >>;
@@ -511,7 +511,7 @@ export type CallErrorCode =
   | (string & {});
 
 /** `warning` codes — degraded, not broken. */
-export type CallWarningCode = 'lift-not-bundled' | 'turn-shed' | 'content-unsupported' | (string & {});
+export type CallWarningCode = 'camera-slow' | 'mic-slow' | 'lift-not-bundled' | 'turn-shed' | 'content-unsupported' | (string & {});
 
 export interface CallEvents {
   joined: { room: string; id: string };
@@ -541,6 +541,11 @@ export interface CallEvents {
    * their hello) — they keep seeing your camera only. Once per participant per share.
    */
   warning: { code: CallWarningCode; message: string };
+  /**
+   * `'ready'`: a camera that was slow to open has arrived and is being sent. Until then
+   * `handle.camera` reads `'pending'`. If it fails instead, an `error` event says why.
+   */
+  camera: { state: 'ready' };
   /** A participant's display name arrived or changed (`name: null` = they cleared it). */
   name: { id: string; name: string | null };
   /**
@@ -572,7 +577,10 @@ export interface CallHandle {
   readonly room: string | null;
   readonly id: string;
   readonly state: 'lobby' | 'joining' | 'in-call' | 'full' | 'left';
-  /** `'busy'` = held by another app (e.g. eye tracking): the call runs audio-only until `retryCamera()`. */
+  /**
+   * `'busy'` = held by another app (e.g. eye tracking): the call runs audio-only until `retryCamera()`.
+   * `'pending'` = still opening after about 10 s: join without it, it is added when it arrives.
+   */
   readonly camera: 'ok' | 'busy' | 'none' | 'pending';
   /** What YOU send; null before a camera opened. */
   readonly localFormat: CallFormat | null;

@@ -99,6 +99,7 @@ import * as wire from './call/wire.js';
 import { DEFAULT_MAX_PEERS, HINT_MAX_HZ, CONV_MAX_HZ, CONV_RECV_MAX_HZ, CONV_HEARTBEAT_MS, CONV_FRESH_MS, APP_MAX_PER_SEC, APP_RECV_MAX_PER_SEC, newPeerId, parseInviteLink, normalizeHint, normalizeState, normalizeConv, makeConv, makeAppMessage, normalizeApp, windowGate, selectedPath, outboundVideoQuality, sanitizeName, rateGate, createConvergence, eyeOutputSize, backoffMs } from './call/wire.js';
 import { MeshTransport as MeshTransportImpl, clampMaxPeers as clampMaxPeersImpl } from './call/transport.js';
 import { openMic } from './camera/capture.js';
+import { settlesInTime } from './call/open-wait.js';
 import { openCamera, addCameraView, isStereoCamera } from './inline3d-camera.js';
 import { FORMAT_SETTLE_MS, frameFormat, isPairOfEye, pairAspect } from './camera/pair-format.js';
 import { drawQr } from './call/qr.js';
@@ -180,6 +181,9 @@ class Call {
     this.wallLive = !!(wall && wall.supported);
     this.weaveLive = false; // see createLiveGate / #172: no woven registration before this
     this.camStatus = 'pending'; // 'ok' | 'busy' | 'none' | 'pending'
+    this._mediaGen = 0; // counts camera opens and leaves: a slow camera from an older one is closed
+    this._slowCam = null; // the promise of a camera still opening after the call went on without it
+    this._slowMic = null; // the same for the microphone
     this.id = newPeerId();
     this.room = o.room === 'auto' ? parseInviteLink(globalThis.location) : o.room;
     this.state = 'idle'; // idle | lobby | joining | in-call | full | left
@@ -275,7 +279,7 @@ class Call {
     // The lobby's pre-call hint wants to know what a mono peer will look like; nothing to lift on
     // a 2D wall (mono peers are flat there by the table).
     if (this.wallLive) this._ensureLift();
-    await this._openMedia(this.o.camera);
+    await this._openMedia(this.o.camera, undefined, { limit: true });
     this._startLoop();
     if (this.o.autoJoin) await this.join();
     else this._setState('lobby');
@@ -285,15 +289,25 @@ class Call {
    * Open the camera through `@displayxr/inline3d/camera` (`want` = 'auto' | 'stereo' | 'mono' |
    * deviceId | MediaStream | a StereoCamera the page opened) and the microphone, and rebuild the
    * local stream. A camera this module opened is closed when replaced; a page's StereoCamera or
-   * MediaStream is left alone.
+   * MediaStream is left alone. `limit`: go on without a camera or microphone that is slow to open
+   * (call/open-wait.js); it is added when it arrives.
    */
-  async _openMedia(want, format, { keepOnFail = false } = {}) {
+  async _openMedia(want, format, { keepOnFail = false, limit = false } = {}) {
     const log = (t, x) => this.log(t, x);
+    const gen = ++this._mediaGen;
+    this._slowCam = null;
+    let slow = false;
     let cam = null;
     let camError = null;
     const given = isStereoCamera(want) ? want : null;
     try {
-      cam = given || (await openCamera({ prefer: want, format: format || this.o.format, calibration: this.o.calibration, rectify: this.o.rectify || undefined, exclude: this.o.cameraExclude, frameRate: this.o.cameraFrameRate, log }));
+      if (given) cam = given;
+      else {
+        const opening = openCamera({ prefer: want, format: format || this.o.format, calibration: this.o.calibration, rectify: this.o.rectify || undefined, exclude: this.o.cameraExclude, frameRate: this.o.cameraFrameRate, log });
+        slow = limit && !(await settlesInTime(opening, { name: 'camera' }));
+        if (slow) this._awaitSlowCamera(opening, gen);
+        else cam = await opening;
+      }
       if (given && given.state !== 'live') throw Object.assign(new Error('the camera given is not live'), { code: 'no-camera', skipped: [] });
     } catch (err) {
       camError = err;
@@ -306,9 +320,21 @@ class Call {
       this.camStatus = busy ? 'busy' : 'none';
     }
     if (cam) this.camStatus = 'ok';
+    else if (slow) this.camStatus = 'pending';
     if (cam && cam.rectifyError) this.error('rectify-failed', `rectify() threw — sending the raw pair: ${cam.rectifyError.message}`, cam.rectifyError);
     let audioTrack = this.local ? this.local.audioTrack : null;
-    if (this.o.audio && !audioTrack) audioTrack = await openMic({ log });
+    if (this.o.audio && !audioTrack && !this._slowMic) {
+      const opening = openMic({ log });
+      if (limit && !(await settlesInTime(opening, { name: 'microphone' }))) this._awaitSlowMic(opening);
+      else audioTrack = await opening;
+    }
+    // The slow camera can arrive while the microphone opens: keep it.
+    if (slow && gen === this._mediaGen && this.local?.videoTrack) cam = this.local.cam;
+    return this._useMedia(cam, audioTrack, { given, camError });
+  }
+
+  /** Make this camera (null = none) and microphone the local stream. */
+  _useMedia(cam, audioTrack, { given = null, camError = null } = {}) {
     if (audioTrack) audioTrack.enabled = !this.muted;
     const videoTrack = cam ? cam.stream.getVideoTracks()[0] || null : null;
     if (videoTrack) {
@@ -364,6 +390,70 @@ class Call {
     return this.local;
   }
 
+  /** The call goes on without a camera that is still opening; when it arrives, everyone gets it. */
+  _awaitSlowCamera(opening, gen) {
+    this.warning('camera-slow', 'the camera is still opening. The call goes on without it and adds it when it arrives.');
+    const late = opening.then(
+      async (cam) => {
+        if (gen !== this._mediaGen) {
+          if (cam.owned) cam.close(); // left, or another camera was chosen meanwhile
+          throw Object.assign(new Error('the camera arrived after the call was left or another camera was chosen'), { code: 'no-camera', skipped: [] });
+        }
+        this._slowCam = null;
+        this.camStatus = 'ok';
+        if (cam.rectifyError) this.error('rectify-failed', `rectify() threw — sending the raw pair: ${cam.rectifyError.message}`, cam.rectifyError);
+        const before = this.local?.format;
+        const l = this._useMedia(cam, this.local?.audioTrack || null);
+        this._refreshBar();
+        await this._announceCamera(l, before);
+        this.emit('camera', { state: 'ready' });
+        return { format: l.format, width: l.width, height: l.height, label: l.label };
+      },
+      (err) => {
+        if (gen === this._mediaGen) {
+          this._slowCam = null;
+          this._lastCamError = err;
+          const busy = err.code === 'camera-busy';
+          this.camStatus = busy ? 'busy' : 'none';
+          this.error(err.code || 'no-camera', busy ? `${this.t('cameraBusy')}. Audio-only.` : `no camera: ${err.message}. Audio-only.`, err);
+          this._refreshSelf();
+          this._refreshBar();
+          this._refreshLobby();
+        }
+        throw err;
+      }
+    );
+    late.catch(() => {}); // reported above; retryCamera() hands the same promise to the page
+    this._slowCam = late;
+  }
+
+  /** As `_awaitSlowCamera`, for the microphone. */
+  _awaitSlowMic(opening) {
+    this.warning('mic-slow', 'the microphone is still opening. The call goes on without it and adds it when it arrives.');
+    this._slowMic = opening;
+    opening
+      .then(async (track) => {
+        const wanted = this._slowMic === opening;
+        if (wanted) this._slowMic = null;
+        if (!track) return;
+        if (!wanted || !this.local || this.local.audioTrack) track.stop();
+        else await this._useMic(track);
+      })
+      .catch(() => {});
+  }
+
+  /** Send this camera to everyone in the call. */
+  async _announceCamera(l, before) {
+    this._resetConvSend(); // a new camera: measure afresh, before the hello that announces it
+    if (this.transport) {
+      await this.transport.replaceTrack('video', l.videoTrack, l.stream);
+      await this.transport?.setSendFormat(l.format);
+      this.transport?.broadcast(this.hello());
+      this.transport?.broadcast(this.stateMsg());
+    }
+    if (before !== l.format) this.log('send-format', { format: l.format });
+  }
+
   /**
    * The camera delivers another shape on the same track: the device was turned, so a pair became one
    * upright eye or the pair came back (camera/pair-format.js), or it was opened that way. Everyone is
@@ -409,7 +499,7 @@ class Call {
 
   async join() {
     if (this.state === 'joining' || this.state === 'in-call') return this.handle;
-    if (this.state === 'left' && !this.local?.videoTrack) await this._openMedia(this.o.camera);
+    if (this.state === 'left' && !this.local?.videoTrack) await this._openMedia(this.o.camera, undefined, { limit: true });
     if (!this.room) {
       this.room = wire.newRoomId();
       this.log('room-created', {});
@@ -819,11 +909,19 @@ class Call {
   async setMic(deviceId) {
     const track = await openMic({ deviceId: deviceId || undefined, log: (t, x) => this.log(t, x) });
     if (!track) return false;
-    const l = this.local;
-    if (!l) {
+    if (!this.local) {
       track.stop();
       return false;
     }
+    this._slowMic = null; // the user's own choice wins over one still opening
+    await this._useMic(track);
+    this.log('mic', { deviceId: deviceId || null });
+    return true;
+  }
+
+  /** Send this microphone track instead of the current one. */
+  async _useMic(track) {
+    const l = this.local;
     const old = l.audioTrack;
     track.enabled = !this.muted;
     l.audioTrack = track;
@@ -831,8 +929,6 @@ class Call {
     if (this.transport) await this.transport.replaceTrack('audio', track, l.stream);
     if (old && old !== track) old.stop();
     this.transport?.broadcast(this.stateMsg()); // a first microphone: no longer muted for the others
-    this.log('mic', { deviceId: deviceId || null });
-    return true;
   }
 
   /** Every participant's audio to `sinkId` (also tiles that join later). True if every tile took it. */
@@ -987,20 +1083,14 @@ class Call {
       this._camWant = idOrStream;
       this._camWantFormat = format;
     }
-    this._resetConvSend(); // a new camera: measure afresh, before the hello that announces it
-    if (this.transport) {
-      await this.transport.replaceTrack('video', l.videoTrack, l.stream);
-      await this.transport.setSendFormat(l.format);
-      this.transport.broadcast(this.hello());
-      this.transport.broadcast(this.stateMsg());
-    }
-    if (before !== l.format) this.log('send-format', { format: l.format });
+    await this._announceCamera(l, before);
     if (failure) throw failure;
     return { format: l.format, width: l.width, height: l.height, label: l.label };
   }
 
   /** Try the configured camera again (e.g. after the eye tracker released it). */
   retryCamera() {
+    if (this._slowCam) return this._slowCam; // still opening: a second request would only queue behind it
     return this.setCamera(this._camWant !== undefined ? this._camWant : this.o.camera, { format: this._camWant !== undefined ? this._camWantFormat : this.o.format });
   }
 
@@ -1014,6 +1104,9 @@ class Call {
 
   leave(reason = 'left') {
     if (this.state === 'left') return;
+    this._mediaGen++; // a camera or microphone that is still opening is closed when it arrives
+    this._slowCam = null;
+    this._slowMic = null;
     globalThis.removeEventListener?.('pagehide', this._pagehide);
     this.transport?.stop();
     this.transport = null;
@@ -1483,7 +1576,7 @@ class Call {
     const noCam = !this.local?.videoTrack;
     ui.cam.innerHTML = this.camOff || noCam ? ICONS.camOff : ICONS.cam;
     ui.cam.setAttribute('aria-pressed', String(this.camOff || noCam));
-    ui.cam.title = noCam ? (this.camStatus === 'busy' ? t('cameraBusyRetry', { cameraBusy: t('cameraBusy') }) : t('cameraRetry')) : this.camOff ? t('cameraOn') : t('cameraOff');
+    ui.cam.title = noCam ? (this.camStatus === 'busy' ? t('cameraBusyRetry', { cameraBusy: t('cameraBusy') }) : this.camStatus === 'pending' ? t('cameraStarting') : t('cameraRetry')) : this.camOff ? t('cameraOn') : t('cameraOff');
   }
 
   _refreshSelf() {
@@ -1555,7 +1648,7 @@ class Call {
       const joining = !!this.room;
       const title = this.state === 'full' ? t('lobbyFullTitle') : this.state === 'left' ? t('lobbyLeftTitle') : joining ? t('lobbyJoinTitle') : t('lobbyStartTitle');
       const dims = { width: l?.width || 0, height: l?.height || 0 };
-      const kind = this.camStatus === 'busy' ? t('kindBusy') : !l || !l.videoTrack ? t('kindNone') : l.format === 'sbs' ? t('kindSbs', dims) : t('kindMono', dims);
+      const kind = this.camStatus === 'busy' ? t('kindBusy') : this.camStatus === 'pending' ? t('kindPending') : !l || !l.videoTrack ? t('kindNone') : l.format === 'sbs' ? t('kindSbs', dims) : t('kindMono', dims);
       const text =
         this.state === 'full'
           ? t('lobbyFullText', { maxPeers: this.o.maxPeers })
@@ -1569,7 +1662,7 @@ class Call {
       const sel = el('select', { class: 'dxr-call-select', 'aria-label': t('cameraSelect') });
       this._fillCameras(sel);
       sel.addEventListener('change', () => this.setCamera(sel.value).catch((e) => this.error('camera-failed', e.message, e)));
-      const retry = !l || !l.videoTrack ? el('button', { class: 'dxr-call-btn', type: 'button', text: t('retryCamera') }) : null;
+      const retry = (!l || !l.videoTrack) && this.camStatus !== 'pending' ? el('button', { class: 'dxr-call-btn', type: 'button', text: t('retryCamera') }) : null;
       retry?.addEventListener('click', () => this.retryCamera().catch(() => {}));
       p.append(el('h3', { text: title }), el('p', { text }), el('div', { class: 'dxr-call-row' }, [this.state === 'full' ? null : go, retry, sel]));
     } else if (this.state === 'in-call' && n === 0) {
@@ -2620,7 +2713,7 @@ class SelfTile {
     const l = this.call.local;
     const t = this.call.t;
     const noCam = !l || !l.videoTrack;
-    this.plate.textContent = noCam ? (this.call.camStatus === 'busy' ? t('cameraBusy') : this.call.camStatus === 'pending' ? '' : t('noCamera')) : this.call.camOff ? t('cameraOffPlate') : '';
+    this.plate.textContent = noCam ? (this.call.camStatus === 'busy' ? t('cameraBusy') : this.call.camStatus === 'pending' ? t('cameraStarting') : t('noCamera')) : this.call.camOff ? t('cameraOffPlate') : '';
     show(this.plate, noCam || this.call.camOff);
     this.reroute(false);
   }
