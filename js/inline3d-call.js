@@ -435,9 +435,13 @@ class Call {
       .then(async (track) => {
         const wanted = this._slowMic === opening;
         if (wanted) this._slowMic = null;
-        if (!track) return;
-        if (!wanted || !this.local || this.local.audioTrack) track.stop();
-        else await this._useMic(track);
+        if (!track) {
+          if (wanted) this.emit('mic', { state: 'failed' });
+          return;
+        }
+        if (!wanted || !this.local || this.local.audioTrack) return track.stop();
+        await this._useMic(track);
+        if (this.state !== 'left') this.emit('mic', { state: 'ready' });
       })
       .catch(() => {});
   }

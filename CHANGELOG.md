@@ -7,6 +7,12 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `/call`: a `mic` event for a microphone that was slow to open
+
+- After the warning `mic-slow`, the new `mic` event says `{ state: 'ready' }` when the microphone has
+  arrived and is being sent, or `{ state: 'failed' }` if it did not open. A page no longer has to watch
+  `localStream` for it.
+
 ## 1.73.1 — 2026-12-27
 
 ### Fixed — `/call`: a camera or microphone that is slow to open no longer blocks joining
