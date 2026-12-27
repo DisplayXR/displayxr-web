@@ -301,6 +301,7 @@ function dxrPlayCanvas(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    sceneEmpty: (st) => { const C = coreCache.get(st); return !!(C && C.empty); },
     nearSet: (st) => nearSet(st),
     fakeViewParams(st) { const p = pageCam(st); return { near: p.near, far: p.far, t: p.near * Math.tan(p.vfov / 2), aspect: p.aspect }; },
     beforeActive(st) {
@@ -1370,7 +1371,7 @@ function dxrPlayCanvas(core) {
   // freed it; then, and for a skinned mesh, the mesh's local box). gsplat components seen from outside:
   // the resource's centres (one point per splat, thinned).
   const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
-  const coreCache = new WeakMap(); // state -> { at, key, set }
+  const coreCache = new WeakMap(); // state -> { at, key, set, empty }
   function splatCentres(g) {
     const cands = [g.resource, g._resource, g.instance && g.instance.resource, g.instance && g.instance.splat, g._placement && g._placement.resource, g._assetReference && g._assetReference.asset && g._assetReference.asset.resource, g.asset && st0AssetResource(g)];
     for (const r of cands) {
@@ -1452,7 +1453,7 @@ function dxrPlayCanvas(core) {
     const root = st.app.root, camLayers = st.cam.layers;
     const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
     const found = [];
-    let key = '', skipped = 0, other = 0;
+    let key = '', skipped = 0, other = 0, world = false;
     const meshes = (comp) => {
       if (!comp || !comp.enabled || !comp.entity || !comp.entity.enabled || !layersMeet(comp.layers, camLayers)) return;
       for (const mi of comp.meshInstances || []) {
@@ -1478,11 +1479,12 @@ function dxrPlayCanvas(core) {
       const m = g.entity.getWorldTransform().data, c = bb.center;
       const sc = Math.sqrt(Math.max(m[0] * m[0] + m[1] * m[1] + m[2] * m[2], m[4] * m[4] + m[5] * m[5] + m[6] * m[6], m[8] * m[8] + m[9] * m[9] + m[10] * m[10]));
       const wx = m[0] * c.x + m[4] * c.y + m[8] * c.z + m[12], wy = m[1] * c.x + m[5] * c.y + m[9] * c.z + m[13], wz = m[2] * c.x + m[6] * c.y + m[10] * c.z + m[14];
-      if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= Math.hypot(bb.halfExtents.x, bb.halfExtents.y, bb.halfExtents.z) * sc) { skipped++; continue; } // a splat world: no core
+      if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= Math.hypot(bb.halfExtents.x, bb.halfExtents.y, bb.halfExtents.z) * sc) { skipped++; world = true; continue; } // a splat world: no core
       found.push({ g, ctr, m, bb });
       key += `g${g.entity._guid || ''}:${ctr ? ctr.length : 'box'};`;
     }
-    if (C && C.key === key) { C.at = now; return C.set; }
+    const empty = !found.length && !other && !world;   // nothing, or only a floor / a backdrop
+    if (C && C.key === key) { C.at = now; C.empty = empty; return C.set; }
     const t0 = performance.now(), cands = [];
     let boxed = 0;
     for (const e of found) {
@@ -1516,7 +1518,7 @@ function dxrPlayCanvas(core) {
     }
     const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
     const set = parts.length ? { parts, other, note: `${found.length} part(s) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
-    coreCache.set(st, { at: now, key, set });
+    coreCache.set(st, { at: now, key, set, empty });
     return set;
   }
 
