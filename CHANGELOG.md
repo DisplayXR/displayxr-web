@@ -7,6 +7,14 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Fixed — `/call`: a camera or microphone that is slow to open no longer blocks joining
+
+- `addCall()` waited for the camera without a limit, so with an overloaded camera driver nobody could
+  join. After 10 s with the permission granted (time on the permission prompt does not count), the
+  call now goes on without the camera or microphone and adds it when it arrives. Until then
+  `handle.camera` is `'pending'`; then the new `camera` event says `{ state: 'ready' }`, or `error`
+  says why it failed. New `warning` codes: `camera-slow`, `mic-slow`.
+
 ## 1.73.0 — 2026-12-27
 
 ### Changed — `/model` (and `/viewer`): a third of the model in front of the glass, at every angle

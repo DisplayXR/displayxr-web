@@ -324,6 +324,7 @@ self view that looks wrong on the panel can be read off directly
 | `message` | `{ from, data }` | An app message from a participant (`send` / `broadcast`). Only app messages surface; the call's own wire messages never do |
 | `signal` | `{ state, code? }` | The signalling connection: `connected` (join, reconnect) · `reconnecting` (media keeps flowing) · `closed` (`code` says why, e.g. `expired`) |
 | `weave` | `{ id, state, reason?, ms, kind }` | A tile's weave settled: its first join, or its re-join after a resize. `id` is a participant's or `'self'`; `kind` `'camera'` or `'content'` (their shared app); `state` `'woven'` or `'flat'` (the wall will not weave it — `reason`) |
+| `camera` | `{ state }` | `ready`: a camera that was slow to open has arrived and is being sent (`handle.camera` was `'pending'` until then) |
 | `speaking` | `{ id, on, kind }` | A participant (or `'self'`) started / stopped speaking (`kind` is always `'camera'`) |
 | `content` | `{ id, on, appName, reason? }` | A participant (or `'self'`) started / stopped [sharing a 3D app](#sharing-a-3d-app). Your own stop says why: `'stopped'`, `'ended'` (the app exited), `'left'` |
 
@@ -549,14 +550,14 @@ shadow root. If the chrome ever moves into one, the same names become `::part(ba
 **Strings** (`theme.strings`) override any subset of the chrome's text by key, which is also how
 you localise it. Keys and defaults: lobby — `lobbyStartTitle` ("Start a 3D call"),
 `lobbyJoinTitle`, `lobbyFullTitle`, `lobbyLeftTitle`, `lobbyFullText` (`{maxPeers}`),
-`lobbyText` (`{camera}`, `{kind}`), `cameraDefault`, `kindBusy`, `kindNone`, `kindSbs` /
+`lobbyText` (`{camera}`, `{kind}`), `cameraDefault`, `kindBusy`, `kindNone`, `kindPending`, `kindSbs` /
 `kindMono` (`{width}`, `{height}`), `liftOff`, `liftChecking`, `liftMissing`, `liftNoProvider`,
 `liftNative` (`{provider}`), `liftWeb`, `liftProven`, `liftUnproven`, `start`, `join`, `rejoin`,
 `retryCamera`, `cameraSelect`, `joining`; invite — `waitingTitle`, `waitingText`, `inviteTitle`,
 `inviteText`, `inviteLink`, `copyLink`, `copied`, `pressCopy`, `qrLabel`; banner — `banner2D`,
 `bannerLink`; bar — `mute`, `unmute`, `cameraOn`, `cameraOff`, `cameraRetry`, `cameraBusyRetry`
 (`{cameraBusy}`), `depth`, `invite`, `leave`; tiles — `connecting`, `reconnecting`, `leftCall`,
-`cameraOffPlate`, `noCamera`, `unreachable`, `cameraBusy`, `you`, `badge3D`, `badge2D3D`,
+`cameraOffPlate`, `noCamera`, `cameraStarting`, `unreachable`, `cameraBusy`, `you`, `badge3D`, `badge2D3D`,
 `badge2D`, `badgePending`. `{…}` placeholders are filled by the module.
 
 **What theming cannot reach, by design.** A woven tile and every ancestor of it must be visually
@@ -749,6 +750,7 @@ Each row is what the widget emits (`error` / `warning` events, `handle.camera`,
 |---|---|---|
 | A tile says "Can't reach this participant" | `error` `unreachable` (`error.peer` = the tile) | That pair has had no connection for ~10 s: one side is on a network that needs a relay (TURN). Retries continue in the background and the plate clears on its own if it connects. Fix: TURN on your signalling server, or your own `iceServers`; on the hosted server, check its health endpoint's `turn` |
 | "Camera busy" plate on your self view; `handle.camera === 'busy'` | `error` `camera-busy` | Every camera is held by another process. **On 3D laptops that is usually the eye tracker**, which owns the camera while tracking; the call joins audio-only. Fix: the "Retry camera" button / `call.retryCamera()` once it is free, or `camera: <deviceId>` for a different device. The DisplayXR Browser's built-in "3D Camera" device reads the pair *without* taking it from tracking, so prefer it where present (`camera: 'auto'` does) |
+| "Starting camera…" on your self view; `handle.camera === 'pending'` after `addCall()` resolved | `warning` `camera-slow` (`mic-slow` for the microphone) | The browser has permission but the camera did not open within 10 s, for example on an overloaded computer. Joining works without it. It is added when it arrives (`camera` event, `ready`); if it fails, an `error` says why |
 | The call sends a hand tracker's (or another sensor's) IR picture as its camera | — (`diagnostics().local.skipped` lists left-out devices as `excluded`) | Before 1.48 the last-resort probe opened any video input, and a hand-tracking camera can be wide enough to look like a pair (seen on Windows). Fixed: sensor labels are never probed. A sensor with an unusual label: `cameraExclude: ['its label']` |
 | No camera prompt, or denied | `error` `permission-denied` / `no-camera` | `permission-denied`: the prompt was refused, a policy forbids it, or the context is insecure (`http://` on a LAN IP). `no-camera`: no device. Fix: serve over `https://` or `localhost`; reset the site's camera permission in the browser's site settings (the lock icon in the address bar) and reload |
 | Cannot reach the signalling server | `error` `signaling-unreachable` | The URL is wrong, the server is down, or a proxy blocks WebSockets. Check `signaling`; for self-hosted, that `wss://` (not `ws://`) is used from an `https://` page |
