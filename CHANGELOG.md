@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.73.1 — 2026-12-27
+
 ### Fixed — `/call`: a camera or microphone that is slow to open no longer blocks joining
 
 - `addCall()` waited for the camera without a limit, so with an overloaded camera driver nobody could
