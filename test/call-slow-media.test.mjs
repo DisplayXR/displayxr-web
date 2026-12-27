@@ -41,7 +41,7 @@ function start(extra = {}) {
   const s = { call: null, events: [], signaling };
   s.done = addCall(null, host, { signaling, room: 'R'.repeat(22), ui: false, autoJoin: false, audio: false, selfView: false, camera: 'mono', sendConvergence: false, ...extra }).then((call) => {
     s.call = call;
-    for (const t of ['camera', 'error']) call.on(t, (e) => s.events.push([t, e.state || e.code]));
+    for (const t of ['camera', 'mic', 'error']) call.on(t, (e) => s.events.push([t, e.state || e.code]));
   });
   return s;
 }
@@ -172,6 +172,23 @@ test('a slow microphone does not block either, and is added when it arrives', as
   await flush();
   assert.equal(s.call.localStream.getAudioTracks()[0], d.audio[0].t);
   assert.equal(s.call.localStream.getVideoTracks()[0], d.video[0].t, 'the camera is kept');
+  assert.deepEqual(s.events, [['mic', 'ready']]);
+  s.call.leave();
+});
+
+test('a slow microphone that fails says so', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = devices();
+  const s = start({ audio: true });
+  await flush();
+  d.video[0].arrive();
+  await flush();
+  t.mock.timers.tick(OPEN_WAIT_MS);
+  await flush();
+  assert.deepEqual(s.events, []);
+  d.audio[0].fail('NotReadableError');
+  await flush();
+  assert.deepEqual(s.events, [['mic', 'failed']]);
   s.call.leave();
 });
 
@@ -204,4 +221,5 @@ test('a microphone that arrives after leaving is stopped', async (t) => {
   d.audio[0].arrive();
   await flush();
   assert.ok(!live(d.audio[0].t));
+  assert.deepEqual(s.events, []);
 });

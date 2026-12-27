@@ -546,6 +546,11 @@ export interface CallEvents {
    * `handle.camera` reads `'pending'`. If it fails instead, an `error` event says why.
    */
   camera: { state: 'ready' };
+  /**
+   * After the warning `mic-slow`: `'ready'` = the microphone has arrived, is in `localStream` and is
+   * being sent; `'failed'` = it did not open, so the call goes on without it.
+   */
+  mic: { state: 'ready' | 'failed' };
   /** A participant's display name arrived or changed (`name: null` = they cleared it). */
   name: { id: string; name: string | null };
   /**

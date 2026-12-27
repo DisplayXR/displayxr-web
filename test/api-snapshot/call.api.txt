@@ -80,6 +80,7 @@ interface CallEvents
   CallEvents.joined: joined:{room:string;id:string}
   CallEvents.left: left:{room:string|null;reason:string}
   CallEvents.message: message:{from:string;data:unknown}
+  CallEvents.mic: mic:{state:'ready'|'failed'}
   CallEvents.name: name:{id:string;name:string|null}
   CallEvents.peer: peer:{id:string}
   CallEvents.peerleft: peerleft:{id:string;reason:string}
