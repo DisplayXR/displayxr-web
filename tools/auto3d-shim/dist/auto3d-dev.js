@@ -1,4 +1,4 @@
-// DisplayXR auto-3D 0.9.10 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.11 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (() => {
 'use strict';
 function dxrDevHost(loadCore) {
@@ -612,7 +612,7 @@ function dxrSentinel(cfg, cap) {
 const CORE = function (cfg, cap, S) {
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.10'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.11'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -1013,7 +1013,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.lateSubject = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     if (!(st.verdict && st.verdict.done)) { st.verdict = null; st.objLike = false; }
     estimateConvergence(st, true);
     st.piv = null; // the display rig's pivot re-anchors on the page camera's axis (pivotOffset)
@@ -1615,7 +1615,8 @@ function dxrCore(cfg, cap, S) {
         else { rig = 'display'; why = src === 'target' ? `object on a turntable (target: ${st.conv.via || 'the page'})` : 'an object seen from outside (no page target: the estimator)'; }
       }
     }
-    setAutoRig(rig, why, !st.rigDecided);
+    if (st.lateSubject && rig !== site.rig) fadeRig(st, rig, why);
+    else setAutoRig(rig, why, !st.rigDecided);
     st.rigDecided = true;
   }
   function setAutoRig(rig, why, first) {
@@ -1665,6 +1666,9 @@ function dxrCore(cfg, cap, S) {
     const quiet = !(guard.loading && guard.loading(t));
     if (!late && (!set || t - V.since < T.settleMs || !quiet || V.moved)) return null;
     if (!late && !st.overlayTracked && !(st.ovl && st.ovl.looks >= 3) && t - V.t0 < 2500) return null;
+    let empty = false;
+    if (!set) { try { empty = typeof st.ad.sceneEmpty === 'function' && !!st.ad.sceneEmpty(st); } catch (e) { empty = false; } }
+    if (empty) { finish(false, false, 'nothing in the scene yet (decided again when a model appears)'); V.done.empty = true; return V.done; }
     if (!set) return finish(false, false, `no subject found in the scene${held ? '' : capped ? ' (the surface read did not finish in time)' : ''}`);
     if (V.moved) return finish(false, false, 'the camera target moves (a follow camera, a pan or a scripted path)');
     let dv = d, Fv = F;
@@ -1768,6 +1772,20 @@ function dxrCore(cfg, cap, S) {
     return o;
   }
   function verdictWatch(st) {
+    const V = st.verdict;
+    if (V && V.done && V.done.empty) {
+      let s = null, still = true;
+      try {
+        s = st.ad.sampler(st);
+        if (s && st.conv.d > 0) { st.ad.coreSet(st, s, { d: st.conv.d }); still = !!st.ad.sceneEmpty(st); }
+      } catch (e) { still = true; }
+      if (still) return;
+      st.verdict = null; st.lateSubject = true;
+      info('object test: a model appeared in the empty scene, testing it');
+    } else if (st.lateSubject && V && V.done) {
+      decideAutoRig(st, st.conv.src);
+      st.lateSubject = false;
+    }
   }
   function demote(st, why) {
     const V = st.verdict;
@@ -3804,6 +3822,7 @@ function dxrThree(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    sceneEmpty: (st) => { const C = coreCache.get(st); return !!(C && C.empty); },
     fakeViewParams(st) {
       const cam = st.mainCam;
       return {
@@ -5165,7 +5184,7 @@ function dxrThree(core) {
   }
 
   const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
-  const coreCache = new WeakMap(); // state -> { at, key, set }
+  const coreCache = new WeakMap(); // state -> { at, key, set, empty }
   function positionsOf(pos) {
     if (!pos || !(pos.count >= 3)) return null;
     const arr = pos.array;
@@ -5183,7 +5202,7 @@ function dxrThree(core) {
     if (C && now - C.at < CORE_CHECK_MS) return C.set;
     const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
     const found = [];
-    let key = '', skipped = 0, other = 0;
+    let key = '', skipped = 0, other = 0, world = false;
     scene.traverseVisible((o) => {
       const splat = isSplatMesh(o);
       if (!splat && !(o.isMesh || o.isPoints)) return;
@@ -5194,7 +5213,7 @@ function dxrThree(core) {
         const S = splatSample(o);
         if (!S) return;
         const wx = xfX(m, S.cx, S.cy, S.cz), wy = xfY(m, S.cx, S.cy, S.cz), wz = xfZ(m, S.cx, S.cy, S.cz);
-        if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= S.r * sc) { skipped++; return; } // a splat world: no core
+        if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= S.r * sc) { skipped++; world = true; return; } // a splat world: no core
         found.push({ o, splat: S }); key += `s${o.id}:${S.n};`;
         return;
       }
@@ -5211,7 +5230,8 @@ function dxrThree(core) {
       found.push({ o, g, pos, bb });
       key += `${o.id}:${g.id}:${pos ? pos.count + '.' + (pos.version || 0) : 0};`;
     });
-    if (C && C.key === key) { C.at = now; return C.set; }
+    const empty = !found.length && !other && !world;   // nothing, or only a floor / a backdrop
+    if (C && C.key === key) { C.at = now; C.empty = empty; return C.set; }
     const t0 = performance.now(), cands = [];
     let boxed = 0;
     for (const e of found) {
@@ -5224,7 +5244,7 @@ function dxrThree(core) {
     }
     const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
     const set = parts.length ? { parts, other, note: `${found.length} mesh(es) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
-    coreCache.set(st, { at: now, key, set });
+    coreCache.set(st, { at: now, key, set, empty });
     return set;
   }
 
@@ -5433,6 +5453,7 @@ function dxrPlayCanvas(core) {
       };
     },
     coreSet: (st, s, ref) => coreSet(st, s, ref),
+    sceneEmpty: (st) => { const C = coreCache.get(st); return !!(C && C.empty); },
     nearSet: (st) => nearSet(st),
     fakeViewParams(st) { const p = pageCam(st); return { near: p.near, far: p.far, t: p.near * Math.tan(p.vfov / 2), aspect: p.aspect }; },
     beforeActive(st) {
@@ -6292,7 +6313,7 @@ function dxrPlayCanvas(core) {
   }
 
   const CORE_POINTS = 12000, CORE_TRIS = 24000, CORE_CHECK_MS = 500;
-  const coreCache = new WeakMap(); // state -> { at, key, set }
+  const coreCache = new WeakMap(); // state -> { at, key, set, empty }
   function splatCentres(g) {
     const cands = [g.resource, g._resource, g.instance && g.instance.resource, g.instance && g.instance.splat, g._placement && g._placement.resource, g._assetReference && g._assetReference.asset && g._assetReference.asset.resource, g.asset && st0AssetResource(g)];
     for (const r of cands) {
@@ -6366,7 +6387,7 @@ function dxrPlayCanvas(core) {
     const root = st.app.root, camLayers = st.cam.layers;
     const F = (ref && ref.F) || core.stageFrame(s, ref && ref.d > 0 ? ref.d : 0);
     const found = [];
-    let key = '', skipped = 0, other = 0;
+    let key = '', skipped = 0, other = 0, world = false;
     const meshes = (comp) => {
       if (!comp || !comp.enabled || !comp.entity || !comp.entity.enabled || !layersMeet(comp.layers, camLayers)) return;
       for (const mi of comp.meshInstances || []) {
@@ -6391,11 +6412,12 @@ function dxrPlayCanvas(core) {
       const m = g.entity.getWorldTransform().data, c = bb.center;
       const sc = Math.sqrt(Math.max(m[0] * m[0] + m[1] * m[1] + m[2] * m[2], m[4] * m[4] + m[5] * m[5] + m[6] * m[6], m[8] * m[8] + m[9] * m[9] + m[10] * m[10]));
       const wx = m[0] * c.x + m[4] * c.y + m[8] * c.z + m[12], wy = m[1] * c.x + m[5] * c.y + m[9] * c.z + m[13], wz = m[2] * c.x + m[6] * c.y + m[10] * c.z + m[14];
-      if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= Math.hypot(bb.halfExtents.x, bb.halfExtents.y, bb.halfExtents.z) * sc) { skipped++; continue; } // a splat world: no core
+      if (Math.hypot(wx - F.px, wy - F.py, wz - F.pz) <= Math.hypot(bb.halfExtents.x, bb.halfExtents.y, bb.halfExtents.z) * sc) { skipped++; world = true; continue; } // a splat world: no core
       found.push({ g, ctr, m, bb });
       key += `g${g.entity._guid || ''}:${ctr ? ctr.length : 'box'};`;
     }
-    if (C && C.key === key) { C.at = now; return C.set; }
+    const empty = !found.length && !other && !world;   // nothing, or only a floor / a backdrop
+    if (C && C.key === key) { C.at = now; C.empty = empty; return C.set; }
     const t0 = performance.now(), cands = [];
     let boxed = 0;
     for (const e of found) {
@@ -6429,7 +6451,7 @@ function dxrPlayCanvas(core) {
     }
     const parts = core.sampleSurface(cands, CORE_POINTS, CORE_TRIS);
     const set = parts.length ? { parts, other, note: `${found.length} part(s) read${boxed ? `, ${boxed} by bounding box` : ''}, ${skipped} left out as stage (${other} of them other geometry); ${(performance.now() - t0).toFixed(1)} ms` } : null;
-    coreCache.set(st, { at: now, key, set });
+    coreCache.set(st, { at: now, key, set, empty });
     return set;
   }
 

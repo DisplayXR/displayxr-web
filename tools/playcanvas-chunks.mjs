@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 /** The chunks the SDK matches anchors in (GLSL; the SDK forces WebGL2). */
-export const CHUNKS = ['gsplatCornerVS', 'gsplatCommonVS', 'gsplatModifyVS', 'gsplatModifyPS', 'refractionDynamicPS'];
+export const CHUNKS = ['gsplatPackingPS', 'gsplatCornerVS', 'gsplatCommonVS', 'gsplatModifyVS', 'gsplatModifyPS', 'refractionDynamicPS'];
 
 /** Every registered GLSL chunk of a built playcanvas.mjs, by name. */
 export function glslChunks(src) {

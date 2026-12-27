@@ -2647,6 +2647,20 @@ right = left shifted by the fake's parallax. Controls: `-raw-ctl` (`gpuClearFix:
 the whole canvas and wipes the left eye) and `-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no
 `getForRender` to wrap: flat with the v0.9.7 reason, nothing converted).
 
+### A model that arrives after the test (v0.9.11)
+
+three.js's `webgpu_loader_gltf` example on the panel, 2026-12-26: the background only, on the camera rig. The model's
+host was answering 503, so there was nothing to test, and the page converted correctly once it loaded. But the same
+page with the model 14 s late kept the camera rig for good: the object test gives up after `T.settleMaxMs` (8 s), and
+its verdict is the page's.
+
+A verdict on a scene with nothing in it but a floor or a backdrop is now provisional (`verdict.empty`, from the
+adapters' `sceneEmpty()`: three.js and PlayCanvas). `verdictWatch` looks for the first geometry, starts the test afresh
+when it appears, and an object then gets the display rig through the morph or the fade, never a cut. It is still one
+decision per page: any other verdict stays, and a splat world or other geometry around the camera is not empty.
+
+**Test.** `rig-object-late-12s`: the turntable page with its subject 12 s late.
+
 ### A camera that follows a character (v0.9.10)
 
 `swingverse.app`, a third-person game in a city, on the panel with 0.9.9: the buildings look flat, and the character is

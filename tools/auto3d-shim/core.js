@@ -422,6 +422,7 @@ function dxrCore(cfg, cap, S) {
   //                               The open scene then latches at once with that reason (fixed focus, real
   //                               scale, camera rig: one rig per page), with no estimator and no object test
   //   coreSet(s, ref)?         -> OPTIONAL: the subject's surface points (objectVerdict, coreGlass), or null
+  //   sceneEmpty(st)?          -> OPTIONAL: the last coreSet read found nothing but, at most, a floor or a backdrop
   //   nearSet(st, s)?          -> OPTIONAL: real points of a WORLD (nearGuardK), { parts: [{ pts, k, stride, m }] } or null
   //   surfacePending()?        -> OPTIONAL (v0.9.2): true while that surface read is still under way; the
   //                               strict object test then holds its verdict past T.settleMaxMs (T.settleHoldMs)
@@ -688,7 +689,7 @@ function dxrCore(cfg, cap, S) {
     const dr = depthRangeFor(st);
     st.near = dr.near; st.far = dr.far;
     try { st.session.updateRenderState({ depthNear: dr.near, depthFar: dr.far }); } catch (e) { /* ignore */ }
-    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
+    st.rigScale = null; st.follow = null; st.convGlide = null; st.convOffSince = 0; st.rigScaleWait = null; st.rigDecided = false; st.lateSubject = false; st.rigSwitch = null; st.glass = null; st.dp0 = 0; st.eyeK = 1; st.morph = null; st.anchorW = 1; // a new activation decides the rig's scale again (setScaleOnce)
     // ONE RIG DECISION PER PAGE (v0.9.0): the object test's verdict is the page's, not the activation's. A turn-off and
     // on (Ctrl+Alt+3) keeps it, so the switch back is decided exactly as before (the same rig, its glass read from the
     // set the verdict froze) instead of a fresh test on whatever the page shows then: before, the return re-ran it,
@@ -1517,7 +1518,9 @@ function dxrCore(cfg, cap, S) {
         else { rig = 'display'; why = src === 'target' ? `object on a turntable (target: ${st.conv.via || 'the page'})` : 'an object seen from outside (no page target: the estimator)'; }
       }
     }
-    setAutoRig(rig, why, !st.rigDecided);
+    // A subject that arrived after go-live (verdictWatch): the change is shown as a morph or a fade, never a cut.
+    if (st.lateSubject && rig !== site.rig) fadeRig(st, rig, why);
+    else setAutoRig(rig, why, !st.rigDecided);
     st.rigDecided = true;
   }
   // Logs a change, and the first decision of an activation (a re-decision on the same rig is silent).
@@ -1600,6 +1603,10 @@ function dxrCore(cfg, cap, S) {
     // The overlay watch needs three looks to see page elements follow the camera: wait for them (at
     // most until the cap), so a page with hotspots never starts on the display rig.
     if (!late && !st.overlayTracked && !(st.ovl && st.ovl.looks >= 3) && t - V.t0 < 2500) return null;
+    // NOTHING IN THE SCENE YET (v0.9.11): a verdict on an empty scene is provisional (verdictWatch takes it again).
+    let empty = false;
+    if (!set) { try { empty = typeof st.ad.sceneEmpty === 'function' && !!st.ad.sceneEmpty(st); } catch (e) { empty = false; } }
+    if (empty) { finish(false, false, 'nothing in the scene yet (decided again when a model appears)'); V.done.empty = true; return V.done; }
     if (!set) return finish(false, false, `no subject found in the scene${held ? '' : capped ? ' (the surface read did not finish in time)' : ''}`);
     if (V.moved) return finish(false, false, 'the camera target moves (a follow camera, a pan or a scripted path)');
     // AT THE SUBJECT (v0.9.2): an adapter whose target is INFERRED, not given by the page (the GL level: an orbit
@@ -1724,6 +1731,23 @@ function dxrCore(cfg, cap, S) {
     // ONE DECISION PER PAGE (David 2026-11-27): the page's own controls drive everything after it. An
     // object stays an object in orbit, fly and zoom; the glass is a function of where the page camera
     // stands (coreGlass, radial), so nothing here watches the camera any more.
+    // The one exception is not a second decision but the first real one (v0.9.11): a scene with
+    // nothing in it but a floor or a backdrop when the test ran out of time (a model that takes longer than T.settleMaxMs to arrive). The page
+    // shows its background with the camera rig meanwhile; the first geometry starts the test afresh.
+    const V = st.verdict;
+    if (V && V.done && V.done.empty) {
+      let s = null, still = true;
+      try {
+        s = st.ad.sampler(st);
+        if (s && st.conv.d > 0) { st.ad.coreSet(st, s, { d: st.conv.d }); still = !!st.ad.sceneEmpty(st); }
+      } catch (e) { still = true; }
+      if (still) return;
+      st.verdict = null; st.lateSubject = true;
+      info('object test: a model appeared in the empty scene, testing it');
+    } else if (st.lateSubject && V && V.done) {
+      decideAutoRig(st, st.conv.src);
+      st.lateSubject = false;
+    }
   }
   function demote(st, why) {
     const V = st.verdict;
