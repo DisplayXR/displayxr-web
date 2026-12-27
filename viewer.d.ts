@@ -11,9 +11,15 @@ export interface SubjectBounds {
   extent: number[];
   /**
    * Model-space z placed on the zero-disparity plane (+z toward the viewer), when it is not
-   * `center[2]`. `addModel`'s robust framing sets it to the surface's 75th-percentile depth.
+   * `center[2]`. `addModel`'s robust framing sets it to the plane at rest
+   * (yaw 0, pitch 0) and moves it as the model turns.
    */
   screenPlaneZ?: number;
+  /**
+   * `addModel` robust framing only: the surface points the plane is read from as the model turns.
+   * Not enumerable, so a copy or a JSON save of the frame leaves it out and keeps `screenPlaneZ` fixed.
+   */
+  readonly glassPoints?: ArrayLike<number>;
   /** `[back, front]` model-space z the `depth: 'auto'` option measures, when not the fit box. */
   depthRange?: number[];
   /** `addModel` robust framing only: the bounding box it started from (`framing: 'box'`'s frame). */
@@ -28,6 +34,12 @@ export interface FitToOptions {
    * zoom. Survives `resetPose` (it is framing, not pose); a later `fitTo` without it drops it.
    */
   screenPlaneZ?: number;
+  /**
+   * Points spread over the subject's surface by area (xyz triplets, model space). The
+   * zero-disparity plane then follows the turn: a third of the subject's depth in front of it, two
+   * thirds behind, at every angle. Overrides `screenPlaneZ`. A few thousand points are plenty.
+   */
+  glassPoints?: ArrayLike<number>;
   /** `[back, front]` model-space z for the `depth: 'auto'` measure. Unset: the fit box. */
   depthRange?: number[];
 }

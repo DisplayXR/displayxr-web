@@ -73,8 +73,8 @@ metres (`--metres` = metres per source unit: 0.01 for centimetres), decimates, r
 the glTF-Transform `optimize` line on its output (Blender writes PNG textures; WebP is far smaller).
 No Blender: say the format cannot be converted here, and ask for a GLB.
 
-Units: `addModel` frames the model on the glass from its surface (screen plane at the 75th-percentile
-depth, pivot at the median, fit from trimmed extents), so units, offset and a thin tail do not break
+Units: `addModel` frames the model on the glass from its surface (a third of its
+depth in front, pivot at the median, fit from trimmed extents), so units, offset and a thin tail do not break
 it; a model you place in your own `addScene` must be in **metres, centred** (its real size: a
 helmet is ~0.3 m, not 2 m).
 

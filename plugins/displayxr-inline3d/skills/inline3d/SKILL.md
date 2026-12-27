@@ -73,9 +73,9 @@ such as a jump for "say hi", and say so). `addModel` does not drive clips.
 
 ## 3. Depth and comfort (`docs/making-3d-look-right.md`, twelve rules)
 
-The subject straddles the glass (z = 0): about a quarter in front, the rest just behind, at real
-proportions; don't push it back, shrink it or flatten it. `addModel` does this by default (SDK
-1.57.0+): screen plane at the surface's 75th-percentile depth toward the viewer, pivot at the surface's
+The subject straddles the glass (z = 0): a third of its depth in front, two thirds behind, at real
+proportions; don't push it back, shrink it or flatten it. `addModel` does this by default, at
+every angle as the model turns (SDK 1.73.0+; fixed at load before), with the pivot at the surface's
 median, fit from trimmed extents, so a thin tail or antenna moves neither size nor depth; keep that
 placement (`framing: 'box'` restores the old bounding-box centring, only for a reason you can name).
 Your own scene: `glassDistance(sampleSurface(model), camera.position)` (SDK 1.61.0+) gives the glass distance for one subject.

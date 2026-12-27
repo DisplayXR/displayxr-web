@@ -15,6 +15,9 @@ import {
   meshesOfPlayCanvasEntity,
   ROBUST_SAMPLES,
   SCREEN_PLANE_PERCENTILE,
+  GlassFollower,
+  glassPointsOf,
+  GLASS_POINTS,
   FULL_BOX_CAP,
   robustFitExtent,
   FRAMINGS,
@@ -84,14 +87,19 @@ test('the sample is deterministic (fixed seed) and the default size', () => {
   assert.equal(sampleSurface([{ positions: new Float32Array(9), indices: null }]), null, 'zero area: nothing to sample');
 });
 
-test('parity with displayxr-common robust_frame.h: same RNG, same samples, same percentiles', () => {
-  // Reference values printed by common v2.35.0's dxr::RobustFrameSampler (clang, with and without
-  // FMA contraction: identical) on this exact mesh: a bumpy 16x16 grid, a thin tail to z = -3 and
-  // one zero-area triangle (skipped by both).
-  const r = robustRng();
-  assert.equal(r(), 0.17545975040345752);
-  assert.equal(r(), 0.6660226166951394);
-  assert.equal(r(), 0.70221807305384065);
+// [yaw, pitch, depth on the glass]: pivot at the origin.
+const PARITY = [
+  [0, 0, 0.18613117436567944],
+  [45, 0, 0.22156429290771484],
+  [90, 0, 0.15554404258728027],
+  [180, 0, -0.12536173065503436],
+  [270, 0, 0.14139026403427124],
+  [30, 25, 0.22220892707506817],
+  [200, -40, -0.0025701522827148438],
+];
+
+/** The mesh both repositories pin: a bumpy 16x16 grid, a thin tail to z = -3, one zero-area triangle. */
+function parityMesh() {
   const P = [];
   const I = [];
   for (let i = 0; i <= 16; i++) for (let j = 0; j <= 16; j++) P.push(i / 16 - 0.5, j / 16 - 0.5, ((i * 7 + j * 3) % 11) / 32);
@@ -102,6 +110,18 @@ test('parity with displayxr-common robust_frame.h: same RNG, same samples, same 
   const n = P.length / 3;
   P.push(0, 0, 0, 0.0078125, 0, 0, 0, 0, -3, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5);
   I.push(n, n + 1, n + 2, n + 3, n + 4, n + 5);
+  return { P, I };
+}
+
+test('parity with displayxr-common robust_frame.h: same RNG, same samples, same percentiles', () => {
+  // Reference values printed by common v2.35.0's dxr::RobustFrameSampler (clang, with and without
+  // FMA contraction: identical) on this exact mesh: a bumpy 16x16 grid, a thin tail to z = -3 and
+  // one zero-area triangle (skipped by both).
+  const r = robustRng();
+  assert.equal(r(), 0.17545975040345752);
+  assert.equal(r(), 0.6660226166951394);
+  assert.equal(r(), 0.70221807305384065);
+  const { P, I } = parityMesh();
   const S = sampleSurface([{ positions: new Float32Array(P), indices: new Uint32Array(I) }]);
   assert.equal(S.triangles, 513, 'the zero-area triangle is skipped, as natively');
   assert.equal(S.area, 3.6731711886823177);
@@ -136,10 +156,11 @@ test('AREA weighting: a dense cluster of tiny triangles does not drag the pivot 
   near(vz[vz.length >> 1], 0.8, 1e-6, 'a vertex median WOULD sit on the decal');
 });
 
-test('screen plane = the 75th-percentile depth: ~25% of the surface in front of the glass', () => {
+test("framing 'area': screen plane = the 75th-percentile depth, ~25% of the surface in front of the glass, fixed", () => {
   // A wall in the y-z plane, z uniform on [-1, 1]: p50 = 0, p75 = 0.5, p01/p99 = ∓0.98.
   const m = [rect('x', 0, [0, 1], [-1, 1])];
-  const f = robustFrame(m, boxOf(m));
+  const f = robustFrame(m, boxOf(m), { framing: 'area' });
+  assert.equal(f.glassPoints, undefined);
   assert.equal(SCREEN_PLANE_PERCENTILE, 0.75);
   near(f.screenPlaneZ, 0.5, 0.02, 'p75 z');
   near(f.center[2], 0, 0.02, 'pivot z = median');
@@ -151,6 +172,72 @@ test('screen plane = the 75th-percentile depth: ~25% of the surface in front of 
   let front = 0;
   for (const z of S.z) if (z > f.screenPlaneZ) front++;
   near(front / S.z.length, 0.25, 0.01, 'share in front');
+});
+
+// ── the glass at every orientation ──────────────────────────────────────────────────────────
+
+/** Share of the surface's 5-95 % depth in front of the plane a viewer draws, from ALL the samples. */
+function shareInFront(S, center, yaw, pitch, glass) {
+  const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
+  const d = [-Math.cos(p) * Math.sin(y), Math.sin(p), Math.cos(p) * Math.cos(y)];
+  const z = Float64Array.from(S.x, (x, i) => (x - center[0]) * d[0] + (S.y[i] - center[1]) * d[1] + (S.z[i] - center[2]) * d[2]).sort();
+  const lo = percentileSorted(z, 0.05), hi = percentileSorted(z, 0.95);
+  return (hi - glass) / (hi - lo);
+}
+
+test('a third of the depth stays in front at every angle, on a lopsided model, in both viewers', () => {
+  // A 1x1x1 body with a long tail behind it: the pivot (the median) is far from the middle.
+  const m = [
+    rect('z', 0.5, [-0.5, 0.5], [-0.5, 0.5]), rect('z', -0.5, [-0.5, 0.5], [-0.5, 0.5]),
+    rect('x', 0.5, [-0.5, 0.5], [-0.5, 0.5]), rect('x', -0.5, [-0.5, 0.5], [-0.5, 0.5]),
+    rect('x', 0.1, [-0.15, 0.15], [-2.5, -0.5]), rect('x', -0.1, [-0.15, 0.15], [-2.5, -0.5]),
+  ];
+  const S = sampleSurface(m);
+  const f = robustFrame(m, boxOf(m));
+  assert.equal(f.glassPoints.length, 3 * GLASS_POINTS);
+  assert.ok(!Object.keys(f).includes('glassPoints'), 'not enumerable: a saved frame stays small');
+  const fo = fitOptionsOf(f);
+  assert.equal(fo.glassPoints, f.glassPoints);
+  const [sv, pv] = viewers();
+  for (const v of [sv, pv]) v.fitTo(f.center, f.extent, fo);
+  near(sv.getSubjectBounds().center.z, sv._fitScale * (f.center[2] - f.screenPlaneZ), 1e-7, 'screenPlaneZ is the plane at rest');
+  for (const pitch of [-25, 0, 25]) for (let yaw = 0; yaw < 360; yaw += 15) {
+    for (const v of [sv, pv]) v.setPose({ yaw, pitch });
+    const b = sv.getSubjectBounds();
+    assert.equal(JSON.stringify(pv.getSubjectBounds()), JSON.stringify(b), 'both viewers');
+    near(shareInFront(S, f.center, yaw, pitch, -b.center.z / b.scale), 1 / 3, 0.04, `yaw ${yaw} pitch ${pitch}`);
+  }
+  // Roll and zoom do not move the plane in the model; resetPose keeps the rule.
+  const shift = () => sv.getSubjectBounds().center.z / sv.getSubjectBounds().scale;
+  sv.setPose({ yaw: 40, pitch: 10 });
+  const at = shift();
+  sv.setPose({ roll: 30, zoom: 2 });
+  near(shift(), at, 1e-12);
+  // A later 2-argument fit drops it.
+  sv.fitTo(f.center, f.extent);
+  sv.setPose({ yaw: 90, zoom: 1, roll: 0 });
+  assert.equal(sv.getSubjectBounds().center.z, 0);
+  sv.dispose();
+  pv.dispose();
+});
+
+test("a page's own plane, a saved frame and 'area' stay fixed while the model turns", () => {
+  const m = [rect('x', 0, [0, 1], [-1, 1]), rect('z', 1, [-0.2, 0.2], [0, 1])];
+  const f = robustFrame(m, boxOf(m));
+  assert.equal(fitOptionsOf(JSON.parse(JSON.stringify(f))).glassPoints, undefined, 'a saved copy');
+  assert.equal(fitOptionsOf({ ...f, screenPlaneZ: 0.1 }).glassPoints, undefined, 'a spread copy');
+  assert.equal(fitOptionsOf(robustFrame(m, boxOf(m), { framing: 'area' })).glassPoints, undefined);
+  f.screenPlaneZ = 0.1;
+  assert.equal(fitOptionsOf(f).glassPoints, undefined, 'the frame itself, edited');
+});
+
+test('the glass depth on the shared parity mesh (the numbers the native side pins too)', () => {
+  const { P, I } = parityMesh();
+  const S = sampleSurface([{ positions: new Float32Array(P), indices: new Uint32Array(I) }]);
+  const g = new GlassFollower(glassPointsOf(S), [0, 0, 0]);
+  assert.equal(g.n, 2048);
+  const got = PARITY.map(([yaw, pitch]) => [yaw, pitch, g.depthAt(yaw, pitch)]);
+  got.forEach(([yaw, pitch, d], i) => near(d, PARITY[i][2], 1e-6, `yaw ${yaw} pitch ${pitch}`));
 });
 
 test('full-box guard: a thin tail is trimmed from the fit, but the FULL box never exceeds 90% of the tile', () => {
@@ -197,11 +284,11 @@ test('robustFrame refuses a surface that does not lie in the box (unreadable / q
 
 // ── the option ──────────────────────────────────────────────────────────────────────────────
 
-test("framing: 'robust' (default) | 'box'; anything else throws at the call", () => {
-  assert.deepEqual(FRAMINGS, ['robust', 'box']);
+test("framing: 'robust' (default) | 'area' | 'box'; anything else throws at the call", () => {
+  assert.deepEqual(FRAMINGS, ['robust', 'area', 'box']);
   assert.equal(resolveFraming(undefined), 'robust');
   assert.equal(resolveFraming('box'), 'box');
-  assert.throws(() => resolveFraming('tight'), /framing must be 'robust' or 'box' \(got "tight"\)/);
+  assert.throws(() => resolveFraming('tight'), /framing must be 'robust', 'area' or 'box' \(got "tight"\)/);
   const route = { engine: 'playcanvas', explicit: false };
   assert.throws(() => validateModelCall(makeCanvas(), 'a.glb', { framing: 3 }, route), /framing must be/);
   validateModelCall(makeCanvas(), 'a.glb', { framing: 'box' }, route);
@@ -242,7 +329,8 @@ test("PlayCanvas: frameOfEntity reads the triangles through the node's world tra
   assert.equal(meshes.length, 1);
   near(meshes[0].positions[2], -1 + 2, 1e-6, 'translated');
   const robust = frameOfEntity({}, e);
-  near(robust.screenPlaneZ, 2.5, 0.02, 'p75 in content space');
+  near(robust.screenPlaneZ, 2.3, 0.02, 'a third of the 5-95 % depth in front, in content space');
+  near(frameOfEntity({}, e, { framing: 'area' }).screenPlaneZ, 2.5, 0.02, 'p75 in content space');
   near(robust.center[2], 2, 0.02);
   const box = frameOfEntity({}, e, { framing: 'box' });
   assert.deepEqual(box, boundsOfEntity({}, e), "framing:'box' is the old frame, number for number");
@@ -250,6 +338,16 @@ test("PlayCanvas: frameOfEntity reads the triangles through the node's world tra
   // No readable triangles (the AABB-only engine fake): robust falls back to the box.
   const aabbOnly = { findComponents: () => [{ meshInstances: [{ aabb: { center: { x: 0, y: 1, z: 0 }, halfExtents: { x: 0.5, y: 1, z: 0.25 } } }] }] };
   assert.deepEqual(frameOfEntity({}, aabbOnly), { center: [0, 1, 0], extent: [1, 2, 0.5] });
+});
+
+test('PlayCanvas: a quantized mesh (normalized int16 positions, KHR_mesh_quantization) reads at its real size', () => {
+  const wall = rect('x', 0, [0, 1], [-1, 1]);
+  const e = fakeEntity({ positions: wall.positions.map((v) => Math.round(v * 32767)) }, { translate: [0, 0, 2] });
+  const vb = e.findComponents('render')[0].meshInstances[0].mesh.vertexBuffer;
+  assert.ok(meshesOfPlayCanvasEntity(e)[0].positions[2] < -30000, 'not flagged as normalized: taken as is');
+  vb.format = { elements: [{ name: 'POSITION', dataType: 2, normalize: true }] };
+  const P = meshesOfPlayCanvasEntity(e)[0].positions;
+  wall.positions.forEach((v, i) => near(P[i], v + (i % 3 === 2 ? 2 : 0), 1e-4));
 });
 
 // ── the viewers' fitTo(center, extent, opts) ────────────────────────────────────────────────

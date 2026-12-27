@@ -1282,42 +1282,42 @@ separate numbers from that sample:
 
 | | the rule | why |
 |---|---|---|
-| **Screen plane** | the surface's 75th-percentile depth toward the viewer | about 25% of the surface is in front of the glass, the rest just behind (the runtime's own auto-convergence target) |
+| **Screen plane** | a third of the way into the model's depth, from the front, read again at every angle | a third of the depth in front of the glass and two thirds behind, however the model is turned |
 | **Turn pivot** | the surface's median in x and z; y is the box centre | the model turns about its body, not about a point a tail pulled away |
 | **Fit extent** | the per-axis 1st–99th percentile, never tighter than the full box at 90% of the tile | an outlier does not shrink the subject, and nothing runs off the tile |
 
 `margin`, `fitSweep` (the swept width) and `depthLimit` apply to the fit extent exactly as before.
 Weighting by area rather than by vertex keeps dense detail (eyes, a text decal) from dominating.
-`handle.frame` reports what was used: `center` (the pivot), `extent`, `screenPlaneZ`, `depthRange`
+Depth is the range between the 5th and the 95th percentile of the surface along the view axis, so a
+thin tail does not count.
+`handle.frame` reports what was used: `center` (the pivot), `extent`, `screenPlaneZ` (the plane at yaw 0, pitch 0), `depthRange`
 (the 1st–99th percentile depth, which `depth: 'auto'` measures against the screen plane) and the
 original `box`.
 
 To override:
 
 ```js
+addModel(wall, canvas, 'dino.glb', { framing: 'area' });   // the plane fixed at load (the rule before 1.73.0)
 addModel(wall, canvas, 'dino.glb', { framing: 'box' });    // the bounding box, centre on the glass
 addModel(wall, canvas, 'dino.glb', { frame: savedFrame }); // your own frame; overrides `framing`
 ```
 
 `frame` takes the same shape as `handle.frame`, so a page can load once, copy `handle.frame`, and
 pin it; give `screenPlaneZ` to choose the depth on the glass, or leave it out to put `center` there.
+A plane you give, and the one in a saved copy of a frame, stays fixed as the model turns.
 A clip that moves the subject far from its rest pose is not followed: pass a `frame` for it.
 
-Two limits of this rule. The screen plane is measured once, in the rest pose as first drawn, and
-kept as a fixed slide of the pivot along the display's depth, so "about a quarter in front" holds at
-the starting turn and changes with the turn (a long model shown side-on at load has much more of
-itself in front once turned end-on). And a percentile of
-surface area follows where the area is, not where the depth is: an area cut tried on a watch, whose
-area is mostly in its case, put the glass on the dial. A page that frames its own subject can read
-the glass again at every angle from the distance range instead
-([Which rig](#which-rig--decide-by-what-the-user-moves-not-by-whether-you-hold-a-camera)). A page
+`framing: 'area'` puts the surface's 75th-percentile depth on the glass (a quarter of the surface in
+front), measured once in the rest pose. It has two limits: the share in front changes as the model
+turns, and a percentile of surface area follows where the area is, not where the depth is, so a watch,
+whose area is mostly in its case, gets the glass on its dial. A page
 that sizes something from the subject's depth (a backdrop's rear reach, a pop-out readout) measures
 from this screen plane: `getSubjectBounds()` below already includes it.
 
-The same rule is in `SceneViewer.fitTo(center, extent, { screenPlaneZ, depthRange })` for a page
-that frames its own subject; without the third argument `fitTo` puts `center` on the glass, as it
-always has. The native model viewer frames the same way, so a product keeps its size and placement
-when it is undocked.
+The same rule is in `SceneViewer.fitTo(center, extent, { glassPoints, depthRange })` for a page that
+frames its own subject: `glassPoints` is a few thousand points spread over its surface by area, as xyz
+triplets. `{ screenPlaneZ }` puts one fixed depth on the glass instead, and without the third argument
+`fitTo` puts `center` there, as it always has.
 
 ### Reading back where the subject is — `getSubjectBounds()`
 

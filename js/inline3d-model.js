@@ -568,7 +568,7 @@ function frameOf(object3d, { framing = 'robust', margin = 0.8 } = {}) {
   const box = boundsOf(object3d);
   if (!box || framing === 'box') return box;
   const meshes = meshesOfThreeObject(THREE, object3d);
-  const f = meshes ? robustFrame(meshes, box, { margin }) : null;
+  const f = meshes ? robustFrame(meshes, box, { margin, framing }) : null;
   if (!f) console.info("[inline3d/model] framing:'robust' fell back to the bounding box (no readable triangles).");
   return f || box;
 }

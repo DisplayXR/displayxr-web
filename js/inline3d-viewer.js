@@ -72,6 +72,7 @@ import {
   scaleViewport,
   mismatchWarning,
 } from './inline3d-buffer-limit.js';
+import { GlassFollower } from './inline3d-model-frame.js';
 import { viewerEaseFor, frameTrackingState } from './inline3d-viewer-ease.js';
 import { parseClearColor } from './inline3d-splat-shared.js';
 
@@ -377,6 +378,7 @@ export class SceneViewer {
     this._subjectHalf = [0, 0, 0];
     // fitTo's opts.screenPlaneZ, as model units the pivot sits in front of the glass (0 = none).
     this._screenPlaneShift = 0;
+    this._glass = null; // fitTo's opts.glassPoints: re-reads the shift as the subject turns
     this._framedDepth = null;
     this._yaw = 0;
     this._pitch = 0;
@@ -456,10 +458,13 @@ export class SceneViewer {
    * @param {number[]|{x:number,y:number,z:number}} extent  subject size, model space.
    * @param {object} [opts]
    * @param {number} [opts.screenPlaneZ]  model-space z to put on the zero-disparity plane, when it
-   *        is not the pivot's (addModel's robust framing passes the surface's 75th-percentile
-   *        depth). The subject still turns about `center`; the slide is applied in display space
+   *        is not the pivot's (addModel's robust framing passes the depth
+   *        a third of the way in). The subject still turns about `center`; the slide is applied in display space
    *        and scales with fit × zoom, so this depth stays on the glass under zoom. Unset: the
    *        centre is on the glass, exactly as before.
+   * @param {ArrayLike<number>} [opts.glassPoints]  points spread over the subject's surface by area
+   *        (xyz triplets, model space). The zero-disparity plane then follows the turn, with a third
+   *        of the subject's depth in front of it at every angle; overrides `screenPlaneZ`.
    * @param {number[]} [opts.depthRange]  `[back, front]` model-space z of the subject as the
    *        `depth: 'auto'` comfort measure should see it (addModel's robust framing passes the
    *        surface's 1st–99th percentile depth). Unset: the fit box, as before.
@@ -470,6 +475,9 @@ export class SceneViewer {
     // Model units the pivot sits IN FRONT of the screen plane (0 = the centre on the glass).
     const zp = opts && opts.screenPlaneZ;
     this._screenPlaneShift = Number.isFinite(zp) && Number.isFinite(c[2]) ? c[2] - zp : 0;
+    // opts.glassPoints: the plane follows the turn (a third of the depth in front at every angle),
+    // read in _applyTransform; `screenPlaneZ` is then only its value at yaw 0, pitch 0.
+    this._glass = opts && opts.glassPoints ? new GlassFollower(opts.glassPoints, c) : null;
     // opts.depthRange: the subject's [back, front] model z as the `depth` option should measure it
     // (robust framing: the surface's 1st–99th percentile), kept relative to the glass. Null = the
     // fit box (±extent/2 about the centre), as before.
@@ -521,9 +529,8 @@ export class SceneViewer {
 
       // DEPTH: the subject sits CENTRED on the zero-disparity plane, and that is the whole rule
       // for a page that calls fitTo(center, extent). (addModel's robust framing, web#327, passes
-      // `screenPlaneZ` instead: the surface's 75th-percentile depth on the glass, so ~25% of the
-      // surface is in front. That one WAS compared on hardware, on three kinds of model, and
-      // preferred on all of them; it is a different rule from the biased variant below, which
+      // `glassPoints` instead: a third of the depth in front of the glass at every angle, the
+      // shared rule for one object; it is a different rule from the biased variant below, which
       // pushed the whole box back.)
       //
       // It is the native convention — displayxr-demo-gaussiansplat sets the rig pose to the
@@ -1110,6 +1117,7 @@ export class SceneViewer {
 
   _applyTransform() {
     const s = this._fitScale * this._zoom;
+    if (this._glass) this._screenPlaneShift = -this._glass.depthAt(this._yaw, this._pitch);
     this._pivot.scale.setScalar(s);
     // The depth slide lives here, not in fitTo, so it survives a refit and cannot be left
     // stale by a code path that forgets it. x/y are never written: the fit centres the subject

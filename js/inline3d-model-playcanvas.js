@@ -363,14 +363,14 @@ export function boundsOfEntity(pc, entity) {
 
 /**
  * The frame `addModel` fits on (web#327). `'robust'` (the default): pivot at the surface's
- * area-weighted median, the 75th-percentile depth on the glass, fit from trimmed extents (see
- * ./inline3d-model-frame.js); `'box'`: `boundsOfEntity`, as before robust framing became the default. Falls back to the box
+ * area-weighted median, a third of the depth in front of the glass at every angle, fit from trimmed extents (see
+ * ./inline3d-model-frame.js); `'area'`: the plane fixed at load at the 75th-percentile depth; `'box'`: `boundsOfEntity`, as before robust framing became the default. Falls back to the box
  * when the entity has no triangles it can read. Null when there is nothing to frame.
  */
 export function frameOfEntity(pc, entity, { framing = 'robust', margin = 0.8 } = {}) {
   const box = boundsOfEntity(pc, entity);
   if (!box || framing === 'box') return box;
-  const f = robustFrame(meshesOfPlayCanvasEntity(entity), box, { margin });
+  const f = robustFrame(meshesOfPlayCanvasEntity(entity), box, { margin, framing });
   if (!f) console.info(`${TAG} framing:'robust' fell back to the bounding box (no readable triangles).`);
   return f || box;
 }
