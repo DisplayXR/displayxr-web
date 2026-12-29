@@ -299,6 +299,11 @@ export function createAutoQuality(o) {
     return true;
   };
   const starting = () => last - bornAt < C.doubtMs;
+  /** Settled while the page was still starting: one extra look upward after it, on top of the usual ones. */
+  const lookSoon = () => {
+    early = Math.max(0, C.warmMs - (last - bornAt));
+    if (early) waitMs = early = Math.max(C.trialNextMs, early);
+  };
   const beginLowering = () => {
     before = load;
     first = null;
@@ -330,8 +335,10 @@ export function createAutoQuality(o) {
       }
     }
     prevFps = fps;
-    if (load <= min) settle();
-    else set(other(load * Math.min(C.down, (C.margin * fps) / aim), how()) ?? min, reason, how());
+    if (load <= min) {
+      lookSoon();
+      settle();
+    } else set(other(load * Math.min(C.down, (C.margin * fps) / aim), how()) ?? min, reason, how());
   }
 
   function judgeScroll() {
@@ -516,8 +523,7 @@ export function createAutoQuality(o) {
         set(good < bad ? good : bad * C.down, 'search');
         waitMs = hot ? C.trialWaitMs : C.trialKnownMs;
         failMs = waitMs / 2;
-        early = Math.max(0, C.warmMs - (last - bornAt)); // an extra look, on top of the usual ones
-        if (early) waitMs = early = Math.max(C.trialNextMs, early);
+        lookSoon();
         hot = false;
         settle();
       } else set(next, 'search', how());

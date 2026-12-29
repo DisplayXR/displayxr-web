@@ -486,16 +486,42 @@ const shared = JSON.parse(readFileSync(new URL('./fixtures/auto-render-scale-cas
 const DIFFERENT = {
   'only just fits at 120 Hz, and 120 Hz is wanted': 'this controller aims at 60',
   'gets slower later (heat), then recovers': 'at t = 130 it is trying one step up (0.8), and goes back to 0.75 at 133',
-  'mostly fixed cost: small gains, step after step, are not worth it': 'the first step goes to the floor, and the total gain counts',
   'the same panel, when 120 Hz is wanted': 'this controller aims at 60',
   'slow for 12 s after a load: lowered, soon back at 1, and nothing of it remembered': 'it waits at 0.95 and is back at 1 with the extra look 30 s after the load',
   'slower after a load: the first raise comes too early, and it is still back at 1 soon': 'the same',
-  'too slow at any scale after a load: the 30 s start when the time after the load is over': 'they start when it settles',
-  'too slow at any scale: a reset does not undo that lowering paid': 'the 30 s start when it has settled again, a moment later',
   'not pixel-bound: nothing low is remembered': 'it remembers the full picture, which is right here',
-  'too slow at any scale in whole refreshes, where one step up from the floor costs nothing': 'it keeps the step up that costs nothing: 0.6 at the same rate',
   'raises that fail, then a lighter scene without a reset: the larger raise step comes back': 'at t = 100 it is at 0.95, one step from 1',
   'confirmed at the lowest state, back at 1, then a slow spell and 33.5 ms whatever is drawn': 'it climbs slowly after so long at the floor, and is at 1 by t = 212',
+  '33.5 ms whatever is drawn, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
+  'mostly fixed cost, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
+  'too slow in whole refreshes, with a reset every 10.5 s: never sent up to 1': 'it looks up again now and then where native\'s default stays at the lowest scale',
+  'too slow at any scale: 5 periods': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale: 12 periods': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale: the lowest state is remembered after 30 s there': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale, with an extra step: the lowest state is the one with it': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale after a load: the 30 s start when the load is over': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale after a load: the 30 s start when the load is over and it is confirmed': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale after a load that counts for 60 s: confirmed sooner, but nothing of that time counts': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'one re-test does not confirm the lowest state, two that agree do': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'confirmed at the lowest state, then a lighter scene that misses a window now and then': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'mostly fixed cost: small gains, step after step: the scale goes back up as far as the budget allows': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost, at rest where the climb ended, then a little slower: accepted': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost: from 0.5 to 1 the interval grows by 20 % in small steps, and most of the way is not worth it': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost: from 0.5 to 1 the interval grows by 45 % in small steps, and most of the way is not worth it': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost, then 43 ms whatever is drawn: what was spent does not keep the scale down': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost, and a reset: the way up has its whole budget again': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost, then everything costs twice as much: the way up has its whole budget again': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost with an uneven frame rate: the last step inside the budget, not one more': 'the way up may cost what `watch` allows, not 10 %',
+  'judged: 33.5 ms whatever is drawn, then pixel-bound content that is a little faster than that': 'it tests an accepted rate again only once, after the start',
+  'judged: lowering is tried again while misses are accepted, ever more rarely': 'it tests an accepted rate again only once, after the start',
+  'judged: no climb in the 30 s after a load, and then it goes up': 'it judges during the load too, and checks that once more (own tests above)',
+  'fits at 0.7 with part of the cost fixed, vsync, buffered, after a load that starts 2.5 x as heavy': 'it looks one step up at the moment of the check, and goes back',
+  'fits at 0.9 with part of the cost fixed, vsync, buffered, after a load that starts 2.5 x as heavy': 'it looks one step up at the moment of the check, and goes back',
+  'a limit that comes and goes: 8 s on time, 4 s at 33.5 ms, 50 times': 'one change more than allowed',
+  '33.5 ms whatever is drawn, and 60 ms for 1.5 s in every 7 s: the re-tests still find the way back to 1': 'other waits before it looks up or goes down again',
+  'confirmed at the lowest state, then 33.5 ms whatever is drawn, without a reset: back at 1, and no longer held': 'other waits before it looks up or goes down again',
+  'a limit that came back five times, 65 s on time, and then pixel-bound content': 'other waits before it looks up or goes down again',
+  'too slow for five minutes, a minute on time, then a slow spell and 33.5 ms whatever is drawn': 'other waits before it looks up or goes down again',
   'long after a load the usual wait applies': 'two slow windows before it lowers again: 0.75 at 64.7 s instead of by 63 s',
 };
 const usable = (c) => !DIFFERENT[c.name] && !c.config?.startScale && !(c.events || []).some((e) => e.restore || e.allowExtraStep !== undefined || e.frames?.periodMs === 0)
@@ -563,7 +589,7 @@ function runShared(c) {
     frame(n * dev.periodMs);
     boosted = high ? boosted + (n * dev.periodMs) / 1000 : 0;
     seen.push([clock, scale]);
-    keptSeen.push([clock, kept, held]);
+    keptSeen.push([clock, kept, held, n]);
   }
   const bad = [];
   const inside = (v, [a, b]) => v >= a - 1e-4 && v <= b + 1e-4;
@@ -577,6 +603,19 @@ function runShared(c) {
       const at = k.t !== undefined ? [keptSeen.findLast(([t]) => t <= k.t)] : keptSeen.filter(([t]) => t >= k.from && t <= k.to);
       const out = at.find(([, s, h]) => !inside(s, k.remembered.scale) || (k.remembered.held ?? h) !== h);
       if (out) bad.push(`remembered ${out}, not ${JSON.stringify(k.remembered)}`);
+    }
+    if (k.missing) {
+      // The fixture's README: blocks of at least 6 frames and 30 periods, missing when the mean is over 1.12 periods.
+      let all = 0, missed = 0, periods = 0, frames = 0;
+      for (const [t, , , p] of keptSeen) {
+        if (t < k.from || t > k.to) continue;
+        periods += p;
+        if (++frames < 6 || periods < 30) continue;
+        all += periods;
+        if (periods > 1.12 * frames) missed += periods;
+        periods = frames = 0;
+      }
+      if (!inside(all ? missed / all : 0, k.missing)) bad.push(`${k.from}-${k.to}: missing ${(missed / all).toFixed(3)} of the time, not ${k.missing}`);
     }
     if (k.from !== undefined) {
       if (k.changes && !inside(during.length, k.changes)) bad.push(`${k.from}-${k.to}: ${during.length} changes, not ${k.changes}`);
