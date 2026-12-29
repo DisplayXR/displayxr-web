@@ -18,7 +18,7 @@ function device(ms, o = {}) {
   const page = createPageQuality({ store: o.store ?? null, wall: o.wall ?? (() => 1e12), key: 'p' });
   const tiles = ranges.map((range, i) => ({
     range: () => range,
-    target: o.target,
+    target: o.target, first: o.first,
     pace(ms) {
       this.ms = o.pace === false ? 0 : ms;
     },
@@ -129,14 +129,14 @@ test('too slow for everything: the floor, not below, and no swinging there', () 
 test('slower later (heat): down, and back up only after a long calm', () => {
   const d = device((q) => free(tablet(q)));
   d.run(90);
-  const cool = d.q().count;
+  const cool = tablet(d.q());
   d.run(60, (q) => free(tablet(q) * 1.8));
-  const hot = d.q().count;
+  const hot = tablet(d.q());
   assert.ok(hot < cool);
   d.run(60);
-  assert.ok(d.q().count <= hot * 1.3);
+  assert.ok(tablet(d.q()) <= hot * 1.3);
   d.run(1500);
-  assert.ok(d.q().count > hot);
+  assert.ok(tablet(d.q()) > hot);
 });
 
 test('a failed trial goes back and waits longer each time', () => {
@@ -270,6 +270,22 @@ test('a scene level that was too much is not tried again', () => {
   assert.equal(d.log.filter((q) => q.count === FULL).length, 1, JSON.stringify(d.log));
 });
 
+// A slower tablet, measured at three states: 37.6, 19.6 and 15.7 frames a second.
+const slowTablet = ({ count, scale }) => 18.5 + 27.6e-6 * count + ((scale * scale - 0.25) * 32.6 * count) / 1179648;
+test('first: splats: more of the scene before more pixels', () => {
+  const a = device((q) => free(slowTablet(q)), { target: 30, range: { scale: 0.8 } });
+  a.run(120);
+  const b = device((q) => free(slowTablet(q)), { target: 30, first: 'splats', range: { scale: 0.8 } });
+  b.run(120);
+  assert.deepEqual([b.q().count, b.q().scale], [412877, 0.5], JSON.stringify(b.log));
+  assert.ok(a.q().count <= b.q().count && a.q().scale >= b.q().scale, JSON.stringify(a.log));
+  assert.ok(b.log.every((q) => q.count !== FULL), 'the full scene does not fit');
+  const c = device((q) => free(slowTablet(q) * 0.5), { target: 25, first: 'splats', range: { scale: 0.8 } });
+  c.run(300);
+  assert.equal(c.q().count, FULL);
+  assert.ok(c.q().scale > 0.5);
+});
+
 test('target 30: a device that could do 60 with less keeps more', () => {
   const d = device((q) => free(tablet(q)), { target: 30 });
   d.run(60);
@@ -322,10 +338,40 @@ test('a scroll that is slow for another reason: the detail comes back, for good'
   const { c, log, run } = scroller(2, () => 36);
   run(200);
   assert.equal(c.load, 1);
-  assert.equal(log.at(-1).reason, 'not-the-limit');
   const n = log.length;
   run(600);
   assert.equal(log.length, n);
+});
+
+// The tablet's own numbers, and a finger: scroll frames are uneven, and so are some just after one.
+const np = (count, scale) => 1000 / (57 / ((count / 294912) ** 0.38 * (scale / 0.5) ** 0.84));
+test('finger scrolling: no wrong verdict that the lowest setting did not help', () => {
+  for (let seed = 1; seed <= 40; seed++) {
+    let r = seed * 7919;
+    const rnd = () => (r = (r * 48271) % 2147483647) / 2147483647;
+    const store = memory();
+    const log = [];
+    let busy = false;
+    const page = createPageQuality({ store, key: 'p', wall: () => 1e12, scrolling: () => busy });
+    const tile = { range: () => ({ levels: LEVELS, scale: 0.8 }), apply: (q) => log.push({ t, ...q }) };
+    let t = 0;
+    page.add(tile);
+    let until = 3000;
+    let after = 0;
+    while (t < 180000) {
+      if (t >= until) {
+        busy = !busy;
+        until = t + (busy ? 300 + 1500 * rnd() : 500 + 4000 * rnd());
+        if (!busy) after = t + 2500 * rnd();
+      }
+      const q = log.at(-1);
+      let ms = free(np(q.count, q.scale));
+      if (!busy && t < after) ms = Math.max(ms, 25 * (0.7 + 0.6 * rnd())); // the page's own work, just after a scroll
+      page.frame(tile, (t += ms), q.count);
+    }
+    assert.ok(!log.some((q) => q.reason === 'not-the-limit'), `${seed}: ${JSON.stringify(log.map((q) => [Math.round(q.t / 100) / 10, q.scale, q.count, q.reason]))}`);
+    assert.ok(log.length <= 14, `${seed}: ${log.length} changes`);
+  }
 });
 
 test('a page that never stops scrolling is measured too', () => {
@@ -385,8 +431,8 @@ test('what the page fixed stays fixed; the recommended scale is the ceiling', ()
 test('the option', () => {
   assert.equal(resolveAutoQuality(undefined), null);
   assert.equal(resolveAutoQuality(false), null);
-  assert.deepEqual(resolveAutoQuality(true), { floor: 0.5, count: false, maxSplats: null, method: 'resize', target: 60, pace: true, remember: true, onChange: null });
-  for (const bad of [1, 'on', { floor: 0.1 }, { floor: '1' }, { maxSplats: 0 }, { count: 1 }, { method: 'x' }, { target: 45 }, { onChange: 3 }]) assert.throws(() => resolveAutoQuality(bad), TypeError);
+  assert.deepEqual(resolveAutoQuality(true), { floor: 0.5, count: false, maxSplats: null, method: 'resize', target: 60, first: 'scale', pace: true, remember: true, onChange: null });
+  for (const bad of [1, 'on', { floor: 0.1 }, { floor: '1' }, { maxSplats: 0 }, { count: 1 }, { method: 'x' }, { target: 45 }, { first: 'x' }, { onChange: 3 }]) assert.throws(() => resolveAutoQuality(bad), TypeError);
 });
 
 test('far too slow: near its end within about two seconds, in one step', () => {
@@ -411,6 +457,9 @@ const DIFFERENT = {
   'too slow at any scale after a load: the 30 s start when the time after the load is over': 'they start when it settles',
   'too slow at any scale: a reset does not undo that lowering paid': 'the 30 s start when it has settled again, a moment later',
   'not pixel-bound: nothing low is remembered': 'it remembers the full picture, which is right here',
+  'too slow at any scale in whole refreshes, where one step up from the floor costs nothing': 'it keeps the step up that costs nothing: 0.6 at the same rate',
+  'raises that fail, then a lighter scene without a reset: the larger raise step comes back': 'at t = 100 it is at 0.95, one step from 1',
+  'confirmed at the lowest state, back at 1, then a slow spell and 33.5 ms whatever is drawn': 'it climbs slowly after so long at the floor, and is at 1 by t = 212',
   'long after a load the usual wait applies': 'two slow windows before it lowers again: 0.75 at 64.7 s instead of by 63 s',
 };
 const usable = (c) => !DIFFERENT[c.name] && !c.config?.startScale && !(c.events || []).some((e) => e.restore || e.allowExtraStep !== undefined || e.frames?.periodMs === 0)

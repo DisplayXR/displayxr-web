@@ -4039,7 +4039,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     };
     const tile = {
       remember: o.remember,
-      target: o.target,
+      target: o.target, first: o.first,
       pace(ms) {
         viewer.paceMs = o.pace ? ms : 0;
       },

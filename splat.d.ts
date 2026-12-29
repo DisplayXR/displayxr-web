@@ -1047,8 +1047,14 @@ export interface SplatAutoQualityOptions {
    * Frames a second to aim for: 60 (default), 30, or `'auto'`: 60, but a steady 30 with a better picture on a
    * device that stays under about 50 even at the lowest setting. One target per page (the first scene's).
    */
-  target?: 60 | 30 | 'auto';
-  /** At 30: draw at even times, every 33 ms (default true). Uneven frames judder. */
+  target?: 60 | 30 | 25 | 'auto';
+  /**
+   * With `count`, under a target of 30 or less: what comes back first where there is room, the render `'scale'`
+   * (default) or the `'splats'`. For a scene that suffers more from missing splats than from softness. With
+   * `'splats'` the scale stays at the floor until every splat is back.
+   */
+  first?: 'scale' | 'splats';
+  /** At 30: draw at even times, every 33 ms (default true). Uneven frames judder. At 25 that is the most it draws; slower frames stay uneven. */
   pace?: boolean;
   /** With `count`: the most splats it may draw (default: all of them). */
   maxSplats?: number;

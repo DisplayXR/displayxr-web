@@ -1224,7 +1224,8 @@ down gain nothing, or the floor gains nothing, the limit is elsewhere and the de
 
 **`target: 'auto'`**, for a device that stays under about 50 frames a second even at the lowest setting: it
 then aims for an even 30 (`pace: false` lets frames come as they do) and gives what is left back to the
-picture, the scale first and then the splats. Decided once per scene. `target: 30` starts there.
+picture, the scale first and then the splats. Decided once per scene. `target: 30` starts there. `first: 'splats'` turns that
+order round, and `target: 25` accepts a slower, less even picture for more detail.
 
 **Scrolling** shows a missed frame most, so its frames are judged apart, added up over several scrolls. If
 they are slow the load goes down (`reason: 'scroll'`), and it does not go back up to that load when the

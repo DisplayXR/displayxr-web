@@ -36,7 +36,7 @@ const h = (window.h = addSplat(wall, $('c'), url, {
   zoom: { min: rest(), max: 2.4, relax: true },
   perf: { lodUnderfillLimit: 3, ...(mode === 'auto' ? {} : { splatBudget: num('max', mode === 'lite' ? 1 : 1250000) }) },
   ...(mode === 'auto' || mode === 'scale'
-    ? { autoQuality: { count: mode === 'auto', method, target: { 30: 30, auto: 'auto' }[q.get('target')] ?? 60, pace: q.get('pace') !== '0', floor: num('floor', 0.5), maxSplats: num('max', 1250000), onChange(c) {
+    ? { autoQuality: { count: mode === 'auto', method, target: { 30: 30, 25: 25, auto: 'auto' }[q.get('target')] ?? 60, first: q.get('first') === 'splats' ? 'splats' : 'scale', pace: q.get('pace') !== '0', floor: num('floor', 0.5), maxSplats: num('max', 1250000), onChange(c) {
         why = c.reason;
         log.push({ t: Math.round(performance.now()) / 1000, ...c });
         console.log('AUTO-QUALITY ' + JSON.stringify(log.at(-1)));
@@ -102,6 +102,6 @@ setInterval(() => {
   sn = sms = 0;
   const said = { limit: 'AT THE LIMIT (lowest, still not smooth)' }[l0(a)] ?? l0(a);
   const l = window.__line;
-  $('line').textContent = `${l.fps} fps, average ${l.avg ?? '-'}${scroll ? `, scrolling ${(lastScroll = l.scrollFps ?? lastScroll) ?? '-'}` : ''} | scale ${l.scale.toFixed(2)} | ${Math.round(l.count / 1000)}k splats | ${a?.target === 30 ? `aiming for 30${h.viewer.paceMs > 0 ? ', paced' : ', not paced'}, ` : ''}${said}${why ? ', last change: ' + why : ''} | canvas ${l.buffer}${method === 'stretch' ? `, drawn at ${l.drawn}` : ''} | 3D ${wall.supported ? 'on' : 'off'}`;
+  $('line').textContent = `${l.fps} fps, average ${l.avg ?? '-'}${scroll ? `, scrolling ${(lastScroll = l.scrollFps ?? lastScroll) ?? '-'}` : ''} | scale ${l.scale.toFixed(2)} | ${Math.round(l.count / 1000)}k splats | ${a?.target <= 30 ? `aiming for ${a.target}${h.viewer.paceMs > 0 ? ', paced' : ', not paced'}, ` : ''}${said}${why ? ', last change: ' + why : ''} | canvas ${l.buffer}${method === 'stretch' ? `, drawn at ${l.drawn}` : ''} | 3D ${wall.supported ? 'on' : 'off'}`;
 }, 1000);
 window.__ok = true;

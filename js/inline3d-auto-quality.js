@@ -9,8 +9,8 @@
 // between the frames that really arrive; GPU work is not visible in the time a draw call takes.
 //
 // Splats: count and scale together, the count in whole levels of the scene. On an Android 3D tablet a
-// quarter of 1.18M splats gave 1.9 to 4 times the frame rate, and 0.6 of the resolution per axis about
-// 1.4 times: hence the two weights. Where only the scale can move, its weight is 1. While nothing has been slow
+// third of 1.18M splats gave about 1.5 times the frame rate, and 0.5 instead of 0.8 of the resolution per
+// axis the same: hence the two weights. Where only the scale can move, its weight is 1. While nothing has been slow
 // yet the search moves the count alone, so a fast device never sees its buffer change.
 //
 // The search. Smooth means 60 a second, also on a faster display. Smooth: double the load. Slow: go in
@@ -29,8 +29,11 @@
 //
 // Scrolling is when a missed frame shows most, and one scroll is shorter than a window. So its frames
 // are counted apart and added up over several scrolls. Slow there: lower, and never go back up to a load
-// that was slow in a scroll, however calm the page is afterwards. If that gains nothing, scrolling is
-// slow for another reason, and its frames are ignored from then on.
+// that was slow in a scroll, however calm the page is afterwards. If that gains nothing, measured over
+// several seconds, scrolling is slow for another reason, and its frames are ignored from then on. A finger
+// also disturbs what is measured around it: 'not the limit' is never concluded from a rate that was measured
+// within seconds of a scroll. And that verdict about scrolling raises nothing by itself: it allows a trial,
+// which is judged on the calm page.
 //
 // Two targets. A device that stays clearly under 60 at the lowest setting would give up the picture and
 // still not be smooth. With `target: 'auto'` it then aims for a steady 30 and spends the rest on the
@@ -45,6 +48,8 @@
 
 export const AUTO_QUALITY = Object.freeze({
   aim: 60, // frames a second to hold, where the display and the page can
+  paced: 30, // no faster than this at the low target, so the rate hides the room
+  first: 'scale', // at the low target, what comes back first: 'scale' or 'splats'
   low: 0, // the second target, when the lowest setting stays clearly under the first; 0: none
   smooth: 0.93, // of that rate counts as holding it
   watch: 0.8, // once settled: slow only below this share, twice in a row
@@ -61,6 +66,9 @@ export const AUTO_QUALITY = Object.freeze({
   loadMs: 1200, // … and at the start, while the page is still busy loading
   settleMaxMs: 10000, // … and at most this long when the drawn count never gets steady
   windowMs: 2000,
+  scrollSureMs: 4000, // … and this much before 'scrolling is slow for another reason'
+  scrollNearMs: 3000, // a window this soon after a scroll says little
+  scrollFreeMs: 10000, // calm for this long before the trial that follows 'slow for another reason'
   scrollMs: 800, // this much scrolling, over any number of scrolls, is a measurement
   farMs: 800, // a rate below `far` of the target needs no longer window than this
   far: 0.7,
@@ -84,9 +92,9 @@ export const AUTO_QUALITY = Object.freeze({
 export const START_SPLATS = 300000;
 export const MIN_SPLATS = 150000;
 export const FLOOR_SCALE = 0.5; // of the window, per axis: below it the fine disparity is lost
-/** What a frame costs, roughly: splats^this x pixels^that. Between the two measurements on the tablet. */
-export const COUNT_WEIGHT = 0.7;
-export const PIXEL_WEIGHT = 0.35;
+/** What a frame costs, roughly: splats^this x pixels^that. Measured on the tablet. */
+export const COUNT_WEIGHT = 0.45;
+export const PIXEL_WEIGHT = 0.42;
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
@@ -123,7 +131,11 @@ function nearest(levels, share) {
 export function qualityOf(r, load, split) {
   let share = 1;
   let pixels = 1;
-  if (r.byCount && r.byScale && split === 'scale') {
+  if (r.byCount && r.byScale && split === 'splats') {
+    const knee = r.minPixels ** r.weight; // every splat, at the lowest scale
+    share = clamp((load / knee) ** (1 / COUNT_WEIGHT), r.minShare, 1);
+    pixels = clamp(load ** (1 / r.weight), r.minPixels, 1);
+  } else if (r.byCount && r.byScale && split === 'scale') {
     const knee = r.minShare ** COUNT_WEIGHT; // the coarsest level at full scale
     pixels = clamp((load / knee) ** (1 / r.weight), r.minPixels, 1);
     share = clamp(load ** (1 / COUNT_WEIGHT), r.minShare, 1);
@@ -177,6 +189,10 @@ export function createAutoQuality(o) {
   let scrollFirst = null; // { load, fps } of the first slow scroll
   let scrollIgnore = false;
   let scrollN = 0;
+  let lowN = 0; // the same at a load low enough to tell, over a longer time
+  let lowSum = 0;
+  let scrolledAt = -Infinity;
+  let near = false; // this window was soon after a scroll
   let scrollSum = 0;
 
   let early = 0; // the wait before the one extra trial after loading
@@ -221,7 +237,7 @@ export function createAutoQuality(o) {
     if (v === load && toSplit === split) return;
     raised = v > load;
     load = v;
-    scrollN = scrollSum = 0;
+    scrollN = scrollSum = lowN = lowSum = 0;
     heldMs = 0;
     split = toSplit;
     calmMs = 0;
@@ -246,7 +262,7 @@ export function createAutoQuality(o) {
     return v;
   };
   const isLow = () => goal === C.low || C.aim <= 30;
-  const how = () => (isLow() ? 'scale' : true);
+  const how = () => (isLow() ? C.first : true);
   /** At the low target the measured rate says it: a step up would not fit. (Exactly the target: vsync hides the room.) */
   const full = () => isLow() && fps > 1.03 * aim && (C.margin * fps) / aim < 1.05;
   const endLook = () => {
@@ -258,9 +274,9 @@ export function createAutoQuality(o) {
   const raise = (to, reason, looked = false) => {
     if (to === null) return false;
     if (isLeap(to)) {
-      if (C.cost(to, split) > 0.85 * tooMuch) return false;
+      if (C.cost(to, split) > 0.7 * tooMuch) return false;
       if (isLow()) {
-        if (!looked && fps <= 1.03 * aim) {
+        if (!looked && fps <= 1.03 * Math.max(aim, C.paced)) {
           look = { to, reason };
           C.onLook?.(true);
           remeasure();
@@ -286,15 +302,17 @@ export function createAutoQuality(o) {
 
   function lowerFrom(reason) {
     if (!first) {
-      first = { load, fps };
+      first = { load, fps, near };
       before = load;
     } else {
       // Judge the last step, but not before the load where the frame should have fitted.
       if (load <= first.load * (first.fps / aim) * 1.001) uselessRun = fps < prevFps * C.helps ? uselessRun + 1 : 0;
       const floorUseless = load <= min && fps < first.fps * C.helps;
-      if (uselessRun >= C.useless || floorUseless) {
+      if (first.near || near) uselessRun = 0; // not comparable; at the lowest setting the step up finds out
+      else if (uselessRun >= C.useless || floorUseless) {
         aim = fps; // hold what the page can reach
         verdicts++;
+        tooMuch = Infinity; // that was not the load either
         onMs = 0;
         good = 0;
         bad = Infinity;
@@ -311,15 +329,18 @@ export function createAutoQuality(o) {
 
   function judgeScroll() {
     const now = (1000 * scrollN) / scrollSum;
+    lowN += scrollN;
+    lowSum += scrollSum;
     scrollN = scrollSum = 0;
     if (now >= C.watch * aim) return;
     if (!scrollFirst) scrollFirst = { load, fps: now };
     else if (load <= scrollFirst.load / 2 || load <= min) {
-      if (now < scrollFirst.fps * C.helps) {
+      if (lowSum < C.scrollSureMs) {
+        if (load <= min) return;
+      } else if ((1000 * lowN) / lowSum < scrollFirst.fps * C.helps) {
         scrollIgnore = true;
         ceil = 1;
-        set(scrollFirst.load, 'not-the-limit');
-        settle();
+        waitMs = failMs = C.scrollFreeMs;
         return;
       }
     }
@@ -366,16 +387,19 @@ export function createAutoQuality(o) {
       return;
     }
     if (probeFps) {
-      const free = fps * C.helps > probeFps;
+      const free = !near && fps * C.helps > probeFps;
+      const sure = !near;
       probeFps = 0;
       if (!free) {
-        paid = true;
+        paid = sure;
+        floorRun = 0;
         set(min, 'trial-failed');
         settle();
         return;
       }
       aim = fps;
       verdicts++;
+      tooMuch = Infinity; // that was not the load either
       onMs = 0;
       good = 0;
       bad = Infinity;
@@ -403,7 +427,7 @@ export function createAutoQuality(o) {
       if (goal < C.aim && load >= 1 && fps >= C.smooth * C.aim) setGoal(C.aim); // it was only hot, or still starting
       onMs = fps >= C.smooth * goal ? onMs + C.windowMs : 0;
       if (onMs && (verdicts < 2 || onMs >= C.againMs * 2 ** (verdicts - 2))) aim = goal; // what held the rate down is gone
-      floorRun = load <= min && min < 1 && !smooth && !(C.low && goal > C.low) ? floorRun + 1 : 0;
+      floorRun = load <= min && min < 1 && !smooth && !near && !(C.low && goal > C.low) ? floorRun + 1 : 0;
       if (floorRun === C.probeAfter && !paid) {
         const to = other(load * C.probe);
         const was = fps;
@@ -460,7 +484,7 @@ export function createAutoQuality(o) {
       if (good >= ceil) return void settle();
       // A load can be smooth once and slow the next time; never end on one that was slow.
       const next = bad / good <= C.close ? null : other(Math.min(Math.sqrt(good * bad), good * C.raise), how());
-      const again = next !== null && C.cost(next, how()) > C.leap * C.cost(load, split) && C.cost(next, how()) > 0.85 * tooMuch;
+      const again = next !== null && C.cost(next, how()) > C.leap * C.cost(load, split) && C.cost(next, how()) > 0.7 * tooMuch;
       if (next === null || again || next >= bad || C.key(next, how()) === C.key(bad, how())) {
         set(good < bad ? good : bad * C.down, 'search');
         waitMs = hot ? C.trialWaitMs : C.trialKnownMs;
@@ -498,6 +522,7 @@ export function createAutoQuality(o) {
       }
       if (!(drawn > 0)) return;
       if (scrolling) {
+        scrolledAt = t;
         if (scrollIgnore || t - changedAt < C.settleMs) return;
         scrollN++;
         scrollSum += d;
@@ -513,6 +538,7 @@ export function createAutoQuality(o) {
       const far = (state === 'measuring' || grew) && now < C.far * aim;
       if (sum < (far ? C.farMs : C.windowMs) || n < Math.min(far ? 8 : C.minFrames, (far ? C.farMs : C.windowMs) / C.pauseMs)) return;
       fps = now;
+      near = t - sum - scrolledAt < C.scrollNearMs;
       clearWindow();
       judge();
       grew = false;
@@ -579,7 +605,7 @@ function storage() {
 
 /**
  * The tiles of one page around one controller. Made by pageQuality(); a test makes its own.
- * A tile is `{ range(): object for tileRange, apply({scale, count, previous, reason}), mode?(), remember?, target?, pace?(ms) }`.
+ * A tile is `{ range(): object for tileRange, apply({scale, count, previous, reason}), mode?(), remember?, target?, first?, pace?(ms) }`.
  * `pace(ms)`: draw no more often than this (0: every frame).
  * The first tile's `target` (60, 30 or 'auto') is the page's.
  * What is remembered is kept per page and per mode (2D, 3D).
@@ -590,8 +616,9 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
   let lead = null; // the tile whose frames are the clock
   let leadAt = -Infinity;
   let target = 60;
+  let first = 'scale';
 
-  const id = () => `${KEY}${[...tiles.keys()][0]?.mode?.() ?? ''}:${target === 60 ? '' : `${target}:`}${key}`;
+  const id = () => `${KEY}${[...tiles.keys()][0]?.mode?.() ?? ''}:${target === 60 ? '' : `${target}:`}${first === 'scale' ? '' : `${first}:`}${key}`;
   const read = () => {
     try {
       const v = JSON.parse(store?.getItem(id()) || 'null');
@@ -620,7 +647,7 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
   const pace = (ms) => {
     for (const tile of tiles.keys()) tile.pace?.(ms);
   };
-  const onGoal = (goal) => pace((paceMs = goal <= 30 ? 1000 / goal : 0));
+  const onGoal = (goal) => pace((paceMs = goal <= 30 ? 1000 / 30 : 0));
   const onLook = (on) => pace(on ? 0 : paceMs);
   const cost = (load, split) => {
     let sum = 0;
@@ -670,7 +697,8 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
       }
       else {
         target = tile.target ?? 60;
-        const goals = { aim: target === 30 ? 30 : 60, low: target === 'auto' ? 30 : 0 };
+        first = tile.first ?? 'scale';
+        const goals = { first, aim: target === 'auto' ? 60 : target, low: target === 'auto' ? 30 : 0 };
         ctl = createAutoQuality({ ...goals, ...options, ...limits(), restored: tile.remember === false ? null : read(), apply: pushAll, key: drawnAt, step, cost, onHeld: write, onGoal, onLook });
       }
     },
@@ -720,13 +748,14 @@ export function resolveAutoQuality(v) {
     throw new TypeError(`@displayxr/inline3d: autoQuality ${m}`);
   };
   if (v !== true && typeof v !== 'object') fail('is true, false or an object.');
-  const { floor = FLOOR_SCALE, count = false, maxSplats = null, method = 'resize', target = 60, pace = true, remember = true, onChange = null } = v === true ? {} : v;
+  const { floor = FLOOR_SCALE, count = false, maxSplats = null, method = 'resize', target = 60, first = 'scale', pace = true, remember = true, onChange = null } = v === true ? {} : v;
   if (typeof floor !== 'number' || !(floor >= 0.25 && floor <= 1)) fail('floor: a number from 0.25 to 1.');
   if (typeof count !== 'boolean') fail('count: true or false.');
   if (maxSplats !== null && !(Number.isFinite(maxSplats) && maxSplats > 0)) fail('maxSplats: a number above 0.');
   if (method !== 'resize' && method !== 'stretch') fail("method: 'resize' or 'stretch'.");
-  if (target !== 60 && target !== 30 && target !== 'auto') fail("target: 60, 30 or 'auto'.");
+  if (![60, 30, 25, 'auto'].includes(target)) fail("target: 60, 30, 25 or 'auto'.");
+  if (first !== 'scale' && first !== 'splats') fail("first: 'scale' or 'splats'.");
   if (typeof pace !== 'boolean') fail('pace: true or false.');
   if (onChange !== null && typeof onChange !== 'function') fail('onChange: a function.');
-  return { floor, count, maxSplats, method, target, pace, remember: remember !== false, onChange };
+  return { floor, count, maxSplats, method, target, first, pace, remember: remember !== false, onChange };
 }
