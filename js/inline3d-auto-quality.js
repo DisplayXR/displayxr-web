@@ -13,8 +13,8 @@
 // PIXEL_WEIGHT is small for splats, and 1 where only the scale can move. While nothing has been slow
 // yet the search moves the count alone, so a fast device never sees its buffer change.
 //
-// The search. Smooth means 60 a second, also on a faster display. Smooth: double the load. Slow: lower
-// it. The first slow load and the last smooth one then close in on each other. After that it watches:
+// The search. Smooth means 60 a second, also on a faster display. Smooth: double the load. Slow: go in
+// one step to the load the measured rate asks for, so a device that is far too slow is there in about two seconds. The first slow load and the last smooth one then close in on each other. After that it watches:
 // clearly slower later (heat, another app) starts a new search downward; long calm allows one careful
 // trial upward, with a wait that doubles when the trial fails.
 //
@@ -31,17 +31,24 @@ export const AUTO_QUALITY = Object.freeze({
   watch: 0.8, // once settled: slow only below this share, twice in a row
   up: 2,
   down: 0.7,
+  raise: 1.25, // back up after a slow window: in steps small enough not to stutter
   close: 1.2, // the slow and the smooth load are this near: done
   helps: 1.07, // a step down that gains less than this did not help
   useless: 3, // this many in a row: the load is not the limit
-  settleMs: 1500, // after a change, before measuring
+  settleMs: 500, // after a change, before measuring
+  loadMs: 1200, // … and at the start, while the page is still busy loading
   settleMaxMs: 10000, // … and at most this long when the drawn count never gets steady
   windowMs: 2000,
+  farMs: 800, // a rate below `far` of the target needs no longer window than this
+  far: 0.7,
+  margin: 0.95, // aim this much below the load the measured rate asks for
   minFrames: 20,
   pauseMs: 250, // a longer gap is a pause (hidden tab, scrolled away), not a slow frame
+  trial: 1.15, // a trial's step up
   trialWaitMs: 120000, // after it got slower (heat passes)
-  trialKnownMs: 480000, // after a search that just measured the next load as slow
+  trialKnownMs: 240000, // after a search that just measured the next load as slow
   trialWaitMaxMs: 960000,
+  trialNextMs: 2000, // after a trial that held: there may be more room
 });
 
 export const START_SPLATS = 300000;
@@ -54,13 +61,13 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 /**
  * One tile's limits: `count` = its splats at full detail (0: the count cannot move, or the page chose
- * it), `scale` = the highest render scale, `floor` the lowest, `scaleFixed` = the page chose it.
+ * it), `minCount` = the fewest, `scale` = the highest render scale, `floor` the lowest, `scaleFixed` = the page chose it.
  */
-export function tileRange({ count = 0, scale = 1, floor = FLOOR_SCALE, scaleFixed = false } = {}) {
-  const byCount = count > MIN_SPLATS;
+export function tileRange({ count = 0, scale = 1, floor = FLOOR_SCALE, scaleFixed = false, minCount = MIN_SPLATS } = {}) {
+  const byCount = count > minCount;
   const lo = Math.min(scale, floor);
   const byScale = !scaleFixed && lo < scale;
-  const minShare = byCount ? MIN_SPLATS / count : 1;
+  const minShare = byCount ? minCount / count : 1;
   const weight = byCount ? PIXEL_WEIGHT : 1;
   const minPixels = byScale ? (lo / scale) ** 2 : 1;
   return {
@@ -80,7 +87,7 @@ export function qualityOf(r, load, split) {
     pixels = r.minPixels ** u;
   } else if (r.byCount) share = clamp(load, r.minShare, 1);
   else if (r.byScale) pixels = clamp(load, r.minPixels, 1);
-  const scale = pixels === 1 ? r.scale : clamp(Math.round(20 * r.scale * Math.sqrt(pixels)) / 20, r.lo, r.scale);
+  const scale = pixels === 1 ? r.scale : pixels <= r.minPixels * 1.0001 ? r.lo : clamp(Math.round(20 * r.scale * Math.sqrt(pixels)) / 20, r.lo, r.scale);
   return { scale, count: r.count ? Math.round(r.count * share) : null };
 }
 
@@ -109,12 +116,14 @@ export function createAutoQuality(o) {
   let trialFrom = 0; // > 0: on trial, and this is the load to go back to
   let calmMs = 0;
   let waitMs = C.trialWaitMs;
+  let failMs = C.trialWaitMs; // the wait after a failed trial, doubled each time
   let hot = false; // this search began because a settled page got slower
 
   let last = NaN;
   let changedAt = NaN;
   let drawnRef = NaN;
   let steadyAt = NaN;
+  let grew = false; // settled on a part of the scene, and then the rest arrived
   let n = 0;
   let sum = 0;
 
@@ -175,7 +184,7 @@ export function createAutoQuality(o) {
     }
     prevFps = fps;
     if (load <= min) settle();
-    else set(load * C.down, reason, true);
+    else set(load * Math.min(C.down, (C.margin * fps) / aim), reason, true);
   }
 
   function judge() {
@@ -184,22 +193,24 @@ export function createAutoQuality(o) {
     if (trialFrom) {
       const from = trialFrom;
       trialFrom = 0;
-      if (smooth) waitMs = Math.max(C.trialWaitMs, waitMs / 2);
+      if (smooth) waitMs = C.trialNextMs;
       else {
-        waitMs = Math.min(C.trialWaitMaxMs, waitMs * 2);
+        failMs = Math.min(C.trialWaitMaxMs, failMs * 2);
+        waitMs = failMs;
         set(from, 'trial-failed');
       }
       settle();
       return;
     }
     if (state === 'settled') {
-      if (fps > aim * 1.2) aim = Math.min(C.aim, fps); // what held the rate down is gone
+      if (fps >= C.smooth * C.aim) aim = C.aim; // what held the rate down is gone
       slowRun = fps < C.watch * aim ? slowRun + 1 : 0;
-      if (slowRun >= 2) {
+      if (slowRun >= (grew ? 1 : 2)) {
         slowRun = 0;
         if (load <= min) return;
         state = 'measuring';
         hot = true;
+        aim = C.aim; // judge from scratch
         good = 0;
         bad = load;
         beginLowering();
@@ -209,7 +220,7 @@ export function createAutoQuality(o) {
       calmMs = smooth ? calmMs + C.windowMs : 0;
       if (load < 1 && calmMs >= waitMs) {
         const from = load;
-        set(load * C.close, 'trial');
+        set(load * C.trial, 'trial');
         trialFrom = from;
       }
       return;
@@ -230,9 +241,10 @@ export function createAutoQuality(o) {
       if (bad / good <= C.close) {
         set(good < bad ? good : bad * C.down, 'search');
         waitMs = hot ? C.trialWaitMs : C.trialKnownMs;
+        failMs = waitMs / 2;
         hot = false;
         settle();
-      } else set(Math.sqrt(good * bad), 'search', true);
+      } else set(Math.min(Math.sqrt(good * bad), good * C.raise), 'search', true);
       return;
     }
     lowerFrom('slow');
@@ -253,18 +265,23 @@ export function createAutoQuality(o) {
       }
       // Levels still streaming in: the count moves, so a measurement now says nothing.
       if (!(Math.abs(drawn - drawnRef) <= 0.02 * Math.max(1, drawnRef))) {
+        if (drawn > 1.2 * drawnRef) grew = true;
         drawnRef = drawn;
         steadyAt = t;
         if (t - changedAt < C.settleMaxMs) clearWindow();
       }
       if (!(drawn > 0)) return;
-      if (t - steadyAt < C.settleMs && t - changedAt < C.settleMaxMs) return;
+      if (t - steadyAt < (fps === null ? C.loadMs : C.settleMs) && t - changedAt < C.settleMaxMs) return;
       n++;
       sum += d;
-      if (sum < C.windowMs || n < Math.min(C.minFrames, C.windowMs / C.pauseMs)) return;
-      fps = (1000 * n) / sum;
+      const now = (1000 * n) / sum;
+      // Far too slow shows quickly; a near miss needs the whole window.
+      const far = (state === 'measuring' || grew) && now < C.far * aim;
+      if (sum < (far ? C.farMs : C.windowMs) || n < Math.min(far ? 8 : C.minFrames, (far ? C.farMs : C.windowMs) / C.pauseMs)) return;
+      fps = now;
       clearWindow();
       judge();
+      grew = false;
     },
     /** New limits, same answer: nothing to search again. */
     limit(range) {
@@ -277,12 +294,13 @@ export function createAutoQuality(o) {
     restart(range) {
       if (range) min = clamp(range.min, 1e-3, 1);
       state = 'measuring';
+      fps = null;
       aim = C.aim;
       good = 0;
       bad = Infinity;
       slowRun = 0;
       trialFrom = 0;
-      waitMs = C.trialWaitMs;
+      waitMs = failMs = C.trialWaitMs;
       hot = false;
       beginLowering();
       remeasure();
@@ -414,10 +432,11 @@ export function resolveAutoQuality(v) {
     throw new TypeError(`@displayxr/inline3d: autoQuality ${m}`);
   };
   if (v !== true && typeof v !== 'object') fail('is true, false or an object.');
-  const { floor = FLOOR_SCALE, maxSplats = null, method = 'resize', remember = true, onChange = null } = v === true ? {} : v;
+  const { floor = FLOOR_SCALE, count = false, maxSplats = null, method = 'resize', remember = true, onChange = null } = v === true ? {} : v;
   if (typeof floor !== 'number' || !(floor >= 0.25 && floor <= 1)) fail('floor: a number from 0.25 to 1.');
+  if (typeof count !== 'boolean') fail('count: true or false.');
   if (maxSplats !== null && !(Number.isFinite(maxSplats) && maxSplats > 0)) fail('maxSplats: a number above 0.');
   if (method !== 'resize' && method !== 'stretch') fail("method: 'resize' or 'stretch'.");
   if (onChange !== null && typeof onChange !== 'function') fail('onChange: a function.');
-  return { floor, maxSplats, method, remember: remember !== false, onChange };
+  return { floor, count, maxSplats, method, remember: remember !== false, onChange };
 }

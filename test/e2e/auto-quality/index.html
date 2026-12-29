@@ -3,11 +3,13 @@
 <title>Automatic quality check</title>
 <!--
   autoQuality on a heavy splat scene, for a person with a 3D display.
-    ?mode=auto (default) | scale (all splats, only the render scale moves) | full (everything, fixed) | step (render scale jumps every 5 s: does it flash?)
+    ?mode=auto (default) | scale (all splats, only the render scale moves) | full (everything, fixed) | lite (the reduced level) | step (render scale jumps every 5 s: does it flash?)
     ?method=resize (default) | stretch      how the render scale changes
     ?floor=0.375        the lowest scale auto may use (default 0.5)
+    ?scene=original | clean   the website's /browser hero, or the same with a clean reduced level (its files are
+                        only on the test site, in hero/clean: splat-transform 3.13.1 --decimate-adaptive 35% and 25%)
     ?max=600000         the most splats auto may use
-    ?url=<lod-meta.json or .sog>   the scene (default: the website's /browser hero, 1.18M splats)
+    ?url=<lod-meta.json or .sog>   any other scene
     ?every=5 &from=1 &to=0.5       the forced step
     ?fresh              forget what this page remembered
 -->

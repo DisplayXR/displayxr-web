@@ -10,8 +10,9 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 ### Added — `./splat` (PlayCanvas engine): `autoQuality`
 
 - With `autoQuality: true` the SDK finds out how much this device can draw smoothly, by measuring the
-  frames that arrive. A fast device shows the full picture; a slow one gets a lower render scale and, on
-  a Streamed SOG, fewer splats. If lowering does not help (a 30 Hz display, a busy page), the detail
+  frames that arrive. A fast device shows the full picture; a slow one gets a lower render scale. With
+  `autoQuality: { count: true }` a Streamed SOG also gets fewer splats; turn that on for scenes whose
+  coarser levels you have checked. If lowering does not help (a 30 Hz display, a busy page), the detail
   comes back. `onChange` and `handle.stats().autoQuality` say what it did and why. Off by default, and a
   `renderScale` or `perf.splatBudget` you set is left alone.
 

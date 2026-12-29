@@ -398,7 +398,7 @@ test('autoQuality: starts low, never touches what the page chose, and lets go on
     await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, ...opts }, []);
     return { out, budget: () => f.rec.app.scene.gsplat.splatBudget };
   };
-  const a = await mk({ autoQuality: { onChange: (c) => seen.push(c), remember: false } });
+  const a = await mk({ autoQuality: { count: true, onChange: (c) => seen.push(c), remember: false } });
   assert.equal(a.budget(), 300000);
   assert.deepEqual(seen, [{ scale: 1, count: 300000, previous: null, reason: 'start' }]);
   assert.equal(a.out.stats().autoQuality.state, 'measuring');
@@ -410,9 +410,28 @@ test('autoQuality: starts low, never touches what the page chose, and lets go on
   a.out.remove();
   assert.equal(a.out.viewer?.onDrawn ?? null, null);
 
-  const b = await mk({ autoQuality: { remember: false }, perf: { splatBudget: 200000 }, renderScale: 0.6 });
+  const b = await mk({ autoQuality: { count: true, remember: false }, perf: { splatBudget: 200000 }, renderScale: 0.6 });
   assert.equal(b.budget(), 200000);
   assert.equal(b.out.renderScaleRequested, 0.6);
   assert.equal(b.out.stats().autoQuality.count, null);
   b.out.remove();
+
+  // without `count` the budget is not touched
+  const c = await mk({ autoQuality: { remember: false } });
+  assert.equal(c.budget(), STREAMED_SPLAT_BUDGET);
+  assert.equal(c.out.stats().autoQuality.count, null);
+  c.out.remove();
+});
+
+test('autoQuality: a buffer limit is the ceiling, and the floor means the same with both methods', async () => {
+  for (const method of ['resize', 'stretch']) {
+    installDom();
+    const f = fakePc(octreeResource());
+    const out = {};
+    await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, autoQuality: { method, remember: false } }, []);
+    out.viewer.scaleCap = 0.8;
+    out.viewer.onBoxChange({ mode: 'mono', px: 1e9 });
+    assert.equal(out.renderScaleRequested, 0.8, method);
+    out.remove();
+  }
 });

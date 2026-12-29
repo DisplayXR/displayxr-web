@@ -73,7 +73,7 @@ import {
   tileSplatBudget,
   budgetPerManager,
 } from './inline3d-splat-perf.js';
-import { pageQuality, resolveAutoQuality } from './inline3d-auto-quality.js';
+import { MIN_SPLATS, pageQuality, resolveAutoQuality } from './inline3d-auto-quality.js';
 import { boundsFromPositions, boundsFromPositionsAsync } from './inline3d-viewer.js';
 import { cameraRigFromPose, displayRig } from './inline3d-three.js';
 import { displayMetricsFrom } from './inline3d-display-metrics.js';
@@ -2688,11 +2688,15 @@ export class PlayCanvasSplatViewer {
     const box = this.canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
     const ratio = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    const limits = glBufferLimits(this.app?.graphicsDevice?.gl) || probeBufferLimits();
+    const cols = this._mode === 'mono' ? 1 : 2;
     const boxKey = `${box.width}|${box.height}|${ratio}|${this._mode}`;
     if (boxKey !== this._boxKey) {
       // A new window size moves every projection: not a viewer jump. A new render scale moves none.
       this.viewerEase?.reset();
       this._boxKey = boxKey;
+      /** The highest render scale this device's buffer limit allows for this box. */
+      this.scaleCap = clampEyeBuffer(Math.max(1, Math.round(box.width * ratio)), Math.max(1, Math.round(box.height * ratio)), limits, { cols }).scale;
       this.boxPx = box.width * box.height * ratio * ratio;
       this.onBoxChange?.({ mode: this._mode, px: this.boxPx });
     }
@@ -2703,8 +2707,8 @@ export class PlayCanvasSplatViewer {
     const c = clampEyeBuffer(
       Math.max(1, Math.round(box.width * dpr)),
       Math.max(1, Math.round(box.height * dpr)),
-      glBufferLimits(this.app?.graphicsDevice?.gl) || probeBufferLimits(),
-      { cols: this._mode === 'mono' ? 1 : 2 },
+      limits,
+      { cols },
     );
     this._noteClamp(c);
     const bufW = c.bufW;
@@ -4009,12 +4013,18 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     let asked = false;
     let on = false;
     const countFixed = Number.isFinite(perfResolved.settings.splatBudget);
-    const top = () => (scaleFixed ? viewer.renderScale : viewer._mode === 'mono' ? 1 : recommended);
+    const top = () => (scaleFixed ? viewer.renderScale : Math.min(viewer.scaleCap ?? 1, viewer._mode === 'mono' ? 1 : recommended));
+    const coarsest = () => {
+      const c = current?.res?.data?.counts;
+      return Array.isArray(c) && c.length > 1 && c.at(-1) > 0 ? c.at(-1) : 0;
+    };
     const tile = {
       remember: o.remember,
       mode: () => viewer._mode,
       range: () => ({
-        count: countFixed || current?.kind !== 'streamed' ? 0 : Math.min(out.mesh?.numSplats || o.maxSplats || 0, o.maxSplats ?? Infinity),
+        // Fewer splats only where the page says the levels are clean: a badly reduced level has holes.
+        count: !o.count || countFixed || current?.kind !== 'streamed' ? 0 : Math.min(out.mesh?.numSplats || o.maxSplats || 0, o.maxSplats ?? Infinity),
+        minCount: Math.max(MIN_SPLATS, coarsest()), // the engine never shows fewer than its last level
         scale: top(),
         floor: o.floor,
         scaleFixed,

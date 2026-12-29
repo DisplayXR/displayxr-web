@@ -483,8 +483,8 @@ export interface SplatOptions {
   renderScale?: number;
   /**
    * `engine: 'playcanvas'` only, off by default. Draw as much as this device can show smoothly, found
-   * by measuring the frames that arrive: lower render scale and (on a Streamed SOG) fewer splats on a
-   * slow device, the full picture on a fast one. One controller serves all tiles of the page. A
+   * by measuring the frames that arrive: a lower render scale on a
+   * slow device (and fewer splats, with `count: true`), the full picture on a fast one. One controller serves all tiles of the page. A
    * `renderScale` or `perf.splatBudget` you pass stays as you set it.
    */
   autoQuality?: boolean | SplatAutoQualityOptions;
@@ -1025,7 +1025,7 @@ export interface SplatCameraPose {
 export interface SplatQuality {
   /** Per-eye render scale, as `renderScale`. */
   scale: number;
-  /** Splat budget; null where the count cannot be changed (a flat file, or your own `splatBudget`). */
+  /** Splat budget; null where the count is not automatic (no `count: true`, a flat file, your own `splatBudget`). */
   count: number | null;
 }
 
@@ -1037,7 +1037,13 @@ export interface SplatQualityChange extends SplatQuality {
 export interface SplatAutoQualityOptions {
   /** The lowest render scale it may use, 0.25 to 1 (default 0.5). */
   floor?: number;
-  /** The most splats it may draw (default: all of them). */
+  /**
+   * Also lower the number of splats, on a Streamed SOG (default false: all splats stay, only the scale
+   * moves). Turn it on for a scene whose coarser levels you have looked at: levels made with an older
+   * reduction tool can show dark specks. docs/playcanvas-adapter.md has the recipe.
+   */
+  count?: boolean;
+  /** With `count`: the most splats it may draw (default: all of them). */
   maxSplats?: number;
   /**
    * How the render scale changes. `'resize'` (default) changes the canvas buffer; `'stretch'` keeps the

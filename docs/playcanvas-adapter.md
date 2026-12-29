@@ -1217,10 +1217,17 @@ addSplat(wall, canvas, url, { autoQuality: { onChange: ({ scale, count, reason }
 ```
 
 Off by default. The SDK measures the frames that arrive and settles on the most detail that stays smooth
-(60 a second, or the rate the page can reach). A streamed scene starts at 300k splats and grows while
-it is smooth; only once something was slow do count and render scale come down together. The scale starts at the
+(60 a second, or the rate the page can reach). A device that is far too slow is near its answer after
+about two seconds. The scale starts at the
 display's recommended view scale in 3D and never goes below half the window (`floor`). If three steps
 down gain nothing, or the floor gains nothing, the limit is elsewhere and the detail comes back.
+
+**Fewer splats too: `autoQuality: { count: true }`**, for a Streamed SOG. It starts at 300k splats (or
+the coarsest level, if that has more) and grows while it is smooth; once something was slow, count and
+scale come down together. It is off by default because it shows the scene's coarser levels, and those
+are not always clean: levels made with splat-transform 3.6.1 showed dark specks in a bright sky at every
+count below the full one. Reduce with 3.13.1 or later and `--decimate-adaptive`, each level from the full
+scene, and look at the coarsest level (`perf: { splatBudget: 1 }`) before you turn it on.
 
 There is one controller per page, because all tiles share one frame rate. It does not measure during
 loading, a reveal or a transition. The answer is kept in `localStorage` for a day (`remember: false`
@@ -1456,7 +1463,8 @@ h.stats(); // { kind:'streamed', resident, peakResident, budget, numSplats, view
 
 splat-transform's `lod-meta.json` writer takes **PLY inputs only**, one per `--tag-lod` level.
 `-d` must be the last action and must write a `.ply`. The recipe (5 levels, uniform decimation,
-splat-transform's default chunking of 512K gaussians / 16 m):
+splat-transform's default chunking of 512K gaussians / 16 m; use 3.13.1 or later, and
+`--decimate-adaptive` instead of `-d` for skies and other mixed scenes):
 
 ```bash
 splat-transform -w scene.sog  levels/lod0.ply
