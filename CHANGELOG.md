@@ -13,6 +13,11 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   arrived and is being sent, or `{ state: 'failed' }` if it did not open. A page no longer has to watch
   `localStream` for it.
 
+### Added — `./splat` (PlayCanvas engine): a warning when splats are drawn in no order
+
+- If the browser fails to compile the shader that computes the splat centres, the scene still appears, but not
+  sorted back to front: parts can be missing, and it looks faster than it is. The console now says so, once.
+
 ## 1.73.1 — 2026-12-27
 
 ### Fixed — `/call`: a camera or microphone that is slow to open no longer blocks joining
