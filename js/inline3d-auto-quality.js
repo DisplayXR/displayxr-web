@@ -35,6 +35,9 @@
 // within seconds of a scroll. And that verdict about scrolling raises nothing by itself: it allows a trial,
 // which is judged on the calm page.
 //
+// While a page starts, everything can be slow whatever is drawn. 'Not the limit' concluded in that time is
+// checked once more when it is over, with one look at the lowest setting.
+//
 // Two targets. A device that stays clearly under 60 at the lowest setting would give up the picture and
 // still not be smooth. With `target: 'auto'` it then aims for a steady 30 and spends the rest on the
 // picture: the scale first, then the splats. Decided once per scene, not back and forth. The tiles then draw
@@ -85,6 +88,7 @@ export const AUTO_QUALITY = Object.freeze({
   trialKnownMs: 240000, // after a search that just measured the next load as slow
   trialWaitMaxMs: 960000,
   warmMs: 30000, // after loading: a GPU may still be speeding up, so look once more after this
+  doubtMs: 30000, // 'not the limit' concluded this soon after loading is checked once more, after it
   rememberMs: 30000, // only a state that held this long is worth remembering
   trialNextMs: 2000, // after a trial that held: there may be more room
 });
@@ -205,6 +209,7 @@ export function createAutoQuality(o) {
   let floorRun = 0;
   let probeFps = 0; // > 0: on that one step up, and this was the rate below it
   let verdicts = 0; // how often the load was not the limit
+  let unsure = false; // … and judged while the page or the GPU was still starting: judge once more
   let onMs = 0; // smooth at the target, in one piece
 
   let last = NaN;
@@ -293,6 +298,7 @@ export function createAutoQuality(o) {
     if (reason === 'trial') trialFrom = from;
     return true;
   };
+  const starting = () => last - bornAt < C.doubtMs;
   const beginLowering = () => {
     before = load;
     first = null;
@@ -312,6 +318,7 @@ export function createAutoQuality(o) {
       else if (uselessRun >= C.useless || floorUseless) {
         aim = fps; // hold what the page can reach
         verdicts++;
+        unsure ||= starting();
         tooMuch = Infinity; // that was not the load either
         onMs = 0;
         good = 0;
@@ -399,6 +406,7 @@ export function createAutoQuality(o) {
       }
       aim = fps;
       verdicts++;
+      unsure ||= starting();
       tooMuch = Infinity; // that was not the load either
       onMs = 0;
       good = 0;
@@ -426,6 +434,25 @@ export function createAutoQuality(o) {
     if (state === 'settled') {
       if (goal < C.aim && load >= 1 && fps >= C.smooth * C.aim) setGoal(C.aim); // it was only hot, or still starting
       onMs = fps >= C.smooth * goal ? onMs + C.windowMs : 0;
+      if (unsure && !near && !starting()) {
+        // Everything is slow while a page starts, whatever is drawn. Now it is not starting any more.
+        unsure = false;
+        if (aim < goal && fps < C.smooth * goal) {
+          aim = goal;
+          onMs = floorRun = slowRun = 0;
+          if (load > min) {
+            state = 'measuring';
+            good = 0;
+            bad = Infinity; // what was slow while starting may fit now
+            tooMuch = Infinity;
+            beginLowering();
+            first = { load, fps, near };
+            prevFps = fps;
+            set(min, 'slower', how()); // one look at the lowest setting answers it
+            return;
+          }
+        }
+      }
       if (onMs && (verdicts < 2 || onMs >= C.againMs * 2 ** (verdicts - 2))) aim = goal; // what held the rate down is gone
       floorRun = load <= min && min < 1 && !smooth && !near && !(C.low && goal > C.low) ? floorRun + 1 : 0;
       if (floorRun === C.probeAfter && !paid) {
@@ -557,7 +584,7 @@ export function createAutoQuality(o) {
       fps = null;
       bornAt = NaN;
       heldMs = floorRun = probeFps = 0;
-      paid = false;
+      paid = unsure = false;
       tooMuch = Infinity;
       endLook();
       aim = C.aim;

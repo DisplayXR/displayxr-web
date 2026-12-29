@@ -446,6 +446,42 @@ test('far too slow: near its end within about two seconds, in one step', () => {
 
 // The cases shared with the C++ controller (displayxr-common, tests/auto_render_scale; the loop is in
 // its README). Only the scale moves here, so `load` is the pixel share.
+/** One tile whose frame costs `fixed + pixels * scale²` refreshes, `ramp(t)` times the pixels while it starts. */
+function starting(fixed, pixels, ramp, clock, seconds = 200) {
+  const range = tileRange({});
+  let t = 0;
+  const log = [];
+  const scaleNow = () => qualityOf(range, c.load, c.split).scale;
+  const c = createAutoQuality({ min: range.min, apply: (l, s, reason) => log.push({ t: t / 1000, reason }) });
+  c.frame(1e4);
+  while (t < seconds * 1000) {
+    t += clock((1000 / 60) * (fixed + pixels * ramp(t / 1000) * scaleNow() ** 2));
+    c.frame(1e4 + t);
+  }
+  return { scale: scaleNow(), fps: c.fps, log };
+}
+const ramp = (k, s) => (t) => (t < s ? k - ((k - 1) * t) / s : 1);
+
+test('slow at every scale while the page starts: it still ends smooth, for any mix of costs', () => {
+  for (const [k, s] of [[2.5, 12], [3, 25]]) for (const clock of [free, vsync]) {
+    for (let fixed = 0; fixed <= 0.9; fixed += 0.1) for (let pixels = 0.2; pixels <= 3.8; pixels += 0.3) {
+      if (fixed + pixels * 0.25 > 0.98) continue;
+      const r = starting(fixed, pixels, ramp(k, s), clock);
+      assert.ok(r.fps > 55.8, `${k}x over ${s} s, ${fixed.toFixed(1)} + ${pixels.toFixed(1)}: ${r.fps} at ${r.scale}`);
+    }
+  }
+  assert.ok(starting(0.6, 1.52, ramp(2.5, 12), vsync).fps > 59);
+  assert.ok(starting(0.8, 0.72, () => 1, free).fps > 55.8);
+});
+
+test('the same rate whatever is drawn: checked once more after the start, for a moment, and then never again', () => {
+  const { scale, log } = starting(2.01, 0, () => 1, free, 900);
+  assert.equal(scale, 1);
+  assert.equal(log.filter((x) => x.reason === 'not-the-limit').length, 2);
+  const [down, back] = log.slice(-2);
+  assert.ok(down.t > 30 && down.t < 35 && back.t - down.t < 2, JSON.stringify(log));
+});
+
 const shared = JSON.parse(readFileSync(new URL('./fixtures/auto-render-scale-cases.json', import.meta.url), 'utf8'));
 const DIFFERENT = {
   'only just fits at 120 Hz, and 120 Hz is wanted': 'this controller aims at 60',
@@ -478,7 +514,8 @@ function runShared(c) {
   const keptSeen = [];
   let scale = 1;
   const changes = [];
-  const ctl = createAutoQuality({ min: range.min, apply(load, split, reason) {
+  // doubtMs 0: without the one extra look 30 s after loading, which only this controller has (its own tests are above).
+  const ctl = createAutoQuality({ min: range.min, doubtMs: 0, apply(load, split, reason) {
     const s = qualityOf(range, load, split).scale;
     if (s !== scale) changes.push({ t: clock, s, reason });
     scale = s;
