@@ -489,6 +489,28 @@ scales disparity for every object in the tile, meshes included, and `parallaxFac
 head-motion parallax, which a geometry warp can't. `setDepthEnvelope` reads the live `ipdFactor`,
 so its cap stays exact while the slider moves.
 
+## `setConvergence` — move only the glass
+
+```js
+const d0 = h.rig.convergenceDefault;     // the asset's own, in the splat's units
+h.setConvergence(d0 * 1.15);             // a "focus" slider: eased, everything else kept
+h.setConvergence(d, { snap: true });     // at once
+h.setConvergence(null);                  // back to the focus's own distance
+```
+
+On a camera rig it changes the declared `convergenceDiopters` and nothing else. The focus point, the
+orbit pivot, the pose, the lens and the stereo scalars stay, so a turned scene does not jump. Use
+`setFocus` to point the viewer at something: that also moves the pivot. `handle.rig.convergence`
+reads what is in force.
+
+- A new asset (`setSource`), `setRig`, `setView` and `setFocus` (a double-click or Space included)
+  go back to their own convergence. Call it again after `setSource` resolves to keep a user's choice.
+  A call made before the first asset has loaded applies to that asset.
+- Nothing is clamped. A nearer plane pushes the background deeper: keep
+  `rig.ipdFactor / distance × N ≤ 1` (N = the nominal viewing distance, 0.6 m on desktop panels).
+- On a display rig it is ignored, with one warning. With `controls:'page'` it throws: pass
+  `convergence` to `setCameraPose`. On the Spark backend it throws.
+
 ## `setVideo` — a stereo video on the persistent handle (#36)
 
 A page that renders everything through **one persistent woven canvas and one `addSplat` handle**
