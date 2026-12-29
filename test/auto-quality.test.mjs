@@ -2,9 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createPageQuality, createAutoQuality, tileRange, qualityOf, resolveAutoQuality, MIN_SPLATS, START_SPLATS } from '../js/inline3d-auto-quality.js';
+import { createPageQuality, createAutoQuality, tileRange, qualityOf, resolveAutoQuality, } from '../js/inline3d-auto-quality.js';
 
 const FULL = 1179648;
+const LEVELS = [FULL, 412877, 294912];
 const memory = () => {
   const m = new Map();
   return { m, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };
@@ -13,7 +14,7 @@ const memory = () => {
 /** A device: `ms({count, scale})` per frame, driving a page with one tile (or `tiles` ranges). */
 function device(ms, o = {}) {
   const log = [];
-  const ranges = o.tiles || [{ count: FULL, ...o.range }];
+  const ranges = o.tiles || [{ levels: LEVELS, ...o.range }];
   const page = createPageQuality({ store: o.store ?? null, wall: o.wall ?? (() => 1e12), key: 'p' });
   const tiles = ranges.map((range, i) => ({
     range: () => range,
@@ -42,14 +43,14 @@ function device(ms, o = {}) {
 }
 const free = (cost, hz = 60) => Math.max(1000 / hz, cost);
 const vsync = (cost, hz = 60) => Math.ceil(cost / (1000 / hz) - 1e-9) * (1000 / hz);
-const mesh = { count: 0 };
+const mesh = { levels: [] };
 
 test('a fast device ends at the full scene, and its buffer never changes on the way', () => {
   const d = device(() => free(4));
   d.run(60);
   assert.equal(d.state(), 'settled');
   assert.deepEqual([d.q().count, d.q().scale], [FULL, 1]);
-  assert.equal(d.log[0].count, START_SPLATS);
+  assert.equal(d.log[0].count, 294912);
   assert.ok(d.log.every((q) => q.scale === 1));
   const n = d.log.length;
   d.run(600);
@@ -114,8 +115,8 @@ for (const fits of [0.85, 0.7, 0.55, 0.5]) {
 test('too slow for everything: the floor, not below, and no swinging there', () => {
   const d = device(({ count, scale }) => 20 + count * 200e-6 * scale);
   d.run(300);
-  assert.deepEqual([d.q().count, d.q().scale], [MIN_SPLATS, 0.5]);
-  assert.ok(d.log.every((q) => q.scale >= 0.5 && q.count >= MIN_SPLATS));
+  assert.deepEqual([d.q().count, d.q().scale], [294912, 0.5]);
+  assert.ok(d.log.every((q) => q.scale >= 0.5));
   const n = d.log.length;
   d.run(300);
   assert.equal(d.log.length, n);
@@ -166,6 +167,57 @@ test('settled on the first small level: slow soon after the whole scene arrives'
   assert.equal(log.at(-1).reason, 'slower');
 });
 
+test('more splats come one scene level at a time', () => {
+  const d = device(() => 5);
+  d.run(20);
+  assert.deepEqual(d.log.map((x) => x.count), [294912, 412877, FULL]);
+});
+
+// 1 s of scrolling every 6 s; `extra` ms a frame on top while it scrolls.
+function scroller(cost, extra) {
+  const log = [];
+  let t = 0;
+  const c = createAutoQuality({ min: 0.25, apply: (load, split, reason) => log.push({ t: t / 1000, load, reason }) });
+  const run = (s, scroll = true) => {
+    for (const end = t + s * 1000; t < end;) {
+      const on = scroll && t % 6000 < 1000;
+      c.frame((t += free(cost * c.load + (on ? extra(c.load) : 0))), 1, on);
+    }
+  };
+  return { c, log, run };
+}
+
+test('smooth at rest, slow in a scroll: it lowers, and stays down after the scroll', () => {
+  const { c, log, run } = scroller(14, (load) => 12 * load);
+  run(40);
+  assert.equal(log[1].reason, 'scroll');
+  assert.ok(log[1].t < 8, String(log[1].t));
+  assert.ok(26 * c.load < 1000 / 48, String(c.load));
+  const n = log.length;
+  run(120);
+  assert.equal(log.length, n);
+  run(3600, false); // nobody scrolls for an hour
+  assert.ok(26 * c.load < 26 * 0.9, 'never back to the load that was slow in a scroll');
+  assert.ok(log.length < n + 8);
+});
+
+test('a scroll that is slow for another reason: the detail comes back, for good', () => {
+  const { c, log, run } = scroller(2, () => 36);
+  run(200);
+  assert.equal(c.load, 1);
+  assert.equal(log.at(-1).reason, 'not-the-limit');
+  const n = log.length;
+  run(600);
+  assert.equal(log.length, n);
+});
+
+test('a page that never stops scrolling is measured too', () => {
+  let t = 0;
+  const c = createAutoQuality({ min: 0.25, apply() {} });
+  while (t < 20000) c.frame((t += free(40 * c.load)), 1, true);
+  assert.ok(40 * c.load <= 1000 / 48, String(c.load));
+});
+
 test('a pause is not a slow frame', () => {
   const d = device(() => free(4));
   d.run(60);
@@ -177,7 +229,7 @@ test('a pause is not a slow frame', () => {
 });
 
 test('several tiles: one clock, one load, each its own numbers', () => {
-  const d = device((a, b) => free(tablet(a) + 10 * b.scale ** 2), { tiles: [{ count: FULL }, { count: 0, scale: 0.75 }] });
+  const d = device((a, b) => free(tablet(a) + 10 * b.scale ** 2), { tiles: [{ levels: LEVELS }, { scale: 0.75 }] });
   d.run(120);
   const [a, b] = d.tiles.map((t) => t.q);
   assert.ok(a.count < FULL && b.scale < 0.75 && b.scale >= 0.5);
@@ -205,12 +257,12 @@ test('remembered for a day, then forgotten', () => {
 });
 
 test('what the page fixed stays fixed; the recommended scale is the ceiling', () => {
-  const r = tileRange({ count: FULL, scale: 0.6, scaleFixed: true });
+  const r = tileRange({ levels: LEVELS, scale: 0.6, scaleFixed: true });
   for (const load of [1, 0.5, 0.13]) assert.equal(qualityOf(r, load, true).scale, 0.6);
-  const s = tileRange({ count: FULL, scale: 0.75 });
+  const s = tileRange({ levels: LEVELS, scale: 0.75 });
   assert.equal(qualityOf(s, 1, true).scale, 0.75);
   assert.equal(qualityOf(s, s.min, true).scale, 0.5);
-  assert.equal(qualityOf(tileRange({ count: 0, scale: 0.4 }), 0.1, true).scale, 0.4, 'recommended below the floor');
+  assert.equal(qualityOf(tileRange({ scale: 0.4 }), 0.1, true).scale, 0.4, 'recommended below the floor');
 });
 
 test('the option', () => {
@@ -237,23 +289,35 @@ const DIFFERENT = {
   'gets slower later (heat), then recovers': 'at t = 130 it is trying one step up (0.8), and goes back to 0.75 at 133',
   'mostly fixed cost: small gains, step after step, are not worth it': 'the first step goes to the floor, and the total gain counts',
   'the same panel, when 120 Hz is wanted': 'this controller aims at 60',
+  'slow for 12 s after a load: lowered, soon back at 1, and nothing of it remembered': 'it waits at 0.95 and is back at 1 with the extra look 30 s after the load',
+  'slower after a load: the first raise comes too early, and it is still back at 1 soon': 'the same',
+  'long after a load the usual wait applies': 'two slow windows before it lowers again: 0.75 at 64.7 s instead of by 63 s',
+  'too slow at any scale: the state is not remembered': 'the floor is remembered, or a slow device would stutter at every visit; it still tries more detail later',
 };
 const usable = (c) => !DIFFERENT[c.name] && !c.config?.startScale && !(c.events || []).some((e) => e.restore || e.allowExtraStep !== undefined || e.frames?.periodMs === 0)
   && !(c.config?.extraStep && c.device.extraSaves);
 
 function runShared(c) {
   const dev = { periodMs: 1000 / 60, fixed: 0, pixels: 1, vsync: 'buffered', pacing: 1, jitter: 0, ...c.device };
-  const range = tileRange({ count: 0, floor: c.config?.floor ?? 0.5 });
+  const range = tileRange({ floor: c.config?.floor ?? 0.5 });
   let clock = 0;
   let debt = 0;
   let boosted = 0;
   let pausedTo = -1;
+  let loadedAt = -Infinity;
+  let kept = 1; // the scale that would be remembered
+  let held = false;
+  const keptSeen = [];
   let scale = 1;
   const changes = [];
   const ctl = createAutoQuality({ min: range.min, apply(load, split, reason) {
     const s = qualityOf(range, load, split).scale;
     if (s !== scale) changes.push({ t: clock, s, reason });
     scale = s;
+    held = false;
+  }, onHeld({ load, split }) {
+    kept = qualityOf(range, load, split).scale;
+    held = true;
   } });
   const frame = (ms) => {
     clock += ms / 1000;
@@ -269,14 +333,19 @@ function runShared(c) {
       const e = todo.shift();
       if (e.device) Object.assign(dev, e.device);
       if (e.pause) pausedTo = clock + e.pause.forS;
-      if (e.reset) ctl.restart();
+      if (e.load) loadedAt = clock;
+      if (e.reset || e.load) {
+        ctl.restart();
+        held = false;
+      }
       for (let i = 0; i < (e.frames?.count ?? 0); i++) {
         if (e.frames.pauseS) pausedTo = clock + e.frames.pauseS;
         frame(e.frames.intervalMs);
         seen.push([clock, scale]);
       }
     }
-    let cost = dev.fixed + dev.pixels * scale * scale;
+    const ramp = dev.ramp ? 1 + dev.ramp.extra * Math.max(0, 1 - (clock - loadedAt) / dev.ramp.forS) : 1;
+    let cost = dev.fixed + dev.pixels * scale * scale * (loadedAt < 0 ? 1 : ramp);
     const high = dev.boost && scale > dev.boost.above;
     if (high && boosted < dev.boost.forS) cost = dev.boost.cost;
     let n = Math.max(1, cost - 1e-6);
@@ -289,6 +358,7 @@ function runShared(c) {
     frame(n * dev.periodMs);
     boosted = high ? boosted + (n * dev.periodMs) / 1000 : 0;
     seen.push([clock, scale]);
+    keptSeen.push([clock, kept, held]);
   }
   const bad = [];
   const inside = (v, [a, b]) => v >= a - 1e-4 && v <= b + 1e-4;
@@ -297,6 +367,11 @@ function runShared(c) {
     if (k.t !== undefined && k.scale) {
       const s = seen.findLast(([t]) => t <= k.t)[1];
       if (!inside(s, k.scale)) bad.push(`t=${k.t}: ${s}, not in ${k.scale}`);
+    }
+    if (k.remembered) {
+      const at = k.t !== undefined ? [keptSeen.findLast(([t]) => t <= k.t)] : keptSeen.filter(([t]) => t >= k.from && t <= k.to);
+      const out = at.find(([, s, h]) => !inside(s, k.remembered.scale) || (k.remembered.held ?? h) !== h);
+      if (out) bad.push(`remembered ${out}, not ${JSON.stringify(k.remembered)}`);
     }
     if (k.from !== undefined) {
       if (k.changes && !inside(during.length, k.changes)) bad.push(`${k.from}-${k.to}: ${during.length} changes, not ${k.changes}`);

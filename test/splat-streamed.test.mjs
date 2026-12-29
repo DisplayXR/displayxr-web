@@ -183,12 +183,12 @@ function fakePc(resource) {
   return { pc, rec };
 }
 
-function octreeResource({ camera, files = 5, loaded = 2 } = {}) {
+function octreeResource({ camera, counts, files = 5, loaded = 2 } = {}) {
   return {
     octree: { nodes: [], lodLevels: 5, files: Array.from({ length: files }, () => ({})), fileResources: new Map(Array.from({ length: loaded }, (_, i) => [i, {}])) },
     numSplats: 364374,
     aabb: { center: { x: 0, y: 0, z: 0 }, halfExtents: { x: 240, y: 240, z: 240 } },
-    data: { version: 1, count: 705975, lodLevels: 5, tree: null, ...(camera ? { camera } : {}) },
+    data: { version: 1, count: 705975, lodLevels: 5, tree: null, ...(camera ? { camera } : {}), ...(counts ? { counts } : {}) },
   };
 }
 
@@ -393,14 +393,14 @@ test('autoQuality: starts low, never touches what the page chose, and lets go on
   installDom();
   const seen = [];
   const mk = async (opts) => {
-    const f = fakePc(octreeResource());
+    const f = fakePc(octreeResource({ counts: [1000000, 400000, 290000, 100000] }));
     const out = {};
     await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, ...opts }, []);
     return { out, budget: () => f.rec.app.scene.gsplat.splatBudget };
   };
   const a = await mk({ autoQuality: { count: true, onChange: (c) => seen.push(c), remember: false } });
-  assert.equal(a.budget(), 300000);
-  assert.deepEqual(seen, [{ scale: 1, count: 300000, previous: null, reason: 'start' }]);
+  assert.equal(a.budget(), 295800); // the finest level of at most 300k, and 2 % room
+  assert.deepEqual(seen, [{ scale: 1, count: 290000, previous: null, reason: 'start' }]);
   assert.equal(a.out.stats().autoQuality.state, 'measuring');
   // the page's own scale: from here only the count is automatic
   a.out.setRenderScale(0.8);

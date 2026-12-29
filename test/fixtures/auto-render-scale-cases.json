@@ -547,6 +547,107 @@
         { "from": 0, "to": 540, "reasons": { "NotPixelBound": [0, 0] } },
         { "t": 540, "scale": [1, 1] }
       ]
+    },
+    {
+      "name": "slow for 12 s after a load: lowered, soon back at 1, and nothing of it remembered",
+      "device": { "pixels": 0.8, "ramp": { "extra": 1, "forS": 12 } },
+      "events": [{ "t": 5, "load": true }],
+      "checks": [
+        { "t": 5, "scale": [1, 1] },
+        { "t": 10, "scale": [0.5, 0.85] },
+        { "t": 15, "scale": [1, 1] },
+        { "from": 15, "to": 120, "changes": [0, 0] },
+        { "from": 5, "to": 120, "reasons": { "NotPixelBound": [0, 0] } },
+        { "from": 0, "to": 120, "remembered": { "scale": [1, 1] } },
+        { "t": 50, "remembered": { "scale": [1, 1], "held": false } },
+        { "t": 120, "scale": [1, 1], "remembered": { "scale": [1, 1], "extraStep": false, "held": true } }
+      ]
+    },
+    {
+      "name": "slower after a load: the first raise comes too early, and it is still back at 1 soon",
+      "device": { "pixels": 0.8, "ramp": { "extra": 2, "forS": 12 } },
+      "events": [{ "t": 5, "load": true }],
+      "checks": [
+        { "t": 22, "scale": [1, 1] },
+        { "from": 5, "to": 120, "reasons": { "NotPixelBound": [0, 0] } },
+        { "from": 0, "to": 120, "remembered": { "scale": [1, 1] } }
+      ]
+    },
+    {
+      "name": "a light scene after a load climbs quickly from the scale that was kept, also after a reset",
+      "device": { "pixels": 0.4 },
+      "events": [
+        { "t": 0, "restore": { "scale": 0.6, "extraStep": false, "ageS": 60 } },
+        { "t": 1, "load": true },
+        { "t": 1.5, "reset": true }
+      ],
+      "checks": [
+        { "t": 1.6, "scale": [0.6, 0.6] },
+        { "t": 14, "scale": [1, 1], "remembered": { "scale": [0.6, 0.6], "held": false } }
+      ]
+    },
+    {
+      "name": "pixel-bound after a load: ends low, remembered only after 30 s on time",
+      "device": { "pixels": 2.7777777777777777, "ramp": { "extra": 0.5, "forS": 10 } },
+      "events": [{ "t": 1, "load": true }],
+      "checks": [
+        { "t": 20, "scale": [0.5, 0.65] },
+        { "from": 0, "to": 61, "remembered": { "scale": [1, 1] } },
+        { "t": 61, "remembered": { "scale": [1, 1], "held": false } },
+        { "t": 200, "scale": [0.55, 0.6], "remembered": { "scale": [0.55, 0.6], "held": true } },
+        { "from": 200, "to": 600, "remembered": { "scale": [0.55, 0.6] } }
+      ]
+    },
+    {
+      "name": "without a load: remembered only after 30 s on time, and never a raise on trial",
+      "device": { "pixels": 2.7777777777777777 },
+      "checks": [
+        { "from": 0, "to": 30, "remembered": { "scale": [1, 1] } },
+        { "t": 30, "remembered": { "scale": [1, 1], "held": false } },
+        { "t": 150, "remembered": { "scale": [0.55, 0.6], "held": true } },
+        { "from": 150, "to": 600, "remembered": { "scale": [0.55, 0.6] } }
+      ]
+    },
+    {
+      "name": "a restored state stays the remembered one until another has held",
+      "config": { "extraStep": true },
+      "device": { "pixels": 0.4 },
+      "events": [{ "t": 0, "restore": { "scale": 0.5, "extraStep": true, "ageS": 3600 } }],
+      "checks": [
+        { "t": 20, "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": false } },
+        { "t": 45, "scale": [1, 1], "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": false } },
+        { "t": 90, "scale": [1, 1], "remembered": { "scale": [1, 1], "extraStep": false, "held": true } }
+      ]
+    },
+    {
+      "name": "a missing window now and then: 30 s on time has to be in one piece",
+      "config": { "startScale": 0.8, "minWaitS": 1000, "maxWaitS": 1000 },
+      "device": { "pixels": 0.4 },
+      "events": [{ "t": 10, "everyS": 10, "times": 30, "frames": { "count": 5, "intervalMs": 33.333333333333336 } }],
+      "checks": [
+        { "t": 300, "scale": [0.8, 0.8], "remembered": { "scale": [0.8, 0.8], "held": false } },
+        { "t": 400, "remembered": { "scale": [0.8, 0.8], "held": true } }
+      ]
+    },
+    {
+      "name": "long after a load the usual wait applies",
+      "device": { "pixels": 0.8 },
+      "events": [
+        { "t": 1, "load": true },
+        { "t": 60, "device": { "pixels": 1.6 } }
+      ],
+      "checks": [
+        { "t": 63, "scale": [0.5, 0.85] },
+        { "from": 60, "to": 66, "reasons": { "RaiseTrial": [0, 0] } }
+      ]
+    },
+    {
+      "name": "too slow at any scale: the state is not remembered",
+      "config": { "extraStep": true },
+      "device": { "pixels": 5 },
+      "checks": [
+        { "t": 300, "scale": [0.5, 0.5], "remembered": { "scale": [1, 1], "extraStep": false, "held": false } }
+      ]
     }
   ]
 }

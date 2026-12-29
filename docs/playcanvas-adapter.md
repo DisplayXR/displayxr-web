@@ -1222,12 +1222,19 @@ about two seconds. The scale starts at the
 display's recommended view scale in 3D and never goes below half the window (`floor`). If three steps
 down gain nothing, or the floor gains nothing, the limit is elsewhere and the detail comes back.
 
-**Fewer splats too: `autoQuality: { count: true }`**, for a Streamed SOG. It starts at 300k splats (or
-the coarsest level, if that has more) and grows while it is smooth; once something was slow, count and
-scale come down together. It is off by default because it shows the scene's coarser levels, and those
+**Scrolling** shows a missed frame most, so its frames are judged apart, added up over several scrolls. If
+they are slow the load goes down (`reason: 'scroll'`), and it does not go back up to that load when the
+scroll ends. If that gains nothing, scrolling is slow for another reason and is ignored.
+
+**Fewer splats too: `autoQuality: { count: true }`**, for a Streamed SOG. It shows whole levels of the
+scene: first the finest with at most 300k splats (or the coarsest), then finer ones while it is smooth;
+once something was slow, count and scale come down together. Levels at about 100, 35 and 25 % work well. It is off by default because it shows the scene's coarser levels, and those
 are not always clean: levels made with splat-transform 3.6.1 showed dark specks in a bright sky at every
 count below the full one. Reduce with 3.13.1 or later and `--decimate-adaptive`, each level from the full
-scene, and look at the coarsest level (`perf: { splatBudget: 1 }`) before you turn it on.
+scene. Keeping more of the near, detailed parts and thinning sky and water harder looks much sharper at
+the same count. Then look at the coarsest level (`perf: { splatBudget: 1 }`) before you turn it on.
+
+`stats().autoQuality.state` is `'limit'` when it is at its lowest and still not smooth.
 
 There is one controller per page, because all tiles share one frame rate. It does not measure during
 loading, a reveal or a transition. The answer is kept in `localStorage` for a day (`remember: false`

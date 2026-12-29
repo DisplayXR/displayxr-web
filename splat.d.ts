@@ -1025,13 +1025,13 @@ export interface SplatCameraPose {
 export interface SplatQuality {
   /** Per-eye render scale, as `renderScale`. */
   scale: number;
-  /** Splat budget; null where the count is not automatic (no `count: true`, a flat file, your own `splatBudget`). */
+  /** Splats of the scene level it shows; null where the count is not automatic (no `count: true`, a flat file, your own `splatBudget`). */
   count: number | null;
 }
 
 export interface SplatQualityChange extends SplatQuality {
   previous: SplatQuality | null;
-  reason: 'start' | 'restored' | 'room' | 'slow' | 'search' | 'not-the-limit' | 'slower' | 'trial' | 'trial-failed';
+  reason: 'start' | 'restored' | 'room' | 'slow' | 'scroll' | 'search' | 'not-the-limit' | 'slower' | 'trial' | 'trial-failed';
 }
 
 export interface SplatAutoQualityOptions {
@@ -1057,8 +1057,8 @@ export interface SplatAutoQualityOptions {
 }
 
 export interface SplatStats {
-  /** Where `autoQuality` is; null without the option or before load. */
-  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled'; fps: number | null; aimFps: number }) | null;
+  /** Where `autoQuality` is (`limit`: as low as it may go, still not smooth); null without the option or before load. */
+  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled' | 'limit'; fps: number | null; aimFps: number }) | null;
   /** `'streamed'` for a `lod-meta.json`, `'flat'` for `.sog`/`.ply`, null before load. */
   kind: 'flat' | 'streamed' | null;
   /**

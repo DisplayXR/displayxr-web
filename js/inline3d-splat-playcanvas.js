@@ -73,7 +73,7 @@ import {
   tileSplatBudget,
   budgetPerManager,
 } from './inline3d-splat-perf.js';
-import { MIN_SPLATS, pageQuality, resolveAutoQuality } from './inline3d-auto-quality.js';
+import { pageQuality, resolveAutoQuality } from './inline3d-auto-quality.js';
 import { boundsFromPositions, boundsFromPositionsAsync } from './inline3d-viewer.js';
 import { cameraRigFromPose, displayRig } from './inline3d-three.js';
 import { displayMetricsFrom } from './inline3d-display-metrics.js';
@@ -4014,23 +4014,34 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     let on = false;
     const countFixed = Number.isFinite(perfResolved.settings.splatBudget);
     const top = () => (scaleFixed ? viewer.renderScale : Math.min(viewer.scaleCap ?? 1, viewer._mode === 'mono' ? 1 : recommended));
-    const coarsest = () => {
-      const c = current?.res?.data?.counts;
-      return Array.isArray(c) && c.length > 1 && c.at(-1) > 0 ? c.at(-1) : 0;
+    // The scene's own levels, finest first. Whole levels only: a budget between two of them gives a mix
+    // that cannot be predicted, or no change at all.
+    const counts = () => {
+      const c = current?.kind === 'streamed' ? current.res?.data?.counts : null;
+      return Array.isArray(c) ? c : [];
+    };
+    const levels = () => {
+      const all = counts();
+      const fit = all.filter((c) => c <= (o.maxSplats ?? Infinity));
+      return fit.length ? fit : all.slice(-1);
     };
     const tile = {
       remember: o.remember,
       mode: () => viewer._mode,
       range: () => ({
         // Fewer splats only where the page says the levels are clean: a badly reduced level has holes.
-        count: !o.count || countFixed || current?.kind !== 'streamed' ? 0 : Math.min(out.mesh?.numSplats || o.maxSplats || 0, o.maxSplats ?? Infinity),
-        minCount: Math.max(MIN_SPLATS, coarsest()), // the engine never shows fewer than its last level
+        levels: o.count && !countFixed ? levels() : [],
         scale: top(),
         floor: o.floor,
         scaleFixed,
       }),
       apply(q) {
-        if (q.count !== null) viewer.setTileBudget(q.count);
+        const level = counts().indexOf(q.count);
+        if (level >= 0) {
+          const g = current.entity?.gsplat;
+          if (g) g.lodRangeMin = level; // nothing finer than this
+          viewer.setTileBudget(Math.ceil(q.count * 1.02)); // … and room for all of it
+        }
         if (!scaleFixed) {
           const full = top();
           const stretch = o.method === 'stretch' && viewer.setDrawScale(q.scale / full);
