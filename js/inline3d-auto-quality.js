@@ -23,6 +23,10 @@
 // hold and the detail comes back: softer AND still slow is the worst result. With vsync a real gain
 // can stay hidden until the frame fits, so steps are not judged before the predicted load is reached.
 //
+// That verdict can be missed: a slow spell while loading makes the first step look good, and a resize
+// throws the comparison away. So at the lowest setting, still not smooth, it takes one small step up once.
+// If that costs nothing, the detail comes back; if it does, the lowest setting is right (and is remembered).
+//
 // Scrolling is when a missed frame shows most, and one scroll is shorter than a window. So its frames
 // are counted apart and added up over several scrolls. Slow there: lower, and never go back up to a load
 // that was slow in a scroll, however calm the page is afterwards. If that gains nothing, scrolling is
@@ -32,6 +36,10 @@
 // still not be smooth. With `target: 'auto'` it then aims for a steady 30 and spends the rest on the
 // picture: the scale first, then the splats. Decided once per scene, not back and forth. The tiles then draw
 // by time, every 33 ms: 30 to 60 frames a second as they come are uneven, and that is seen as judder.
+//
+// The next level of a scene can cost twice as much, and at a paced 30 the rate says nothing about the
+// room. So before such a leap the tiles draw unpaced for one window, and the leap is made only if that
+// rate says it fits. One that failed is not tried again in this scene.
 //
 // Pure: no engine, no DOM, no timers. The viewers call frame() once per drawn frame.
 
@@ -58,6 +66,11 @@ export const AUTO_QUALITY = Object.freeze({
   far: 0.7,
   margin: 0.95, // aim this much below the load the measured rate asks for
   minFrames: 20,
+  leap: 1.22, // a raise that costs more than this is a leap
+  fits: 0.9, // … and fits when the unpaced rate is this share of what it needs
+  probe: 1.5, // the one step up from the lowest setting, to see whether it helps at all
+  probeAfter: 5, // … after this many windows there
+  againMs: 10000, // smooth for this long before a page judged 'not the limit' twice is judged again; doubles
   pauseMs: 250, // a longer gap is a pause (hidden tab, scrolled away), not a slow frame
   trial: 1.15, // a trial's step up
   trialWaitMs: 120000, // after it got slower (heat passes)
@@ -132,12 +145,13 @@ export function qualityOf(r, load, split) {
  *           step?: (from:number, to:number, split:boolean) => number,
  *           key?: (load:number, split:boolean) => string, onHeld?: Function }} o
  * `step(from, to, split)`: a raise that is not too large: one scene level at a time.
+ * `cost(load, split)`: roughly what that costs. `onLook(on)`: draw unpaced for a moment.
  * `key`: what is drawn at a load. A step that would draw the same is made larger until it does not.
  * `onGoal(fps)`: the target, at the start and when it changes.
  * `onHeld`: this state lasted; worth remembering.
  */
 export function createAutoQuality(o) {
-  const C = { step: (from, to) => to, key: (l, s) => `${l}|${s}`, ...AUTO_QUALITY, ...o };
+  const C = { step: (from, to) => to, cost: (l) => l, key: (l, s) => `${l}|${s}`, ...AUTO_QUALITY, ...o };
   let min = clamp(C.min ?? 0.1, 1e-3, 1);
   let load = clamp(C.start ?? 1, min, 1);
   let split = false;
@@ -168,7 +182,14 @@ export function createAutoQuality(o) {
   let early = 0; // the wait before the one extra trial after loading
   let bornAt = NaN; // the first measured frame of this scene
   let heldMs = 0;
-  let paid = false; // it lowered by itself: a restored floor must not renew itself for ever
+  let paid = false; // the lowest setting was shown to help
+  let tooMuch = Infinity; // the lowest cost that a raise showed to be too much
+  let raised = false; // the last change was a raise
+  let look = null; // { to, reason }: unpaced for one window, to see whether this leap fits
+  let floorRun = 0;
+  let probeFps = 0; // > 0: on that one step up, and this was the rate below it
+  let verdicts = 0; // how often the load was not the limit
+  let onMs = 0; // smooth at the target, in one piece
 
   let last = NaN;
   let changedAt = NaN;
@@ -198,6 +219,7 @@ export function createAutoQuality(o) {
   const set = (to, reason, toSplit = split) => {
     const v = clamp(to, min, Math.max(min, ceil));
     if (v === load && toSplit === split) return;
+    raised = v > load;
     load = v;
     scrollN = scrollSum = 0;
     heldMs = 0;
@@ -227,6 +249,34 @@ export function createAutoQuality(o) {
   const how = () => (isLow() ? 'scale' : true);
   /** At the low target the measured rate says it: a step up would not fit. (Exactly the target: vsync hides the room.) */
   const full = () => isLow() && fps > 1.03 * aim && (C.margin * fps) / aim < 1.05;
+  const endLook = () => {
+    if (look) C.onLook?.(false);
+    look = null;
+  };
+  const isLeap = (to) => C.cost(to, split) > C.leap * C.cost(load, split);
+  /** Up to `to`, unless it is a leap that failed before or does not fit. False: it stays here. */
+  const raise = (to, reason, looked = false) => {
+    if (to === null) return false;
+    if (isLeap(to)) {
+      if (C.cost(to, split) > 0.85 * tooMuch) return false;
+      if (isLow()) {
+        if (!looked && fps <= 1.03 * aim) {
+          look = { to, reason };
+          C.onLook?.(true);
+          remeasure();
+          return true;
+        }
+        if (fps * C.cost(load, split) < C.fits * aim * C.cost(to, split)) {
+          tooMuch = Math.min(tooMuch, C.cost(to, split));
+          return false;
+        }
+      }
+    }
+    const from = load;
+    set(to, reason);
+    if (reason === 'trial') trialFrom = from;
+    return true;
+  };
   const beginLowering = () => {
     before = load;
     first = null;
@@ -244,6 +294,8 @@ export function createAutoQuality(o) {
       const floorUseless = load <= min && fps < first.fps * C.helps;
       if (uselessRun >= C.useless || floorUseless) {
         aim = fps; // hold what the page can reach
+        verdicts++;
+        onMs = 0;
         good = 0;
         bad = Infinity;
         const back = before;
@@ -253,7 +305,6 @@ export function createAutoQuality(o) {
       }
     }
     prevFps = fps;
-    paid = true;
     if (load <= min) settle();
     else set(other(load * Math.min(C.down, (C.margin * fps) / aim), how()) ?? min, reason, how());
   }
@@ -275,7 +326,8 @@ export function createAutoQuality(o) {
     if (load <= min) return;
     ceil = Math.max(min, load / C.trial);
     bad = Math.min(bad, load);
-    trialFrom = early = 0;
+    endLook();
+    trialFrom = early = probeFps = 0;
     waitMs = failMs = C.trialKnownMs;
     set(other(load * Math.min(C.down, (C.margin * now) / aim), how()) ?? min, 'scroll', how());
     settle();
@@ -306,6 +358,30 @@ export function createAutoQuality(o) {
   }
 
   function judge() {
+    if (look) {
+      const { to, reason } = look;
+      endLook();
+      remeasure();
+      if (!raise(to, reason, true)) settle();
+      return;
+    }
+    if (probeFps) {
+      const free = fps * C.helps > probeFps;
+      probeFps = 0;
+      if (!free) {
+        paid = true;
+        set(min, 'trial-failed');
+        settle();
+        return;
+      }
+      aim = fps;
+      verdicts++;
+      onMs = 0;
+      good = 0;
+      bad = Infinity;
+      state = 'measuring'; // and from here up again
+      beginLowering();
+    }
     // A rate the page merely reaches (not the display's own) wanders: allow it more.
     const smooth = fps >= (aim < goal ? C.watch : isLow() ? C.lowSmooth : C.smooth) * aim;
     if (trialFrom) {
@@ -317,6 +393,7 @@ export function createAutoQuality(o) {
       else {
         if (extra) waitMs = Math.max(C.trialWaitMs, failMs * 2 - extra);
         else waitMs = failMs = Math.min(C.trialWaitMaxMs, failMs * 2);
+        tooMuch = Math.min(tooMuch, C.cost(load, split));
         set(from, 'trial-failed');
       }
       settle();
@@ -324,7 +401,18 @@ export function createAutoQuality(o) {
     }
     if (state === 'settled') {
       if (goal < C.aim && load >= 1 && fps >= C.smooth * C.aim) setGoal(C.aim); // it was only hot, or still starting
-      if (fps >= C.smooth * goal) aim = goal; // what held the rate down is gone
+      onMs = fps >= C.smooth * goal ? onMs + C.windowMs : 0;
+      if (onMs && (verdicts < 2 || onMs >= C.againMs * 2 ** (verdicts - 2))) aim = goal; // what held the rate down is gone
+      floorRun = load <= min && min < 1 && !smooth && !(C.low && goal > C.low) ? floorRun + 1 : 0;
+      if (floorRun === C.probeAfter && !paid) {
+        const to = other(load * C.probe);
+        const was = fps;
+        if (to !== null) {
+          set(to, 'trial');
+          probeFps = was;
+          return;
+        }
+      }
       slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
       if (slowRun >= (grew ? 1 : 2)) {
         slowRun = 0;
@@ -345,12 +433,9 @@ export function createAutoQuality(o) {
       heldMs = smooth || (isLow() && fps >= C.smooth * aim) || (load <= min && paid) ? heldMs + C.windowMs : 0;
       if (heldMs >= C.rememberMs && heldMs < C.rememberMs + C.windowMs) C.onHeld?.({ load, split, ceil, goal });
       if (load < ceil && calmMs >= waitMs && !full()) {
-        const from = load;
         const to = other(load * C.trial);
         calmMs = 0;
-        if (to === null) return;
-        set(to, 'trial');
-        trialFrom = from;
+        raise(to, 'trial');
       }
       return;
     }
@@ -361,20 +446,22 @@ export function createAutoQuality(o) {
         else {
           const up = isLow() ? clamp((C.margin * fps) / aim, C.trial, C.up) : C.up;
           const to = other(C.step(load, load * up, split));
-          if (to === null) settle();
-          else set(to, 'room');
+          if (!raise(to, 'room')) settle();
         }
         return;
       }
     } else {
       bad = Math.min(bad, load);
+      if (raised && !hot) tooMuch = Math.min(tooMuch, C.cost(load, split));
+      raised = false;
       if (!split) good = 0; // measured with the count alone: not the same picture any more
     }
     if (good) {
       if (good >= ceil) return void settle();
       // A load can be smooth once and slow the next time; never end on one that was slow.
       const next = bad / good <= C.close ? null : other(Math.min(Math.sqrt(good * bad), good * C.raise), how());
-      if (next === null || next >= bad || C.key(next, how()) === C.key(bad, how())) {
+      const again = next !== null && C.cost(next, how()) > C.leap * C.cost(load, split) && C.cost(next, how()) > 0.85 * tooMuch;
+      if (next === null || again || next >= bad || C.key(next, how()) === C.key(bad, how())) {
         set(good < bad ? good : bad * C.down, 'search');
         waitMs = hot ? C.trialWaitMs : C.trialKnownMs;
         failMs = waitMs / 2;
@@ -443,7 +530,10 @@ export function createAutoQuality(o) {
       state = 'measuring';
       fps = null;
       bornAt = NaN;
-      heldMs = 0;
+      heldMs = floorRun = probeFps = 0;
+      paid = false;
+      tooMuch = Infinity;
+      endLook();
       aim = C.aim;
       setGoal(C.aim);
       good = 0;
@@ -464,7 +554,7 @@ export function createAutoQuality(o) {
     get split() { return split; },
     /** 'limit': as low as it may go, and still not smooth. */
     get state() {
-      if (trialFrom) return 'trial';
+      if (trialFrom || probeFps || look) return 'trial';
       return state === 'settled' && load <= min && min < 1 && fps !== null && fps < C.watch * goal ? 'limit' : state;
     },
     get fps() { return fps; },
@@ -527,9 +617,18 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
     tile.apply({ ...q, previous: p, reason });
   };
   let paceMs = 0;
-  const onGoal = (goal) => {
-    paceMs = goal <= 30 ? 1000 / goal : 0;
-    for (const tile of tiles.keys()) tile.pace?.(paceMs);
+  const pace = (ms) => {
+    for (const tile of tiles.keys()) tile.pace?.(ms);
+  };
+  const onGoal = (goal) => pace((paceMs = goal <= 30 ? 1000 / goal : 0));
+  const onLook = (on) => pace(on ? 0 : paceMs);
+  const cost = (load, split) => {
+    let sum = 0;
+    for (const { range: r } of tiles.values()) {
+      const q = qualityOf(r, load, split);
+      sum += (r.byCount ? (q.count / r.levels[0]) ** COUNT_WEIGHT : 1) * (q.scale / r.scale) ** (2 * r.weight);
+    }
+    return sum;
   };
   const pushAll = (load, split, reason) => {
     for (const tile of tiles.keys()) push(tile, load, split, reason);
@@ -572,7 +671,7 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
       else {
         target = tile.target ?? 60;
         const goals = { aim: target === 30 ? 30 : 60, low: target === 'auto' ? 30 : 0 };
-        ctl = createAutoQuality({ ...goals, ...options, ...limits(), restored: tile.remember === false ? null : read(), apply: pushAll, key: drawnAt, step, onHeld: write, onGoal });
+        ctl = createAutoQuality({ ...goals, ...options, ...limits(), restored: tile.remember === false ? null : read(), apply: pushAll, key: drawnAt, step, cost, onHeld: write, onGoal, onLook });
       }
     },
     update,

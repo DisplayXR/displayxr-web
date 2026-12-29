@@ -45,6 +45,9 @@ const h = (window.h = addSplat(wall, $('c'), url, {
 }));
 await h.ready;
 h.setPose({ zoom: rest() });
+// A finger on the scene still scrolls the page, as on displayxr.org/browser.
+$('c').style.touchAction = 'pan-y';
+setTimeout(() => ($('c').style.touchAction = 'pan-y'), 1000);
 addEventListener('resize', () => h.setPose({ zoom: rest() }));
 if (level !== null && mode !== 'auto') {
   for (const g of h.engine.app.root.findComponents('gsplat')) g.lodRangeMin = g.lodRangeMax = level;

@@ -140,7 +140,7 @@ test('slower later (heat): down, and back up only after a long calm', () => {
 });
 
 test('a failed trial goes back and waits longer each time', () => {
-  const d = device((q) => free(tablet(q)));
+  const d = device(({ scale }) => free(27 * scale ** 2), { range: mesh });
   d.run(3600);
   const trials = d.log.filter((q) => q.reason === 'trial').length;
   assert.ok(trials >= 2 && trials <= 7, String(trials));
@@ -220,6 +220,54 @@ test("target 'auto' under 30 at the lowest: it stays there and says so", () => {
   const d = device((q) => free(weak(q) * 1.6), { target: 'auto' });
   d.run(60);
   assert.deepEqual([d.q().scale, d.q().count, d.state()], [0.5, 294912, 'limit']);
+});
+
+// A rate that nothing here can change, met at a bad moment.
+for (const [name, ms, restarts] of [['a restart in the middle of lowering', () => 33.5, [3.5]], ['many restarts', () => 33.5, [3, 6, 9, 12, 15]], ['a slow spell at the start', (t) => (t < 2 ? 70 : 33.5), []]]) {
+  test(`a fixed 30 fps and ${name}: the detail comes back`, () => {
+    let t = 0;
+    let held = null;
+    const c = createAutoQuality({ min: 0.25, apply() {}, onHeld: (x) => (held = x) });
+    const todo = [...restarts];
+    while (t < 120) {
+      t += ms(t) / 1000;
+      if (t >= todo[0]) {
+        todo.shift();
+        c.restart();
+      }
+      c.frame(1e4 + t * 1000);
+    }
+    assert.equal(c.load, 1);
+    assert.equal(held.load, 1);
+  });
+}
+
+test('a page that is only now and then slow for another reason does not pump', () => {
+  let t = 0;
+  let changes = 0;
+  const c = createAutoQuality({ min: 0.25, apply: () => changes++ });
+  while (t < 600000) c.frame(1e4 + (t += t % 12000 < 3000 ? 16.67 : 33.5));
+  assert.ok(changes < 15, String(changes));
+  assert.equal(c.load, 1);
+});
+
+test('at a paced 30 the full scene is not tried when it cannot fit, and is taken when it can', () => {
+  // 38 fps unpaced at 414k and 0.75, as measured on a tablet
+  const at = (k) => ({ count, scale }) => k * 26.3 * (count / 412877) ** 0.7 * (scale / 0.75) ** 0.35;
+  const d = device((q) => free(at(1)(q)), { target: 30, range: { scale: 0.75 } });
+  d.run(400);
+  assert.ok(d.log.every((q) => q.count !== FULL), JSON.stringify(d.log));
+  assert.deepEqual([d.q().count, d.q().scale], [412877, 0.75]);
+  assert.ok(Math.abs(d.tiles[0].ms - 33.3) < 0.1, 'paced again after the look');
+  const fast = device((q) => free(at(0.4)(q)), { target: 30, range: { scale: 0.75 } });
+  fast.run(60);
+  assert.equal(fast.q().count, FULL);
+});
+
+test('a scene level that was too much is not tried again', () => {
+  const d = device(({ count }) => free(count === FULL ? 30 : 12), {});
+  d.run(3000);
+  assert.equal(d.log.filter((q) => q.count === FULL).length, 1, JSON.stringify(d.log));
 });
 
 test('target 30: a device that could do 60 with less keeps more', () => {
