@@ -34,7 +34,7 @@
 // 2024 batch-file fix), so npm runs through the shell on win32. tar runs in the temp dir with a
 // relative archive name: a Git Bash GNU tar would read `C:\…` as a remote host.
 import { execFileSync, execSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,6 +104,16 @@ ensure('three', 'build/three.module.js', threeDir && join(threeDir, 'three.modul
 ensure('three', 'build/three.core.js', threeDir && join(threeDir, 'three.core.js'), 'THREE_BUILD_DIR', THREE);
 ensure('three', 'build/three.webgpu.js', threeDir && join(threeDir, 'three.webgpu.js'), 'THREE_BUILD_DIR', THREE); // WebGPURenderer (+ its WebGL2 fallback backend)
 ensure('three', 'build/three.tsl.js', threeDir && join(threeDir, 'three.tsl.js'), 'THREE_BUILD_DIR', THREE); // r187+: three.webgpu.js imports it
+// Whatever other build files those import (r188+: three.nodes.js), so a new split does not break the harness.
+for (const queue = ['three.webgpu.js', 'three.tsl.js', 'three.module.js'], seen = new Set(queue); queue.length;) {
+  const src = readFileSync(join(out, 'three', queue.shift()), 'utf8');
+  for (const [, f] of src.matchAll(/^(?:import|export)\b[^'"]*from\s*['"]\.\/(three\.[\w.]+\.js)['"]/gm)) {
+    if (seen.has(f)) continue;
+    seen.add(f);
+    queue.push(f);
+    ensure('three', `build/${f}`, threeDir && join(threeDir, f), 'THREE_BUILD_DIR', THREE);
+  }
+}
 ensure('three', 'examples/jsm/controls/OrbitControls.js', env('THREE_ORBIT_CONTROLS') || derived(threeDir, '../examples/jsm/controls/OrbitControls.js'), 'THREE_ORBIT_CONTROLS', THREE);
 ensure('three', 'examples/jsm/postprocessing/Pass.js', env('THREE_PASS_JS') || derived(threeDir, '../examples/jsm/postprocessing/Pass.js'), 'THREE_PASS_JS', THREE);
 ensure('spark', 'dist/spark.module.js', sparkDir && join(sparkDir, 'spark.module.js'), 'SPARK_DIST', SPARK);

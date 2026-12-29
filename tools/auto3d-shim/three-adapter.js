@@ -73,7 +73,7 @@ function dxrThree(core) {
   //     reason naming it;
   //   - above GPU_VERIFIED (the newest revision the harness was run on): converted, with ONE console
   //     note. The headless harness on three@latest is the canary (README 'Keeping up with three.js').
-  const GPU_MIN = 178, GPU_VERIFIED = 187;
+  const GPU_MIN = 178, GPU_VERIFIED = 188;
   const COMMON_API = ['render', 'setSize', 'setPixelRatio', 'getPixelRatio', 'getSize', 'getDrawingBufferSize', 'setViewport', 'setScissor', 'setScissorTest', 'getRenderTarget', 'setRenderTarget', 'getContext'];
   function missingHooks(r) {
     const miss = [];
@@ -436,6 +436,12 @@ function dxrThree(core) {
     const top = () => st.depth === 0;
     const v4 = (x, y, w, h) => (x && x.isVector4 ? [x.x, x.y, x.z, x.w] : [x, y, w, h]);
 
+    // Before anything can be built: r188's compileAsync() leaves its render objects to the first render(),
+    // which then never asks Nodes.getForRender, so a hook made at that render() misses their textures.
+    if (st.common) W('init', (...a) => {
+      const p = st.call('init', ...a);
+      return p && typeof p.then === 'function' ? p.then((v) => { hookNodeTextures(st); return v; }) : p;
+    });
     W('setSize', (w, h, updateStyle = true) => {
       if (!top()) return st.call('setSize', w, h, updateStyle);
       st.L.w = w; st.L.h = h; st.L.vp = [0, 0, w, h]; // three resets the viewport on setSize
@@ -1578,7 +1584,7 @@ function dxrThree(core) {
   // texture nodes, not the uniforms / map properties taintedSwaps reads on a WebGL material. TSL
   // passes often reference them inside Fn bodies, which no walk of the node graph reaches; the built
   // bindings list every one (NodeSampledTexture.textureNode). Collected from Nodes.getForRender,
-  // wrapped on the renderer's instance at its first top-level render(). A sampled clone
+  // wrapped on the renderer's instance once init() resolves (v0.9.12; or at its first top-level render()). A sampled clone
   // (texNode.sample(uv)) forwards .value to its reference node, so setting it swaps the texture for
   // every sample of that node, and three rebinds on the change (NodeSampledTexture.update).
   // gpuNodeTex: false (test only): as if three had no getForRender to wrap, so a top-level chain stays flat.
