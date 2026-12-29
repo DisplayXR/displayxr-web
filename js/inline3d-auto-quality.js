@@ -28,12 +28,21 @@
 // that was slow in a scroll, however calm the page is afterwards. If that gains nothing, scrolling is
 // slow for another reason, and its frames are ignored from then on.
 //
+// Two targets. A device that stays clearly under 60 at the lowest setting would give up the picture and
+// still not be smooth. With `target: 'auto'` it then aims for a steady 30 and spends the rest on the
+// picture: the scale first, then the splats. Decided once per scene, not back and forth. The tiles then draw
+// by time, every 33 ms: 30 to 60 frames a second as they come are uneven, and that is seen as judder.
+//
 // Pure: no engine, no DOM, no timers. The viewers call frame() once per drawn frame.
 
 export const AUTO_QUALITY = Object.freeze({
   aim: 60, // frames a second to hold, where the display and the page can
+  low: 0, // the second target, when the lowest setting stays clearly under the first; 0: none
   smooth: 0.93, // of that rate counts as holding it
   watch: 0.8, // once settled: slow only below this share, twice in a row
+  lowBelow: 1 / 1.2, // … under this share of the first target
+  lowSmooth: 0.98, // the same two for the low target: a dropped frame shows more there
+  lowWatch: 0.87,
   up: 2,
   down: 0.7,
   raise: 1.25, // back up after a slow window: in steps small enough not to stutter
@@ -94,11 +103,18 @@ function nearest(levels, share) {
   return levels.reduce((a, b) => (off(b) < off(a) - 1e-9 ? b : a));
 }
 
-/** What a tile draws at `load`. `split`: something was slow, so scale and count move together. */
+/**
+ * What a tile draws at `load`. `split`: something was slow, so scale and count move together (true), or up
+ * from the floor the scale first and then the count ('scale').
+ */
 export function qualityOf(r, load, split) {
   let share = 1;
   let pixels = 1;
-  if (r.byCount && r.byScale && split) {
+  if (r.byCount && r.byScale && split === 'scale') {
+    const knee = r.minShare ** COUNT_WEIGHT; // the coarsest level at full scale
+    pixels = clamp((load / knee) ** (1 / r.weight), r.minPixels, 1);
+    share = clamp(load ** (1 / COUNT_WEIGHT), r.minShare, 1);
+  } else if (r.byCount && r.byScale && split) {
     const u = r.min < 1 ? clamp(Math.log(load) / Math.log(r.min), 0, 1) : 0;
     share = r.minShare ** u;
     pixels = r.minPixels ** u;
@@ -112,11 +128,12 @@ export function qualityOf(r, load, split) {
  * The controller. `apply(load, split, reason)` is called on every change and once at the start.
  * Reasons: 'start' 'restored' 'room' 'slow' 'scroll' 'search' 'not-the-limit' 'slower' 'trial' 'trial-failed'.
  *
- * @param {{ apply: Function, min?: number, start?: number, restored?: {load:number, split:boolean}|null,
+ * @param {{ apply: Function, min?: number, start?: number, restored?: {load:number, split:boolean|'scale', goal?:number}|null,
  *           step?: (from:number, to:number, split:boolean) => number,
  *           key?: (load:number, split:boolean) => string, onHeld?: Function }} o
  * `step(from, to, split)`: a raise that is not too large: one scene level at a time.
  * `key`: what is drawn at a load. A step that would draw the same is made larger until it does not.
+ * `onGoal(fps)`: the target, at the start and when it changes.
  * `onHeld`: this state lasted; worth remembering.
  */
 export function createAutoQuality(o) {
@@ -126,7 +143,8 @@ export function createAutoQuality(o) {
   let split = false;
   let state = 'measuring';
   let fps = null;
-  let aim = C.aim;
+  let goal = C.aim; // C.aim, or C.low
+  let aim = goal; // … or what the page can reach
   let good = 0; // the highest load that was smooth
   let bad = Infinity; // the lowest that was not
   let before = load; // where the lowering began: the detail to go back to
@@ -150,6 +168,7 @@ export function createAutoQuality(o) {
   let early = 0; // the wait before the one extra trial after loading
   let bornAt = NaN; // the first measured frame of this scene
   let heldMs = 0;
+  let paid = false; // it lowered by itself: a restored floor must not renew itself for ever
 
   let last = NaN;
   let changedAt = NaN;
@@ -161,7 +180,8 @@ export function createAutoQuality(o) {
 
   if (C.restored && C.restored.load > 0) {
     load = clamp(C.restored.load, min, 1);
-    split = C.restored.split === true;
+    split = C.restored.split || false;
+    if (C.low && C.restored.goal === C.low) aim = goal = C.low;
     ceil = clamp(C.restored.ceil ?? 1, load, 1);
     state = 'settled';
   }
@@ -203,6 +223,10 @@ export function createAutoQuality(o) {
     }
     return v;
   };
+  const isLow = () => goal === C.low || C.aim <= 30;
+  const how = () => (isLow() ? 'scale' : true);
+  /** At the low target the measured rate says it: a step up would not fit. (Exactly the target: vsync hides the room.) */
+  const full = () => isLow() && fps > 1.03 * aim && (C.margin * fps) / aim < 1.05;
   const beginLowering = () => {
     before = load;
     first = null;
@@ -224,13 +248,14 @@ export function createAutoQuality(o) {
         bad = Infinity;
         const back = before;
         beginLowering();
-        set(back, 'not-the-limit', false);
+        set(back, 'not-the-limit', isLow() && split);
         return;
       }
     }
     prevFps = fps;
+    paid = true;
     if (load <= min) settle();
-    else set(other(load * Math.min(C.down, (C.margin * fps) / aim), true) ?? min, reason, true);
+    else set(other(load * Math.min(C.down, (C.margin * fps) / aim), how()) ?? min, reason, how());
   }
 
   function judgeScroll() {
@@ -252,13 +277,37 @@ export function createAutoQuality(o) {
     bad = Math.min(bad, load);
     trialFrom = early = 0;
     waitMs = failMs = C.trialKnownMs;
-    set(other(load * Math.min(C.down, (C.margin * now) / aim), true) ?? min, 'scroll', true);
+    set(other(load * Math.min(C.down, (C.margin * now) / aim), how()) ?? min, 'scroll', how());
     settle();
+  }
+
+  const setGoal = (g) => {
+    if (g === goal) return;
+    goal = g;
+    C.onGoal?.(g);
+  };
+  /** Not smooth even at the lowest: the second target, and what it leaves goes back to the picture. */
+  function goLow() {
+    aim = goal = C.low;
+    good = 0;
+    bad = Infinity;
+    ceil = 1;
+    scrollFirst = null;
+    scrollIgnore = false;
+    trialFrom = early = 0;
+    waitMs = failMs = C.trialWaitMs;
+    slowRun = 0;
+    hot = false;
+    split = how(); // the same picture at the lowest load
+    C.onGoal?.(goal);
+    state = 'measuring';
+    beginLowering();
+    judge();
   }
 
   function judge() {
     // A rate the page merely reaches (not the display's own) wanders: allow it more.
-    const smooth = fps >= (aim < C.aim ? C.watch : C.smooth) * aim;
+    const smooth = fps >= (aim < goal ? C.watch : isLow() ? C.lowSmooth : C.smooth) * aim;
     if (trialFrom) {
       const from = trialFrom;
       trialFrom = 0;
@@ -274,14 +323,18 @@ export function createAutoQuality(o) {
       return;
     }
     if (state === 'settled') {
-      if (fps >= C.smooth * C.aim) aim = C.aim; // what held the rate down is gone
-      slowRun = fps < C.watch * aim ? slowRun + 1 : 0;
+      if (goal < C.aim && load >= 1 && fps >= C.smooth * C.aim) setGoal(C.aim); // it was only hot, or still starting
+      if (fps >= C.smooth * goal) aim = goal; // what held the rate down is gone
+      slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
       if (slowRun >= (grew ? 1 : 2)) {
         slowRun = 0;
-        if (load <= min) return;
+        if (load <= min) {
+          if (C.low && goal > C.low && min < 1) goLow();
+          return;
+        }
         state = 'measuring';
         hot = true;
-        aim = C.aim; // judge from scratch
+        aim = goal; // judge from scratch
         good = 0;
         bad = load;
         beginLowering();
@@ -289,9 +342,9 @@ export function createAutoQuality(o) {
         return;
       }
       calmMs = smooth ? calmMs + C.windowMs : 0;
-      heldMs = smooth || load <= min ? heldMs + C.windowMs : 0;
-      if (heldMs >= C.rememberMs && heldMs < C.rememberMs + C.windowMs) C.onHeld?.({ load, split, ceil });
-      if (load < ceil && calmMs >= waitMs) {
+      heldMs = smooth || (isLow() && fps >= C.smooth * aim) || (load <= min && paid) ? heldMs + C.windowMs : 0;
+      if (heldMs >= C.rememberMs && heldMs < C.rememberMs + C.windowMs) C.onHeld?.({ load, split, ceil, goal });
+      if (load < ceil && calmMs >= waitMs && !full()) {
         const from = load;
         const to = other(load * C.trial);
         calmMs = 0;
@@ -304,9 +357,10 @@ export function createAutoQuality(o) {
     if (smooth) {
       good = Math.max(good, load);
       if (bad === Infinity) {
-        if (load >= ceil) settle();
+        if (load >= ceil || full()) settle();
         else {
-          const to = other(C.step(load, load * C.up, split));
+          const up = isLow() ? clamp((C.margin * fps) / aim, C.trial, C.up) : C.up;
+          const to = other(C.step(load, load * up, split));
           if (to === null) settle();
           else set(to, 'room');
         }
@@ -319,8 +373,8 @@ export function createAutoQuality(o) {
     if (good) {
       if (good >= ceil) return void settle();
       // A load can be smooth once and slow the next time; never end on one that was slow.
-      const next = bad / good <= C.close ? null : other(Math.min(Math.sqrt(good * bad), good * C.raise), true);
-      if (next === null || next >= bad || C.key(next, true) === C.key(bad, true)) {
+      const next = bad / good <= C.close ? null : other(Math.min(Math.sqrt(good * bad), good * C.raise), how());
+      if (next === null || next >= bad || C.key(next, how()) === C.key(bad, how())) {
         set(good < bad ? good : bad * C.down, 'search');
         waitMs = hot ? C.trialWaitMs : C.trialKnownMs;
         failMs = waitMs / 2;
@@ -328,12 +382,13 @@ export function createAutoQuality(o) {
         if (early) waitMs = early = Math.max(C.trialNextMs, early);
         hot = false;
         settle();
-      } else set(next, 'search', true);
+      } else set(next, 'search', how());
       return;
     }
     lowerFrom('slow');
   }
 
+  C.onGoal?.(goal);
   C.apply(load, split, state === 'settled' ? 'restored' : 'start');
   return {
     /** Once per drawn frame: the time in ms, and how many splats are on screen (0 while loading; 1 for a mesh). */
@@ -390,6 +445,7 @@ export function createAutoQuality(o) {
       bornAt = NaN;
       heldMs = 0;
       aim = C.aim;
+      setGoal(C.aim);
       good = 0;
       bad = Infinity;
       slowRun = 0;
@@ -409,10 +465,12 @@ export function createAutoQuality(o) {
     /** 'limit': as low as it may go, and still not smooth. */
     get state() {
       if (trialFrom) return 'trial';
-      return state === 'settled' && load <= min && min < 1 && fps !== null && fps < C.watch * C.aim ? 'limit' : state;
+      return state === 'settled' && load <= min && min < 1 && fps !== null && fps < C.watch * goal ? 'limit' : state;
     },
     get fps() { return fps; },
     get aim() { return aim; },
+    /** The target it chose: 60, or 30. */
+    get goal() { return goal; },
   };
 }
 
@@ -431,7 +489,9 @@ function storage() {
 
 /**
  * The tiles of one page around one controller. Made by pageQuality(); a test makes its own.
- * A tile is `{ range(): object for tileRange, apply({scale, count, previous, reason}), mode?(), remember? }`.
+ * A tile is `{ range(): object for tileRange, apply({scale, count, previous, reason}), mode?(), remember?, target?, pace?(ms) }`.
+ * `pace(ms)`: draw no more often than this (0: every frame).
+ * The first tile's `target` (60, 30 or 'auto') is the page's.
  * What is remembered is kept per page and per mode (2D, 3D).
  */
 export function createPageQuality({ store = storage(), key = '', wall = () => Date.now(), scrolling = () => false, options = {} } = {}) {
@@ -439,8 +499,9 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
   let ctl = null;
   let lead = null; // the tile whose frames are the clock
   let leadAt = -Infinity;
+  let target = 60;
 
-  const id = () => `${KEY}${[...tiles.keys()][0]?.mode?.() ?? ''}:${key}`;
+  const id = () => `${KEY}${[...tiles.keys()][0]?.mode?.() ?? ''}:${target === 60 ? '' : `${target}:`}${key}`;
   const read = () => {
     try {
       const v = JSON.parse(store?.getItem(id()) || 'null');
@@ -449,10 +510,10 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
       return null;
     }
   };
-  const write = ({ load, split, ceil }) => {
+  const write = ({ load, split, ceil, goal }) => {
     if (![...tiles.keys()].some((t) => t.remember !== false)) return;
     try {
-      store?.setItem(id(), JSON.stringify({ load: Math.round(load * 1000) / 1000, split, ceil, at: wall() }));
+      store?.setItem(id(), JSON.stringify({ load: Math.round(load * 1000) / 1000, split, ceil, goal, at: wall() }));
     } catch {
       /* private mode, full store: it only costs a new search next time */
     }
@@ -464,6 +525,11 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
     if (p && p.scale === q.scale && p.count === q.count) return;
     e.now = q;
     tile.apply({ ...q, previous: p, reason });
+  };
+  let paceMs = 0;
+  const onGoal = (goal) => {
+    paceMs = goal <= 30 ? 1000 / goal : 0;
+    for (const tile of tiles.keys()) tile.pace?.(paceMs);
   };
   const pushAll = (load, split, reason) => {
     for (const tile of tiles.keys()) push(tile, load, split, reason);
@@ -499,8 +565,15 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
         return update(tile);
       }
       tiles.set(tile, { range: tileRange(tile.range()), now: null });
-      if (ctl) update(tile);
-      else ctl = createAutoQuality({ ...options, ...limits(), restored: tile.remember === false ? null : read(), apply: pushAll, key: drawnAt, step, onHeld: write });
+      if (ctl) {
+        tile.pace?.(paceMs);
+        update(tile);
+      }
+      else {
+        target = tile.target ?? 60;
+        const goals = { aim: target === 30 ? 30 : 60, low: target === 'auto' ? 30 : 0 };
+        ctl = createAutoQuality({ ...goals, ...options, ...limits(), restored: tile.remember === false ? null : read(), apply: pushAll, key: drawnAt, step, onHeld: write, onGoal });
+      }
     },
     update,
     remove(tile) {
@@ -525,7 +598,7 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
       const q = tiles.get(tile)?.now;
       if (!ctl || !q) return null;
       const r1 = (x) => (x === null ? null : Math.round(x * 10) / 10);
-      return { ...q, state: ctl.state, fps: r1(ctl.fps), aimFps: r1(ctl.aim) };
+      return { ...q, state: ctl.state, fps: r1(ctl.fps), aimFps: r1(ctl.aim), target: ctl.goal };
     },
   };
 }
@@ -548,11 +621,13 @@ export function resolveAutoQuality(v) {
     throw new TypeError(`@displayxr/inline3d: autoQuality ${m}`);
   };
   if (v !== true && typeof v !== 'object') fail('is true, false or an object.');
-  const { floor = FLOOR_SCALE, count = false, maxSplats = null, method = 'resize', remember = true, onChange = null } = v === true ? {} : v;
+  const { floor = FLOOR_SCALE, count = false, maxSplats = null, method = 'resize', target = 60, pace = true, remember = true, onChange = null } = v === true ? {} : v;
   if (typeof floor !== 'number' || !(floor >= 0.25 && floor <= 1)) fail('floor: a number from 0.25 to 1.');
   if (typeof count !== 'boolean') fail('count: true or false.');
   if (maxSplats !== null && !(Number.isFinite(maxSplats) && maxSplats > 0)) fail('maxSplats: a number above 0.');
   if (method !== 'resize' && method !== 'stretch') fail("method: 'resize' or 'stretch'.");
+  if (target !== 60 && target !== 30 && target !== 'auto') fail("target: 60, 30 or 'auto'.");
+  if (typeof pace !== 'boolean') fail('pace: true or false.');
   if (onChange !== null && typeof onChange !== 'function') fail('onChange: a function.');
-  return { floor, count, maxSplats, method, remember: remember !== false, onChange };
+  return { floor, count, maxSplats, method, target, pace, remember: remember !== false, onChange };
 }

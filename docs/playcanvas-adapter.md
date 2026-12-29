@@ -1222,6 +1222,10 @@ about two seconds. The scale starts at the
 display's recommended view scale in 3D and never goes below half the window (`floor`). If three steps
 down gain nothing, or the floor gains nothing, the limit is elsewhere and the detail comes back.
 
+**`target: 'auto'`**, for a device that stays under about 50 frames a second even at the lowest setting: it
+then aims for an even 30 (`pace: false` lets frames come as they do) and gives what is left back to the
+picture, the scale first and then the splats. Decided once per scene. `target: 30` starts there.
+
 **Scrolling** shows a missed frame most, so its frames are judged apart, added up over several scrolls. If
 they are slow the load goes down (`reason: 'scroll'`), and it does not go back up to that load when the
 scroll ends. If that gains nothing, scrolling is slow for another reason and is ignored.

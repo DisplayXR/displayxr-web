@@ -1043,6 +1043,13 @@ export interface SplatAutoQualityOptions {
    * reduction tool can show dark specks. docs/playcanvas-adapter.md has the recipe.
    */
   count?: boolean;
+  /**
+   * Frames a second to aim for: 60 (default), 30, or `'auto'`: 60, but a steady 30 with a better picture on a
+   * device that stays under about 50 even at the lowest setting. One target per page (the first scene's).
+   */
+  target?: 60 | 30 | 'auto';
+  /** At 30: draw at even times, every 33 ms (default true). Uneven frames judder. */
+  pace?: boolean;
   /** With `count`: the most splats it may draw (default: all of them). */
   maxSplats?: number;
   /**
@@ -1058,7 +1065,7 @@ export interface SplatAutoQualityOptions {
 
 export interface SplatStats {
   /** Where `autoQuality` is (`limit`: as low as it may go, still not smooth); null without the option or before load. */
-  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled' | 'limit'; fps: number | null; aimFps: number }) | null;
+  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled' | 'limit'; fps: number | null; aimFps: number; target: number }) | null;
   /** `'streamed'` for a `lod-meta.json`, `'flat'` for `.sog`/`.ply`, null before load. */
   kind: 'flat' | 'streamed' | null;
   /**

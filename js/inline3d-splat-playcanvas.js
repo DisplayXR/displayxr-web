@@ -1074,6 +1074,8 @@ export class PlayCanvasSplatViewer {
     this._stretch = null; // { fb, rb, w, h }
     /** (t, resident) => void, once per frame drawn from the session or the 2D loop. */
     this.onDrawn = null;
+    this.paceMs = 0; // > 0: draw no more often than this (autoQuality at 30)
+    this._drewAt = -Infinity;
     /** ({ mode, px }) => void: the box, the pixel ratio or the 2D/3D mode changed (not the render scale). */
     this.onBoxChange = null;
     this._warnedBufClamp = false;
@@ -1567,10 +1569,19 @@ export class PlayCanvasSplatViewer {
     this.startMono();
   }
 
+  /** Is it time to draw? By time and not by counting frames: a display may switch between 60 and 120 Hz. */
+  _due() {
+    const t = now();
+    if (this.paceMs > 0 && t - this._drewAt < 0.82 * this.paceMs) return false;
+    this._drewAt = t;
+    return true;
+  }
+
   /** wall.addScene's frame callback. Validate BEFORE drawing; replay the last good frame else. */
   onFrame(views, layer, frame) {
     if (this._disposed) return;
     if (this._mode !== '3d') this.stopMono();
+    if (this._lastGood && !this._due()) return; // the canvas keeps its last frame, and it stays woven
     // cursor: 'depth' hands its depth to this layer where the runtime draws the web cursor (ADR-046 Amendment 4).
     this._frameLayer = layer || null;
     // The rig these views were located with: Blink chained the rig declared BEFORE this callback,
@@ -1614,6 +1625,7 @@ export class PlayCanvasSplatViewer {
     const loop = () => {
       if (this._disposed) return;
       this._monoRaf = requestAnimationFrame(loop);
+      if (!this._due()) return;
       this._beforeFrame?.(null);
       if (this._disposed || this._mode !== 'mono') return; // the callback removed or re-wove us
       this._frameLayer = null;
@@ -4027,6 +4039,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     };
     const tile = {
       remember: o.remember,
+      target: o.target,
+      pace(ms) {
+        viewer.paceMs = o.pace ? ms : 0;
+      },
       mode: () => viewer._mode,
       range: () => ({
         // Fewer splats only where the page says the levels are clean: a badly reduced level has holes.

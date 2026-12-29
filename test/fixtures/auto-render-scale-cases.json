@@ -642,11 +642,62 @@
       ]
     },
     {
-      "name": "too slow at any scale: the state is not remembered",
+      "name": "too slow at any scale: the lowest state is remembered after 30 s there",
       "config": { "extraStep": true },
       "device": { "pixels": 5 },
       "checks": [
-        { "t": 300, "scale": [0.5, 0.5], "remembered": { "scale": [1, 1], "extraStep": false, "held": false } }
+        { "from": 0, "to": 30, "remembered": { "scale": [1, 1] } },
+        { "t": 30, "scale": [0.5, 0.5], "remembered": { "scale": [1, 1], "extraStep": false, "held": false } },
+        { "t": 40, "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": true } },
+        { "t": 300, "scale": [0.5, 0.5], "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": true } }
+      ]
+    },
+    {
+      "name": "too slow at any scale after a load: the 30 s start when the time after the load is over",
+      "device": { "pixels": 5 },
+      "events": [{ "t": 1, "load": true }],
+      "checks": [
+        { "t": 60, "scale": [0.5, 0.5], "remembered": { "scale": [1, 1], "held": false } },
+        { "t": 65, "remembered": { "scale": [0.5, 0.5], "held": true } }
+      ]
+    },
+    {
+      "name": "too slow at any scale, from a remembered lowest state: it is used, but keeps its old age",
+      "config": { "extraStep": true },
+      "device": { "pixels": 5 },
+      "events": [{ "t": 0, "restore": { "scale": 0.5, "extraStep": true, "ageS": 3600 } }],
+      "checks": [
+        { "from": 0, "to": 300, "changes": [0, 0], "scale": [0.5, 0.5] },
+        { "t": 300, "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": false } }
+      ]
+    },
+    {
+      "name": "33.5 ms whatever is drawn, from a remembered floor: it keeps its old age",
+      "device": { "fixed": 2.01, "pixels": 0, "vsync": "off" },
+      "events": [{ "t": 0, "restore": { "scale": 0.5, "extraStep": false, "ageS": 3600 } }],
+      "checks": [
+        { "from": 0, "to": 300, "changes": [0, 0], "scale": [0.5, 0.5] },
+        { "t": 300, "remembered": { "scale": [0.5, 0.5], "held": false } }
+      ]
+    },
+    {
+      "name": "too slow at any scale: a reset does not undo that lowering paid",
+      "config": { "extraStep": true },
+      "device": { "pixels": 5 },
+      "events": [{ "t": 10, "reset": true }],
+      "checks": [
+        { "t": 38, "remembered": { "scale": [1, 1], "held": false } },
+        { "t": 45, "scale": [0.5, 0.5], "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": true } }
+      ]
+    },
+    {
+      "name": "not pixel-bound: nothing low is remembered",
+      "config": { "extraStep": true, "rememberAfterS": 0.5 },
+      "device": { "fixed": 4.5, "pixels": 0, "vsync": "off" },
+      "checks": [
+        { "t": 20, "scale": [1, 1], "reason": "NotPixelBound" },
+        { "from": 0, "to": 300, "remembered": { "scale": [1, 1] } },
+        { "t": 300, "remembered": { "scale": [1, 1], "extraStep": false, "held": false } }
       ]
     }
   ]

@@ -17,11 +17,11 @@ addEventListener('error', (e) => ($('line').textContent = 'ERROR ' + e.message))
 addEventListener('unhandledrejection', (e) => ($('line').textContent = 'ERROR ' + (e.reason?.message || e.reason)));
 if (q.has('fresh')) for (const k of Object.keys(localStorage)) if (k.startsWith('dxr-auto-quality:')) localStorage.removeItem(k);
 
-for (const [name, m, w, sc] of [['Automatic', 'auto', method, 'clean2'], ['Automatic, all splats', 'scale', method, 'original'], ['Full quality', 'full', 'resize', 'original'], ['Lighter scene', 'lite', 'resize', 'clean2'], ['Step test A', 'step', 'resize', 'original'], ['Step test B', 'step', 'stretch', 'original']]) {
+for (const [name, m, w, sc, tg = '60'] of [['Automatic', 'auto', method, 'clean2'], ['Automatic, balanced', 'auto', method, 'clean2', 'auto'], ['Automatic, all splats', 'scale', method, 'original'], ['Full quality', 'full', 'resize', 'original'], ['Lighter scene', 'lite', 'resize', 'clean2'], ['Step test A', 'step', 'resize', 'original'], ['Step test B', 'step', 'stretch', 'original']]) {
   const a = document.createElement('a');
   a.textContent = name;
-  a.href = `?mode=${m}&method=${w}&scene=${sc}${scroll ? `&scroll=${scroll}` : ''}${m === mode ? '' : '&fresh'}`;
-  if (m === mode && (m !== 'step' || w === method)) a.className = 'on';
+  a.href = `?mode=${m}&method=${w}&scene=${sc}${scroll ? `&scroll=${scroll}` : ''}${m === 'auto' ? `&target=${tg}` : ''}${q.has('pace') ? `&pace=${q.get('pace')}` : ''}&fresh`;
+  if (m === mode && (m !== 'auto' || tg === (q.get('target') || '60')) && (m !== 'step' || w === method)) a.className = 'on';
   $('bar').append(a);
 }
 
@@ -36,7 +36,7 @@ const h = (window.h = addSplat(wall, $('c'), url, {
   zoom: { min: rest(), max: 2.4, relax: true },
   perf: { lodUnderfillLimit: 3, ...(mode === 'auto' ? {} : { splatBudget: num('max', mode === 'lite' ? 1 : 1250000) }) },
   ...(mode === 'auto' || mode === 'scale'
-    ? { autoQuality: { count: mode === 'auto', method, floor: num('floor', 0.5), maxSplats: num('max', 1250000), onChange(c) {
+    ? { autoQuality: { count: mode === 'auto', method, target: { 30: 30, auto: 'auto' }[q.get('target')] ?? 60, pace: q.get('pace') !== '0', floor: num('floor', 0.5), maxSplats: num('max', 1250000), onChange(c) {
         why = c.reason;
         log.push({ t: Math.round(performance.now()) / 1000, ...c });
         console.log('AUTO-QUALITY ' + JSON.stringify(log.at(-1)));
@@ -99,6 +99,6 @@ setInterval(() => {
   sn = sms = 0;
   const said = { limit: 'AT THE LIMIT (lowest, still not smooth)' }[l0(a)] ?? l0(a);
   const l = window.__line;
-  $('line').textContent = `${l.fps} fps, average ${l.avg ?? '-'}${scroll ? `, scrolling ${(lastScroll = l.scrollFps ?? lastScroll) ?? '-'}` : ''} | scale ${l.scale.toFixed(2)} | ${Math.round(l.count / 1000)}k splats | ${said}${why ? ', last change: ' + why : ''} | canvas ${l.buffer}${method === 'stretch' ? `, drawn at ${l.drawn}` : ''} | 3D ${wall.supported ? 'on' : 'off'}`;
+  $('line').textContent = `${l.fps} fps, average ${l.avg ?? '-'}${scroll ? `, scrolling ${(lastScroll = l.scrollFps ?? lastScroll) ?? '-'}` : ''} | scale ${l.scale.toFixed(2)} | ${Math.round(l.count / 1000)}k splats | ${a?.target === 30 ? `aiming for 30${h.viewer.paceMs > 0 ? ', paced' : ', not paced'}, ` : ''}${said}${why ? ', last change: ' + why : ''} | canvas ${l.buffer}${method === 'stretch' ? `, drawn at ${l.drawn}` : ''} | 3D ${wall.supported ? 'on' : 'off'}`;
 }, 1000);
 window.__ok = true;

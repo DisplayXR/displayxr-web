@@ -18,6 +18,10 @@ function device(ms, o = {}) {
   const page = createPageQuality({ store: o.store ?? null, wall: o.wall ?? (() => 1e12), key: 'p' });
   const tiles = ranges.map((range, i) => ({
     range: () => range,
+    target: o.target,
+    pace(ms) {
+      this.ms = o.pace === false ? 0 : ms;
+    },
     apply(q) {
       this.q = q;
       log.push({ i, ...q });
@@ -35,7 +39,7 @@ function device(ms, o = {}) {
         if (Math.abs(want - drawn[i]) < 10) drawn[i] = want;
         return { count: drawn[i], scale: tile.q.scale };
       });
-      t += f(...seen);
+      t += Math.max(f(...seen), tiles[0].ms || 0);
       tiles.forEach((tile, i) => page.frame(tile, t + i * 0.3, Math.round(drawn[i]), busy));
     }
   };
@@ -173,6 +177,71 @@ test('more splats come one scene level at a time', () => {
   assert.deepEqual(d.log.map((x) => x.count), [294912, 412877, FULL]);
 });
 
+// 37 fps at the lowest setting, 15 with everything, as a slow tablet did.
+const weak = ({ count, scale }) => 27 * (count / 294912) ** 0.55 * (scale / 0.5) ** 0.35;
+for (const [name, clock] of [['free-running', free], ['vsync', vsync]]) {
+  test(`too slow for 60 (${name}): target 'auto' takes a steady 30 and a better picture`, () => {
+    const plain = device((q) => clock(weak(q)));
+    plain.run(60);
+    assert.deepEqual([plain.q().scale, plain.q().count], [0.5, 294912]);
+    const store = memory();
+    const d = device((q) => clock(weak(q)), { target: 'auto', store });
+    d.run(25);
+    const r = d.page.report(d.tiles[0]);
+    assert.equal(r.target, 30);
+    assert.ok(Math.abs(d.tiles[0].ms - 33.3) < 0.1);
+    assert.equal(r.state, 'settled');
+    assert.ok(d.q().scale > 0.5, JSON.stringify(d.log));
+    assert.ok(clock(weak(d.q())) <= 1000 / 29.5, JSON.stringify(d.log));
+    const n = d.log.length;
+    d.run(90);
+    assert.ok(d.log.length <= n + 2, JSON.stringify(d.log));
+    assert.equal(d.page.report(d.tiles[0]).target, 30);
+    const again = device((q) => clock(weak(q)), { target: 'auto', store });
+    again.run(20);
+    assert.equal(again.log.length, 1);
+    assert.equal(again.log[0].reason, 'restored');
+    assert.equal(again.page.report(again.tiles[0]).target, 30);
+  });
+}
+
+test("target 'auto' stays at 60 where the lowest setting is about smooth, and where it changes nothing", () => {
+  const near = device((q) => free(weak(q) * 0.72), { target: 'auto' }); // 51 fps at the lowest
+  near.run(60);
+  assert.equal(near.page.report(near.tiles[0]).target, 60);
+  assert.deepEqual([near.q().scale, near.q().count], [0.5, 294912]);
+  const fixed = device(() => 40, { target: 'auto' });
+  fixed.run(60);
+  assert.equal(fixed.q().scale, 1);
+  assert.equal(fixed.q().count, FULL);
+});
+
+test("target 'auto' under 30 at the lowest: it stays there and says so", () => {
+  const d = device((q) => free(weak(q) * 1.6), { target: 'auto' });
+  d.run(60);
+  assert.deepEqual([d.q().scale, d.q().count, d.state()], [0.5, 294912, 'limit']);
+});
+
+test('target 30: a device that could do 60 with less keeps more', () => {
+  const d = device((q) => free(tablet(q)), { target: 30 });
+  d.run(60);
+  assert.ok(d.q().count === 412877 || d.q().count === FULL, JSON.stringify(d.log));
+  assert.ok(tablet(d.q()) <= 1000 / 28.8);
+});
+
+test('from the floor: the scale first, then the count', () => {
+  const r = tileRange({ levels: LEVELS });
+  let p = qualityOf(r, r.min, 'scale');
+  assert.deepEqual([p.scale, p.count], [0.5, 294912]);
+  for (let l = r.min; l < 1; l *= 1.02) {
+    const q = qualityOf(r, l, 'scale');
+    assert.ok(q.scale >= p.scale && q.count >= p.count);
+    if (q.scale < 1) assert.equal(q.count, 294912);
+    p = q;
+  }
+  assert.deepEqual(Object.values(qualityOf(r, 1, 'scale')), [1, FULL]);
+});
+
 // 1 s of scrolling every 6 s; `extra` ms a frame on top while it scrolls.
 function scroller(cost, extra) {
   const log = [];
@@ -268,8 +337,8 @@ test('what the page fixed stays fixed; the recommended scale is the ceiling', ()
 test('the option', () => {
   assert.equal(resolveAutoQuality(undefined), null);
   assert.equal(resolveAutoQuality(false), null);
-  assert.deepEqual(resolveAutoQuality(true), { floor: 0.5, count: false, maxSplats: null, method: 'resize', remember: true, onChange: null });
-  for (const bad of [1, 'on', { floor: 0.1 }, { floor: '1' }, { maxSplats: 0 }, { count: 1 }, { method: 'x' }, { onChange: 3 }]) assert.throws(() => resolveAutoQuality(bad), TypeError);
+  assert.deepEqual(resolveAutoQuality(true), { floor: 0.5, count: false, maxSplats: null, method: 'resize', target: 60, pace: true, remember: true, onChange: null });
+  for (const bad of [1, 'on', { floor: 0.1 }, { floor: '1' }, { maxSplats: 0 }, { count: 1 }, { method: 'x' }, { target: 45 }, { onChange: 3 }]) assert.throws(() => resolveAutoQuality(bad), TypeError);
 });
 
 test('far too slow: near its end within about two seconds, in one step', () => {
@@ -291,8 +360,10 @@ const DIFFERENT = {
   'the same panel, when 120 Hz is wanted': 'this controller aims at 60',
   'slow for 12 s after a load: lowered, soon back at 1, and nothing of it remembered': 'it waits at 0.95 and is back at 1 with the extra look 30 s after the load',
   'slower after a load: the first raise comes too early, and it is still back at 1 soon': 'the same',
+  'too slow at any scale after a load: the 30 s start when the time after the load is over': 'they start when it settles',
+  'too slow at any scale: a reset does not undo that lowering paid': 'the 30 s start when it has settled again, a moment later',
+  'not pixel-bound: nothing low is remembered': 'it remembers the full picture, which is right here',
   'long after a load the usual wait applies': 'two slow windows before it lowers again: 0.75 at 64.7 s instead of by 63 s',
-  'too slow at any scale: the state is not remembered': 'the floor is remembered, or a slow device would stutter at every visit; it still tries more detail later',
 };
 const usable = (c) => !DIFFERENT[c.name] && !c.config?.startScale && !(c.events || []).some((e) => e.restore || e.allowExtraStep !== undefined || e.frames?.periodMs === 0)
   && !(c.config?.extraStep && c.device.extraSaves);
