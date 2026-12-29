@@ -1210,6 +1210,23 @@ engine defaults, untouched. `splatBudget` is a no-op on a flat `.sog`: 1,179,648
 drawn at a 600k budget. It only acts on a Streamed SOG, where it defaults to **600k per tile**
 (both eyes included) instead of the engine's 1M; `perf: false` keeps the 1M (§Streamed SOG).
 
+## Automatic quality (`autoQuality`)
+
+```js
+addSplat(wall, canvas, url, { autoQuality: { onChange: ({ scale, count, reason }) => console.log(scale, count, reason) } });
+```
+
+Off by default. The SDK measures the frames that arrive and settles on the most detail that stays smooth
+(60 a second, or the rate the page can reach). A streamed scene starts at 300k splats and grows while
+it is smooth; only once something was slow do count and render scale come down together. The scale starts at the
+display's recommended view scale in 3D and never goes below half the window (`floor`). If three steps
+down gain nothing, or the floor gains nothing, the limit is elsewhere and the detail comes back.
+
+There is one controller per page, because all tiles share one frame rate. It does not measure during
+loading, a reveal or a transition. The answer is kept in `localStorage` for a day (`remember: false`
+turns that off). `renderScale`, `setRenderScale()` and `perf.splatBudget` are your choice and are never
+overridden. `js/inline3d-auto-quality.js` has the search and its reasons.
+
 ## View offset (2D tilt parallax)
 
 `handle.setViewOffset({ x, y })` moves the **mono** camera's eye in its own plane, a head-parallax

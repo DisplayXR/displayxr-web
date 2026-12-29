@@ -481,6 +481,13 @@ export interface SplatOptions {
    * with a one-time console warning. The handle's `renderScale` reports the value in force.
    */
   renderScale?: number;
+  /**
+   * `engine: 'playcanvas'` only, off by default. Draw as much as this device can show smoothly, found
+   * by measuring the frames that arrive: lower render scale and (on a Streamed SOG) fewer splats on a
+   * slow device, the full picture on a fast one. One controller serves all tiles of the page. A
+   * `renderScale` or `perf.splatBudget` you pass stays as you set it.
+   */
+  autoQuality?: boolean | SplatAutoQualityOptions;
   feather?: number;
   /**
    * Spark: minimum ms between splat sorts (default 16, so both eyes share one sort per frame).
@@ -1015,7 +1022,37 @@ export interface SplatCameraPose {
 }
 
 /** `handle.stats()` on `engine: 'playcanvas'`. */
+export interface SplatQuality {
+  /** Per-eye render scale, as `renderScale`. */
+  scale: number;
+  /** Splat budget; null where the count cannot be changed (a flat file, or your own `splatBudget`). */
+  count: number | null;
+}
+
+export interface SplatQualityChange extends SplatQuality {
+  previous: SplatQuality | null;
+  reason: 'start' | 'restored' | 'room' | 'slow' | 'search' | 'not-the-limit' | 'slower' | 'trial' | 'trial-failed';
+}
+
+export interface SplatAutoQualityOptions {
+  /** The lowest render scale it may use, 0.25 to 1 (default 0.5). */
+  floor?: number;
+  /** The most splats it may draw (default: all of them). */
+  maxSplats?: number;
+  /**
+   * How the render scale changes. `'resize'` (default) changes the canvas buffer; `'stretch'` keeps the
+   * buffer, draws each eye smaller and stretches it (falls back to `'resize'` with `antialias`).
+   */
+  method?: 'resize' | 'stretch';
+  /** Start the next visit from the last answer, kept in localStorage for a day (default true). */
+  remember?: boolean;
+  /** Called on every change, and once at the start. */
+  onChange?: (change: SplatQualityChange) => void;
+}
+
 export interface SplatStats {
+  /** Where `autoQuality` is; null without the option or before load. */
+  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled'; fps: number | null; aimFps: number }) | null;
   /** `'streamed'` for a `lod-meta.json`, `'flat'` for `.sog`/`.ply`, null before load. */
   kind: 'flat' | 'streamed' | null;
   /**

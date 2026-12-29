@@ -7,6 +7,20 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `./splat` (PlayCanvas engine): `autoQuality`
+
+- With `autoQuality: true` the SDK finds out how much this device can draw smoothly, by measuring the
+  frames that arrive. A fast device shows the full picture; a slow one gets a lower render scale and, on
+  a Streamed SOG, fewer splats. If lowering does not help (a 30 Hz display, a busy page), the detail
+  comes back. `onChange` and `handle.stats().autoQuality` say what it did and why. Off by default, and a
+  `renderScale` or `perf.splatBudget` you set is left alone.
+
+### Fixed — `./splat` (PlayCanvas engine)
+
+- `handle.stats()` now includes the window's frame clock in 3D (`frameIntervalMs`, `cbMs`, `paced`), as
+  on every other scene window.
+- `setRenderScale()` no longer restarts the viewer easing: a new buffer size moves no projection.
+
 ### Added — `/call`: a `mic` event for a microphone that was slow to open
 
 - After the warning `mic-slow`, the new `mic` event says `{ state: 'ready' }` when the microphone has

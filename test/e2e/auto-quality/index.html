@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Automatic quality check</title>
+<!--
+  autoQuality on a heavy splat scene, for a person with a 3D display.
+    ?mode=auto (default) | scale (all splats, only the render scale moves) | full (everything, fixed) | step (render scale jumps every 5 s: does it flash?)
+    ?method=resize (default) | stretch      how the render scale changes
+    ?floor=0.375        the lowest scale auto may use (default 0.5)
+    ?max=600000         the most splats auto may use
+    ?url=<lod-meta.json or .sog>   the scene (default: the website's /browser hero, 1.18M splats)
+    ?every=5 &from=1 &to=0.5       the forced step
+    ?fresh              forget what this page remembered
+-->
+<style>
+html,body{margin:0;height:100%;background:#15181d;color:#eef0f3;font:16px/1.4 system-ui,sans-serif;overflow:hidden}
+body{display:flex;flex-direction:column}
+#c{display:block;flex:1;min-height:0;width:100%}
+#bar{padding:8px 12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#bar a{color:#eef0f3;text-decoration:none;padding:8px 14px;border:1px solid #59616e;border-radius:6px}
+#bar a.on{background:#eef0f3;color:#15181d}
+#line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:14px/1.4 ui-monospace,monospace;flex-basis:100%}
+</style>
+<script type="importmap">{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+"playcanvas":"https://cdn.jsdelivr.net/npm/playcanvas@2.25.0/build/playcanvas.mjs",
+"@displayxr/inline3d":"../../../js/inline3d.js",
+"@displayxr/inline3d/splat/playcanvas":"../../../js/inline3d-splat-pc-entry.js"}}</script>
+</head><body>
+<canvas id="c"></canvas>
+<div id="bar"><div id="line">loading</div></div>
+<script type="module" src="./app.js"></script>
+</body></html>

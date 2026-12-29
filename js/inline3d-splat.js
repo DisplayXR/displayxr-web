@@ -31,6 +31,7 @@ import { buildViewList, publicViews } from './inline3d-splat-viewpoints.js';
 import { resolveRevealOption, effectsNotOnSpark } from './inline3d-splat-effects.js';
 import { applySplatPerf, splatPerfMeshOptions } from './inline3d-splat-perf.js';
 import { addSplatDeferred } from './inline3d-splat-deferred.js';
+import { resolveAutoQuality } from './inline3d-auto-quality.js';
 import {
   toArray3,
   canvasNdc,
@@ -216,6 +217,7 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
   if (engine === 'playcanvas') {
     // A bad `reveal` is a page bug true of every call: throw at the call.
     resolveRevealOption(opts.reveal);
+    resolveAutoQuality(opts.autoQuality);
     // A format that engine provably cannot read (a .spz URL, gzip bytes, a Spark-only fileType)
     // is a page bug: say so NOW rather than fail inside a loader later.
     const why = playcanvasCannotRead(src, opts);
@@ -227,6 +229,7 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
   // on Spark it would need SceneViewer — which ./viewer and ./model share — to take an external
   // camera in both its mono and eye paths. Refused by name rather than half-supported.
   if (opts.reveal !== undefined && opts.reveal !== false) throw effectsNotOnSpark('reveal');
+  if (resolveAutoQuality(opts.autoQuality)) console.warn('[inline3d/splat] autoQuality needs the PlayCanvas engine; ignored on Spark.');
   if (pageControls) {
     throw new Error(
       "@displayxr/inline3d/splat: controls:'page' is not supported on Spark (the legacy engine) — " +

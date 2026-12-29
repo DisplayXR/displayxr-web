@@ -247,8 +247,9 @@ test('stats(): shape, resident/peak/firstFrameMs from the renderer, octree file 
   await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: pc, focusInput: false }, []);
   const s0 = out.stats();
   assert.deepEqual(Object.keys(s0).sort(), [
-    'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
+    'autoQuality', 'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
   ]);
+  assert.equal(s0.autoQuality, null, 'only with the option');
   assert.equal(s0.kind, 'streamed');
   assert.equal(s0.budget, STREAMED_SPLAT_BUDGET);
   assert.equal(s0.numSplats, 364374);
@@ -386,4 +387,32 @@ test('a placed opening view is SIZED at load, before the panel facts answer; a l
   assert.ok(Math.abs(shown() - first) > 1e-6, 'resized on the real panel facts');
   assert.equal(out.viewer._targetYaw, yaw, 'the orbit made meanwhile stands');
   out.remove();
+});
+
+test('autoQuality: starts low, never touches what the page chose, and lets go on remove()', async () => {
+  installDom();
+  const seen = [];
+  const mk = async (opts) => {
+    const f = fakePc(octreeResource());
+    const out = {};
+    await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, ...opts }, []);
+    return { out, budget: () => f.rec.app.scene.gsplat.splatBudget };
+  };
+  const a = await mk({ autoQuality: { onChange: (c) => seen.push(c), remember: false } });
+  assert.equal(a.budget(), 300000);
+  assert.deepEqual(seen, [{ scale: 1, count: 300000, previous: null, reason: 'start' }]);
+  assert.equal(a.out.stats().autoQuality.state, 'measuring');
+  // the page's own scale: from here only the count is automatic
+  a.out.setRenderScale(0.8);
+  assert.equal(a.out.renderScaleRequested, 0.8);
+  a.out.viewer.onBoxChange({ mode: 'mono', px: 1e9 });
+  assert.equal(a.out.renderScaleRequested, 0.8);
+  a.out.remove();
+  assert.equal(a.out.viewer?.onDrawn ?? null, null);
+
+  const b = await mk({ autoQuality: { remember: false }, perf: { splatBudget: 200000 }, renderScale: 0.6 });
+  assert.equal(b.budget(), 200000);
+  assert.equal(b.out.renderScaleRequested, 0.6);
+  assert.equal(b.out.stats().autoQuality.count, null);
+  b.out.remove();
 });
