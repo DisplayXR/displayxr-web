@@ -916,7 +916,7 @@
       "device": { "pixels": 8, "extraSaves": 0.4 },
       "events": [{ "t": 100, "allowExtraStep": true }],
       "checks": [
-        { "t": 145, "scale": [0.5, 0.5], "extraStep": true, "remembered": { "scale": [0.5, 0.5], "extraStep": false, "held": true } },
+        { "t": 145, "scale": [0.5, 0.5], "extraStep": true, "remembered": { "scale": [0.5, 0.5], "extraStep": false, "held": false } },
         { "t": 200, "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": true } }
       ]
     },
@@ -1748,6 +1748,90 @@
       "checks": [
         { "t": 519, "scale": [1, 1] },
         { "t": 565, "scale": [0.6, 0.75] }
+      ]
+    },
+    {
+      "name": "a new scene every 10 s: how much is missed, and how often the scale changes",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 1.53, "vsync": "off", "jitter": 0.03 },
+      "events": [{ "t": 0, "load": true }, { "t": 10, "everyS": 10, "times": 59, "reset": true }],
+      "checks": [{ "from": 0, "to": 600, "missing": [0, 0.08], "changes": [0, 135] }]
+    },
+    {
+      "name": "a load every 10 s: no worse than a new scene every 10 s",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 1.53, "vsync": "off", "jitter": 0.03 },
+      "events": [{ "t": 0, "load": true }, { "t": 10, "everyS": 10, "times": 59, "load": true }],
+      "checks": [{ "from": 0, "to": 600, "missing": [0, 0.08], "changes": [0, 135] }]
+    },
+    {
+      "name": "loads that are 40 s apart: each one has its quick raises",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 2.6 },
+      "events": [
+        { "t": 0, "load": true },
+        { "t": 40, "load": true },
+        { "t": 41, "device": { "pixels": 0.5 } }
+      ],
+      "checks": [{ "t": 40, "scale": [0.5, 0.65] }, { "t": 53, "scale": [1, 1] }]
+    },
+    {
+      "name": "on time at 1, then a much heavier scene with a reset every 40 s: 1 does not stay the state to remember",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 0.5 },
+      "events": [
+        { "t": 40, "device": { "pixels": 2.5 } },
+        { "t": 80, "everyS": 40, "times": 13, "reset": true }
+      ],
+      "checks": [
+        { "t": 60, "remembered": { "scale": [1, 1], "held": true } },
+        { "t": 600, "scale": [0.5, 0.75], "remembered": { "scale": [0.5, 1], "held": false } }
+      ]
+    },
+    {
+      "name": "on time at 1, and 12 s of a heavier scene: 1 stays the state to remember",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 0.5 },
+      "events": [
+        { "t": 40, "device": { "pixels": 2.5 } },
+        { "t": 52, "device": { "pixels": 0.5 } }
+      ],
+      "checks": [
+        { "t": 60, "remembered": { "scale": [1, 1], "held": true } },
+        { "t": 140, "scale": [1, 1], "remembered": { "scale": [1, 1], "held": true } }
+      ]
+    },
+    {
+      "name": "too slow at any scale, and an extra step that is offered later: the old lowest state no longer counts",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 5 },
+      "events": [{ "t": 45, "allowExtraStep": true }],
+      "checks": [
+        { "t": 45, "remembered": { "scale": [0.5, 0.5], "extraStep": false, "held": true } },
+        { "t": 46, "remembered": { "scale": [0.5, 0.5], "extraStep": false, "held": false } },
+        { "t": 90, "remembered": { "scale": [0.5, 0.5], "extraStep": true, "held": true } }
+      ]
+    },
+    {
+      "name": "on time at the floor, and an extra step that is offered later: the state still counts",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 3.9 },
+      "events": [{ "t": 80, "allowExtraStep": true }],
+      "checks": [{ "t": 81, "remembered": { "scale": [0.5, 0.5], "extraStep": false, "held": true } }]
+    },
+    {
+      "name": "on time at 1, then 3 s of a heavier scene, a reset, and the same again: the time below 1 adds up",
+      "config": { "judgeLowering": false },
+      "device": { "pixels": 0.5 },
+      "events": [
+        { "t": 40, "everyS": 28, "times": 4, "device": { "pixels": 2.5 } },
+        { "t": 43, "everyS": 28, "times": 4, "reset": true, "device": { "pixels": 0.5 } }
+      ],
+      "checks": [
+        { "t": 50, "remembered": { "scale": [1, 1], "held": true } },
+        { "t": 67, "scale": [1, 1] },
+        { "t": 95, "scale": [1, 1] },
+        { "t": 151, "scale": [1, 1], "remembered": { "scale": [1, 1], "held": false } }
       ]
     }
   ]

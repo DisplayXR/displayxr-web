@@ -17,6 +17,9 @@ which tier they touch, because that is what tells you whether an upgrade can mov
   a second and a better picture where 60 is out of reach. If lowering does not help (a 30 Hz display, a busy page), the detail
   comes back. `onChange` and `handle.stats().autoQuality` say what it did and why. Off by default, and a
   `renderScale` or `perf.splatBudget` you set is left alone.
+- When even the lowest setting is not smooth, `target: 'auto'` goes to an even 30 frames a second, and what that
+  leaves goes back to the picture: `first: 'scale'` (default) or `first: 'splats'` says which part first.
+  `target: 25` accepts a slower rate for more detail.
 
 ### Fixed — `./splat` (PlayCanvas engine)
 

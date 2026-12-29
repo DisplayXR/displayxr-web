@@ -482,6 +482,31 @@ test('the same rate whatever is drawn: checked once more after the start, for a 
   assert.ok(down.t > 30 && down.t < 35 && back.t - down.t < 2, JSON.stringify(log));
 });
 
+test('a slideshow: heavy scenes hardly miss, and light ones after them get the full picture back', () => {
+  const range = tileRange({});
+  let t = 0;
+  let slow = 0;
+  const c = createAutoQuality({ min: range.min, apply() {} });
+  const play = (pixels, seconds) => {
+    c.restart();
+    c.restart(); // the limits of the new scene arrive before its first frame
+    for (const end = t + seconds * 1000; t < end; ) {
+      const ms = Math.max(1000 / 60, (1000 / 60) * pixels * qualityOf(range, c.load, c.split).scale ** 2);
+      if (ms > 18) slow += ms;
+      t += ms;
+      c.frame(1e4 + t);
+    }
+  };
+  c.frame(1e4);
+  for (let i = 0; i < 30; i++) play(1.53, 10);
+  assert.ok(slow / t < 0.1, `slow ${(slow / t).toFixed(2)} of the time`);
+  for (let i = 0; i < 12; i++) play(0.4, 10);
+  assert.equal(qualityOf(range, c.load, c.split).scale, 1);
+  play(1.53, 60);
+  play(0.4, 8);
+  assert.equal(qualityOf(range, c.load, c.split).scale, 1, 'after a longer scene: at once');
+});
+
 const shared = JSON.parse(readFileSync(new URL('./fixtures/auto-render-scale-cases.json', import.meta.url), 'utf8'));
 const DIFFERENT = {
   'only just fits at 120 Hz, and 120 Hz is wanted': 'this controller aims at 60',
@@ -522,6 +547,9 @@ const DIFFERENT = {
   'confirmed at the lowest state, then 33.5 ms whatever is drawn, without a reset: back at 1, and no longer held': 'other waits before it looks up or goes down again',
   'a limit that came back five times, 65 s on time, and then pixel-bound content': 'other waits before it looks up or goes down again',
   'too slow for five minutes, a minute on time, then a slow spell and 33.5 ms whatever is drawn': 'other waits before it looks up or goes down again',
+  'on time at 1, then a much heavier scene with a reset every 40 s: 1 does not stay the state to remember': 'only its latest state counts as held, from the first change on',
+  'on time at 1, and 12 s of a heavier scene: 1 stays the state to remember': 'the same, and it waits 120 s before it looks up',
+  'on time at 1, then 3 s of a heavier scene, a reset, and the same again: the time below 1 adds up': 'it is held for 30 s after loading, not from t = 0',
   'long after a load the usual wait applies': 'two slow windows before it lowers again: 0.75 at 64.7 s instead of by 63 s',
 };
 const usable = (c) => !DIFFERENT[c.name] && !c.config?.startScale && !(c.events || []).some((e) => e.restore || e.allowExtraStep !== undefined || e.frames?.periodMs === 0)

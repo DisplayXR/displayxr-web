@@ -89,6 +89,8 @@ export const AUTO_QUALITY = Object.freeze({
   trialWaitMaxMs: 960000,
   warmMs: 30000, // after loading: a GPU may still be speeding up, so look once more after this
   doubtMs: 30000, // 'not the limit' concluded this soon after loading is checked once more, after it
+  quickMs: 30000, // a new scene this soon after the last one: what was too much there probably is here too
+  quickWaitMs: 4000, // … so go up by trials, the first after this long; doubles with every one that fails
   rememberMs: 30000, // only a state that held this long is worth remembering
   trialNextMs: 2000, // after a trial that held: there may be more room
 });
@@ -209,6 +211,7 @@ export function createAutoQuality(o) {
   let floorRun = 0;
   let probeFps = 0; // > 0: on that one step up, and this was the rate below it
   let verdicts = 0; // how often the load was not the limit
+  let quick = 0; // scenes follow each other quickly: the wait before the next trial
   let unsure = false; // … and judged while the page or the GPU was still starting: judge once more
   let onMs = 0; // smooth at the target, in one piece
 
@@ -428,8 +431,11 @@ export function createAutoQuality(o) {
       trialFrom = 0;
       const extra = early;
       early = 0;
-      if (smooth) waitMs = C.trialNextMs;
-      else {
+      if (smooth) {
+        waitMs = C.trialNextMs;
+        if (quick) quick = C.quickWaitMs;
+      } else {
+        if (quick) quick = Math.min(C.quickMs, quick * 2);
         if (extra) waitMs = Math.max(C.trialWaitMs, failMs * 2 - extra);
         else waitMs = failMs = Math.min(C.trialWaitMaxMs, failMs * 2);
         tooMuch = Math.min(tooMuch, C.cost(load, split));
@@ -501,7 +507,12 @@ export function createAutoQuality(o) {
       good = Math.max(good, load);
       if (bad === Infinity) {
         if (load >= ceil || full()) settle();
-        else {
+        else if (quick) {
+          const calm = calmMs; // adds up from scene to scene
+          settle();
+          calmMs = calm + C.windowMs;
+          waitMs = failMs = quick;
+        } else {
           const up = isLow() ? clamp((C.margin * fps) / aim, C.trial, C.up) : C.up;
           const to = other(C.step(load, load * up, split));
           if (!raise(to, 'room')) settle();
@@ -586,6 +597,14 @@ export function createAutoQuality(o) {
     /** The canvas, the mode or the tiles changed: the old answer no longer holds. Search again from here. */
     restart(range) {
       if (range) min = clamp(range.min, 1e-3, 1);
+      const known = bad < Infinity || tooMuch < Infinity || quick > 0;
+      if (known && last - bornAt < C.quickMs) {
+        quick ||= C.quickWaitMs;
+        if (trialFrom) {
+          set(trialFrom, 'trial-failed'); // cut short: nothing known, so again early in the new scene
+          calmMs = quick;
+        }
+      } else if (Number.isFinite(bornAt)) quick = 0; // not measured yet: a second restart for the same scene
       state = 'measuring';
       fps = null;
       bornAt = NaN;
