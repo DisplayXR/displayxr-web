@@ -483,6 +483,13 @@ export interface SplatOptions {
    * with a one-time console warning. The handle's `renderScale` reports the value in force.
    */
   renderScale?: number;
+  /**
+   * `engine: 'playcanvas'` only, off by default. Draw as much as this device can show smoothly, found
+   * by measuring the frames that arrive: a lower render scale on a
+   * slow device (and fewer splats, with `count: true`), the full picture on a fast one. One controller serves all tiles of the page. A
+   * `renderScale` or `perf.splatBudget` you pass stays as you set it.
+   */
+  autoQuality?: boolean | SplatAutoQualityOptions;
   feather?: number;
   /**
    * Spark: minimum ms between splat sorts (default 16, so both eyes share one sort per frame).
@@ -1017,7 +1024,56 @@ export interface SplatCameraPose {
 }
 
 /** `handle.stats()` on `engine: 'playcanvas'`. */
+export interface SplatQuality {
+  /** Per-eye render scale, as `renderScale`. */
+  scale: number;
+  /** Splats of the scene level it shows; null where the count is not automatic (no `count: true`, a flat file, your own `splatBudget`). */
+  count: number | null;
+}
+
+export interface SplatQualityChange extends SplatQuality {
+  previous: SplatQuality | null;
+  reason: 'start' | 'restored' | 'room' | 'slow' | 'scroll' | 'search' | 'not-the-limit' | 'slower' | 'trial' | 'trial-failed';
+}
+
+export interface SplatAutoQualityOptions {
+  /** The lowest render scale it may use, 0.25 to 1 (default 0.5). */
+  floor?: number;
+  /**
+   * Also lower the number of splats, on a Streamed SOG (default false: all splats stay, only the scale
+   * moves). Turn it on for a scene whose coarser levels you have looked at: levels made with an older
+   * reduction tool can show dark specks. docs/playcanvas-adapter.md has the recipe.
+   */
+  count?: boolean;
+  /**
+   * Frames a second to aim for: 60 (default), 30, or `'auto'`: 60, but a steady 30 with a better picture on a
+   * device that stays under about 50 even at the lowest setting. One target per page (the first scene's).
+   */
+  target?: 60 | 30 | 25 | 'auto';
+  /**
+   * With `count`, under a target of 30 or less: what comes back first where there is room, the render `'scale'`
+   * (default) or the `'splats'`. For a scene that suffers more from missing splats than from softness. With
+   * `'splats'` the scale stays at the floor until every splat is back.
+   */
+  first?: 'scale' | 'splats';
+  /** At 30: draw at even times, every 33 ms (default true). Uneven frames judder. At 25 that is the most it draws; slower frames stay uneven. */
+  pace?: boolean;
+  /** With `count`: the most splats it may draw (default: all of them). */
+  maxSplats?: number;
+  /**
+   * How the render scale changes. `'resize'` (default) changes the canvas buffer; `'stretch'` keeps the
+   * buffer, draws each eye smaller and stretches it (falls back to `'resize'` with `antialias`).
+   */
+  method?: 'resize' | 'stretch';
+  /** Start the next visit from the last answer, kept in localStorage for a day (default true). */
+  remember?: boolean;
+  /** Called on every change, and once at the start. */
+  onChange?: (change: SplatQualityChange) => void;
+}
+
 export interface SplatStats {
+  /** Where `autoQuality` is (`limit`: as low as it may go, still not smooth); null without the option or before load. */
+  autoQuality: (SplatQuality & { state: 'measuring' | 'trial' | 'settled' | 'limit'; fps: number | null; aimFps: number; target: number }) | null;
   /** `'streamed'` for a `lod-meta.json`, `'flat'` for `.sog`/`.ply`, null before load. */
   kind: 'flat' | 'streamed' | null;
   /**

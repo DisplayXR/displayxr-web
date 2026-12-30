@@ -73,6 +73,7 @@ import {
   tileSplatBudget,
   budgetPerManager,
 } from './inline3d-splat-perf.js';
+import { pageQuality, resolveAutoQuality } from './inline3d-auto-quality.js';
 import { boundsFromPositions, boundsFromPositionsAsync } from './inline3d-viewer.js';
 import { cameraRigFromPose, displayRig } from './inline3d-three.js';
 import { displayMetricsFrom } from './inline3d-display-metrics.js';
@@ -671,6 +672,30 @@ export function dropUnusedCodebookHelper(chunks) {
 }
 
 /**
+ * Are these splat centres all zero? The engine computes a .sog's centres on the GPU and sorts by
+ * them. When that shader does not compile, everything still draws, with the same counts and no
+ * error, but in the wrong order: parts of the scene can be missing, and it looks FASTER than it is.
+ */
+export function centresAreBlank(xyz) {
+  const n = Math.floor((xyz?.length ?? 0) / 3);
+  if (n < 2) return false; // one splat may sit at the origin
+  for (let i = 0; i < n * 3; i++) if (xyz[i] !== 0) return false; // a real scene: over at the first few
+  return true;
+}
+
+let warnedUnsorted = false;
+function warnUnsorted(gl) {
+  if (warnedUnsorted) return;
+  warnedUnsorted = true;
+  console.warn(
+    '[inline3d/splat] engine:playcanvas — the splat centres are all zero, so splats are NOT drawn back to front: ' +
+      'parts of the scene can be missing or wrong, and the frame rate says nothing. Most likely the shader that ' +
+      'computes them did not compile in this browser. Update the browser and @displayxr/inline3d.',
+    gl ? { version: gl.getParameter(gl.VERSION), userAgent: globalThis.navigator?.userAgent } : '',
+  );
+}
+
+/**
  * Apply patchGsplatFootprint to the engine's GLSL chunk store (anything with get/set): rewrite the
  * chunk on an engine that has the bug (≤ 2.22), leave it alone on one that fixed it (≥ 2.23,
  * `native`), and warn once only when neither shape is there. Feature-detected on the chunk text,
@@ -1069,6 +1094,15 @@ export class PlayCanvasSplatViewer {
     // The device-limit clamp on the backing store (./inline3d-buffer-limit.js), as SceneViewer:
     // the factor the last _resize applied on top of renderScale; warned once per viewer.
     this._bufClamp = 1;
+    // Draw smaller than the store and stretch, instead of resizing it (setDrawScale). 1 = off.
+    this._drawScale = 1;
+    this._stretch = null; // { fb, rb, w, h }
+    /** (t, resident) => void, once per frame drawn from the session or the 2D loop. */
+    this.onDrawn = null;
+    this.paceMs = 0; // > 0: draw no more often than this (autoQuality at 30)
+    this._drewAt = -Infinity;
+    /** ({ mode, px }) => void: the box, the pixel ratio or the 2D/3D mode changed (not the render scale). */
+    this.onBoxChange = null;
     this._warnedBufClamp = false;
     this._warnedBufMismatch = false;
     /** Prefix for this viewer's warnings; ./model sets its own. */
@@ -1560,10 +1594,19 @@ export class PlayCanvasSplatViewer {
     this.startMono();
   }
 
+  /** Is it time to draw? By time and not by counting frames: a display may switch between 60 and 120 Hz. */
+  _due() {
+    const t = now();
+    if (this.paceMs > 0 && t - this._drewAt < 0.82 * this.paceMs) return false;
+    this._drewAt = t;
+    return true;
+  }
+
   /** wall.addScene's frame callback. Validate BEFORE drawing; replay the last good frame else. */
   onFrame(views, layer, frame) {
     if (this._disposed) return;
     if (this._mode !== '3d') this.stopMono();
+    if (this._lastGood && !this._due()) return; // the canvas keeps its last frame, and it stays woven
     // cursor: 'depth' hands its depth to this layer where the runtime draws the web cursor (ADR-046 Amendment 4).
     this._frameLayer = layer || null;
     // The rig these views were located with: Blink chained the rig declared BEFORE this callback,
@@ -1597,6 +1640,7 @@ export class PlayCanvasSplatViewer {
     // the rig map, the layer rig, the live outgoing photo — reads them.
     (this.viewerEase ||= viewerEaseFor(frame, this._viewerEaseOpt)).apply(this._lastGood.entries, frameTrackingState(frame));
     this._drawEntries(this._lastGood.entries, this._lastGood);
+    this.onDrawn?.(now(), this.resident);
   }
 
   startMono() {
@@ -1606,12 +1650,14 @@ export class PlayCanvasSplatViewer {
     const loop = () => {
       if (this._disposed) return;
       this._monoRaf = requestAnimationFrame(loop);
+      if (!this._due()) return;
       this._beforeFrame?.(null);
       if (this._disposed || this._mode !== 'mono') return; // the callback removed or re-wove us
       this._frameLayer = null;
       this.cursorDepth?.inactive(); // 2D: the normal cursor
       this._tick();
       this._drawMono();
+      this.onDrawn?.(now(), this.resident);
     };
     this._monoRaf = requestAnimationFrame(loop);
   }
@@ -2238,6 +2284,13 @@ export class PlayCanvasSplatViewer {
     this.resident = n;
     if (n > this.peakResident) this.peakResident = n;
     if (n > 0 && this.firstFrameAt === null) this.firstFrameAt = now();
+    if (n > 0 && !this._centresChecked) {
+      const xyz = this.centres?.();
+      if (xyz?.length) {
+        this._centresChecked = true;
+        if (centresAreBlank(xyz)) warnUnsorted(this.app?.graphicsDevice?.gl);
+      }
+    }
   }
 
   /** A camera entity under the rig node. Tonemapping OFF: splat colours are already display-referred. */
@@ -2376,7 +2429,10 @@ export class PlayCanvasSplatViewer {
     const app = this.app;
     if (!app || !this.pc) return false;
     const pc = this.pc;
-    const { b, sx, sy } = this._entryScale(cache);
+    const { b, sx: fx, sy: fy } = this._entryScale(cache);
+    const ds = this._activeDrawScale();
+    const sx = fx * ds;
+    const sy = fy * ds;
     if (this.pageCamera) {
       // The page's near/far join the caller's nearClip/farClip as a floor and a cap: only the
       // depth mapping moves, the runtime's frustum (fov, skew, principal point) stays untouched.
@@ -2487,8 +2543,63 @@ export class PlayCanvasSplatViewer {
     // cursor: 'depth' — place the sprite and queue its lines for the tick below (no-op unless opted in).
     this.cursorDepth?.frame(entries, this._frameLayer);
     app.tick(now());
+    if (ds !== 1) this._stretchEyes(entries, rect, fx, fy);
     this._afterTick();
     return true;
+  }
+
+  /**
+   * Draw each eye at `s` (0..1] of its size in the store and stretch it back, instead of resizing the
+   * canvas: the browser never gets a new buffer, so a change cannot leave it without one for a frame.
+   * Costs two blits an eye. Needs a WebGL2 context without antialiasing (a scaled blit cannot write
+   * to a multisampled canvas). @returns {boolean} false: not possible here, resize instead.
+   */
+  setDrawScale(s) {
+    const gl = this.app?.graphicsDevice?.gl;
+    if (s !== 1 && (!gl?.blitFramebuffer || gl.getContextAttributes?.()?.antialias)) return false;
+    this._drawScale = s;
+    return true;
+  }
+
+  /** Transitions sample the whole store at gl_FragCoord (FRAME_SNAPSHOT, the live outgoing): full size then. */
+  _activeDrawScale() {
+    const busy = this._captureWaiters.length || this._hooks.length || this._live?.active || this._live?.warming;
+    return busy ? 1 : this._drawScale;
+  }
+
+  _stretchEyes(entries, rect, fx, fy) {
+    const device = this.app.graphicsDevice;
+    const gl = device.gl;
+    const [, , w, h] = rect(entries[0]);
+    let t = this._stretch;
+    if (!t || t.gl !== gl || t.w !== w || t.h !== h) {
+      if (!t || t.gl !== gl) t = this._stretch = { gl, fb: gl.createFramebuffer(), rb: gl.createRenderbuffer(), w: 0, h: 0 };
+      gl.bindRenderbuffer(gl.RENDERBUFFER, t.rb);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.getContextAttributes().alpha === false ? gl.RGB8 : gl.RGBA8, w, h);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, t.rb);
+      t.w = w;
+      t.h = h;
+    }
+    // The engine keeps the scissor on, and a blit honours it. One eye at a time through a buffer of
+    // its own size, so the linear filter never mixes the two eyes at their shared edge. Last eye
+    // first: stretched, the left one reaches over the place where the right one was drawn.
+    gl.disable(gl.SCISSOR_TEST);
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i];
+      const [x, y] = rect(e);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.fb);
+      gl.blitFramebuffer(x, y, x + w, y + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      const X = Math.round(e.x * fx);
+      const Y = Math.round(e.y * fy);
+      gl.blitFramebuffer(0, 0, w, h, X, Y, X + Math.round(e.width * fx), Y + Math.round(e.height * fy), gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    }
+    gl.enable(gl.SCISSOR_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, device.activeFramebuffer ?? null);
   }
 
   _cacheGood(views, vps) {
@@ -2620,16 +2731,28 @@ export class PlayCanvasSplatViewer {
     if (this._disposed) return;
     const box = this.canvas.getBoundingClientRect();
     if (box.width < 1 || box.height < 1) return;
-    this.viewerEase?.reset(); // a new window size moves every projection: not a viewer jump
-    const dpr = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2) * this.renderScale;
+    const ratio = Math.min((typeof window !== 'undefined' && window.devicePixelRatio) || 1, 2);
+    const limits = glBufferLimits(this.app?.graphicsDevice?.gl) || probeBufferLimits();
+    const cols = this._mode === 'mono' ? 1 : 2;
+    const boxKey = `${box.width}|${box.height}|${ratio}|${this._mode}`;
+    if (boxKey !== this._boxKey) {
+      // A new window size moves every projection: not a viewer jump. A new render scale moves none.
+      this.viewerEase?.reset();
+      this._boxKey = boxKey;
+      /** The highest render scale this device's buffer limit allows for this box. */
+      this.scaleCap = clampEyeBuffer(Math.max(1, Math.round(box.width * ratio)), Math.max(1, Math.round(box.height * ratio)), limits, { cols }).scale;
+      this.boxPx = box.width * box.height * ratio * ratio;
+      this.onBoxChange?.({ mode: this._mode, px: this.boxPx });
+    }
+    const dpr = ratio * this.renderScale;
     // Clamp to the device's GL limits BEFORE sizing (./inline3d-buffer-limit.js). Measured on an
     // Adreno 740 tablet: MAX_TEXTURE_SIZE 4096, a 5120-wide request silently became a 4096-wide
     // drawing buffer, getViewport() still split 5120, and the eye boundary sat at 62.5%.
     const c = clampEyeBuffer(
       Math.max(1, Math.round(box.width * dpr)),
       Math.max(1, Math.round(box.height * dpr)),
-      glBufferLimits(this.app?.graphicsDevice?.gl) || probeBufferLimits(),
-      { cols: this._mode === 'mono' ? 1 : 2 },
+      limits,
+      { cols },
     );
     this._noteClamp(c);
     const bufW = c.bufW;
@@ -2649,7 +2772,7 @@ export class PlayCanvasSplatViewer {
 
   /** The renderScale in force: the request times the device-limit clamp (SceneViewer's twin). */
   get effectiveRenderScale() {
-    return this.renderScale * this._bufClamp;
+    return this.renderScale * this._drawScale * this._bufClamp;
   }
 
   _noteClamp(c) {
@@ -3859,6 +3982,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   }
 
   const perfResolved = playcanvasPerfSettings(perf);
+  const aqOpt = resolveAutoQuality(opts.autoQuality);
   const viewer = new PlayCanvasSplatViewer(canvas, {
     pageCamera: pageMode,
     virtualDisplayHeight,
@@ -3924,6 +4048,110 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     diag.log(`on — switches [${[...diag.switches].join(', ') || 'none'}]; dump: copy(__dxrDiag.dump())`);
   }
   let removed = false;
+  // ── autoQuality (./inline3d-auto-quality.js): this tile on the page's one controller ──
+  const quality = aqOpt ? makeQuality(aqOpt) : null;
+  function makeQuality(o) {
+    const page = pageQuality();
+    let scaleFixed = opts.renderScale !== undefined;
+    let recommended = 1; // of the window, in 3D: the display's own view scale
+    let asked = false;
+    let on = false;
+    const countFixed = Number.isFinite(perfResolved.settings.splatBudget);
+    const top = () => (scaleFixed ? viewer.renderScale : Math.min(viewer.scaleCap ?? 1, viewer._mode === 'mono' ? 1 : recommended));
+    // The scene's own levels, finest first. Whole levels only: a budget between two of them gives a mix
+    // that cannot be predicted, or no change at all.
+    const counts = () => {
+      const c = current?.kind === 'streamed' ? current.res?.data?.counts : null;
+      return Array.isArray(c) ? c : [];
+    };
+    const levels = () => {
+      const all = counts();
+      const fit = all.filter((c) => c <= (o.maxSplats ?? Infinity));
+      return fit.length ? fit : all.slice(-1);
+    };
+    const tile = {
+      remember: o.remember,
+      target: o.target, first: o.first,
+      pace(ms) {
+        viewer.paceMs = o.pace ? ms : 0;
+      },
+      mode: () => viewer._mode,
+      range: () => ({
+        // Fewer splats only where the page says the levels are clean: a badly reduced level has holes.
+        levels: o.count && !countFixed ? levels() : [],
+        scale: top(),
+        floor: o.floor,
+        scaleFixed,
+      }),
+      apply(q) {
+        const level = counts().indexOf(q.count);
+        if (level >= 0) {
+          const g = current.entity?.gsplat;
+          if (g) g.lodRangeMin = level; // nothing finer than this
+          viewer.setTileBudget(Math.ceil(q.count * 1.02)); // … and room for all of it
+        }
+        if (!scaleFixed) {
+          const full = top();
+          const stretch = o.method === 'stretch' && viewer.setDrawScale(q.scale / full);
+          if (!stretch) viewer.setDrawScale(1);
+          const store = stretch ? full : q.scale;
+          if (viewer.renderScale !== store) {
+            viewer.renderScale = store;
+            viewer._scheduleResize();
+          }
+        }
+        o.onChange?.(q);
+      },
+    };
+    /** The display's recommended view scale, once, from the live layer. The larger axis: never too soft. */
+    const ask = () => {
+      asked = true;
+      Promise.resolve(handle?.getDisplayInfo?.()).then((i) => {
+        const x = i?.recommendedViewScaleX;
+        const y = i?.recommendedViewScaleY;
+        if (removed || !(x > 0) || !(y > 0)) return;
+        // It is a share of the window's real pixels; the store counts at most 2 per CSS px.
+        const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+        const v = Math.min(1, (Math.max(x, y) * dpr) / Math.min(dpr, 2));
+        if (v === recommended) return;
+        recommended = v;
+        if (on) page.update(tile, { search: false });
+      }, () => {});
+    };
+    // A phone's address bar or a caption that wraps moves the box a little: the answer still holds.
+    let seen = { mode: viewer._mode, px: viewer.boxPx || 1 };
+    viewer.onBoxChange = ({ mode, px }) => {
+      const search = mode !== seen.mode || Math.abs(Math.log(px / seen.px)) > Math.log(1.25);
+      if (search) seen = { mode, px };
+      if (on) page.update(tile, { search });
+    };
+    viewer.onDrawn = (t, drawn) => {
+      if (!asked && viewer._mode === '3d') ask();
+      if (!on) return;
+      // A reveal or a transition sets its own cost: not a measurement of this scene.
+      const busy = viewer._hooks.length > 0 || (!!fx?.active && fx.list().some((e) => e.playing || e.waiting));
+      page.frame(tile, t, drawn, busy);
+    };
+    return {
+      /** The asset is in (the first, or a setSource): its count is known now. */
+      loaded() {
+        on = true;
+        page.add(tile);
+      },
+      fixScale() {
+        if (scaleFixed) return;
+        scaleFixed = true;
+        viewer.setDrawScale(1);
+        if (on) page.update(tile);
+      },
+      report: () => page.report(tile),
+      dispose() {
+        on = false;
+        viewer.onDrawn = viewer.onBoxChange = null;
+        page.remove(tile);
+      },
+    };
+  }
   // ── handle.setView state (docs/playcanvas-adapter.md §Viewpoints). Declared up here: remove(),
   // replayed from the deferred stub during attach, and the handle's `views` / `view` getters read it.
   /** The current asset's views, internal entries (./inline3d-splat-viewpoints.js buildViewList). */
@@ -4142,6 +4370,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         viewer.renderScale = s;
         viewer._scheduleResize();
       }
+      quality?.fixScale(); // the page chose: autoQuality leaves the scale alone from here
       return out;
     },
     /**
@@ -4227,6 +4456,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       diagLoop?.remove();
       diag?.dispose();
       handle?.remove();
+      quality?.dispose(); // before the viewer: it may still be asked to resize
       viewer.dispose(); // app.destroy(): every entity — ours and any a page added — goes with it
     },
     exclude: (el) => handle?.exclude(el),
@@ -4332,6 +4562,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   } else {
     viewer.startMono();
   }
+  const coreStats = handle && typeof handle.stats === 'function' ? handle.stats.bind(handle) : null;
   // Every rig this tile declares, by VALUE (./inline3d-splat-rig-map.js): which one a frame's
   // views were located for is read off the views, so each photo can be drawn through its own rig
   // while a declaration is in flight or while a live outgoing photo is still on screen.
@@ -4598,6 +4829,9 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const oct = c?.kind === 'streamed' ? c.res?.octree : null;
     const budget = viewer.tileBudget;
     return {
+      // The window's own counters and frame clock (handle.stats() of any scene window), in 3D.
+      ...(coreStats ? coreStats() : null),
+      autoQuality: quality ? quality.report() : null,
       kind: c?.kind ?? null,
       resident: viewer.resident,
       peakResident: viewer.peakResident,
@@ -4628,6 +4862,14 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const len = Math.hypot(d[0], d[1], d[2]) || 1;
     return { o, d: [d[0] / len, d[1] / len, d[2] / len] };
   }
+
+  /** The centres the engine sorts by, of the scene on screen (a Streamed SOG: of one loaded chunk). */
+  viewer.centres = () => {
+    const files = current?.kind === 'streamed' ? current.res?.octree?.fileResources : null;
+    if (!files) return current?.res?.centers ?? null;
+    for (const chunk of files.values?.() ?? []) if (chunk?.centers?.length) return chunk.centers;
+    return null;
+  };
 
   /**
    * EXACT nearest-centre pick over the FULL centre set, at pick time: the engine keeps every
@@ -5904,6 +6146,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     };
     const kept = applyLoaded(loaded);
     current = { asset: loaded.asset, entity, res: loaded.res, kind: loaded.desc.kind, ...kept };
+    quality?.loaded();
     fx = makeEffects(pcModule);
     syncEnvelope(); // a setDepthEnvelope before the first asset
     // `reveal`: installed at its START state before the asset's first frame, played once the
@@ -6582,6 +6825,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       };
       const kept = applyLoaded(loaded);
       current = { asset: loaded.asset, entity, res: loaded.res, kind: loaded.desc.kind, ...kept };
+    quality?.loaded();
       if (resetPose && !pageMode) viewer.resetPose(); // the page owns the pose on controls:'page'
       diag?.setPhase('window');
     };
@@ -6956,6 +7200,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     out.mesh = { numSplats: loaded.desc.numSplats || loaded.cloud?.sourceTotal || 0, entity, asset: loaded.asset, resource: loaded.res };
     const kept = applyLoaded(loaded); // the rig waterfall; the rig is declared here, before any frame of it
     current = { asset: loaded.asset, entity, res: loaded.res, kind: loaded.desc.kind, ...kept };
+    quality?.loaded();
     if (resetPose && !pageMode) viewer.resetPose();
     // same task: the in body at amount 0 (tile material values), so its first frame draws nothing
     const fxIn = fx.driveTile('transition', seq.in.effect, seq.in.opts);

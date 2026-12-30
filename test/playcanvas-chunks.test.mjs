@@ -12,7 +12,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { patchGsplatFootprint, installGsplatFootprint, dropUnusedCodebookHelper } from '../js/inline3d-splat-playcanvas.js';
+import { patchGsplatFootprint, installGsplatFootprint, dropUnusedCodebookHelper, centresAreBlank } from '../js/inline3d-splat-playcanvas.js';
 import { patchPlayCanvasQuadExtent } from '../js/inline3d-splat-perf.js';
 import { stereoRefractionSource } from '../js/inline3d-pc-look.js';
 import { composeModifier, EFFECTS } from '../js/inline3d-splat-effects.js';
@@ -114,4 +114,14 @@ test('stereoRefractionSource declines an unknown shape (no screen-size uniform i
   const src = chunk('2.24.0', 'refractionDynamicPS').replace(/screen_size/g, 'someOtherSize');
   assert.equal(stereoRefractionSource(src), null);
   assert.equal(stereoRefractionSource(undefined), null);
+});
+
+test('centres that are all zero are noticed; a real scene never is', () => {
+  assert.equal(centresAreBlank(new Float32Array(300)), true);
+  const one = new Float32Array(300);
+  one[299] = 1e-6;
+  assert.equal(centresAreBlank(one), false);
+  assert.equal(centresAreBlank(new Float32Array(3)), false, 'one splat at the origin');
+  assert.equal(centresAreBlank(new Float32Array(0)), false);
+  assert.equal(centresAreBlank(null), false);
 });

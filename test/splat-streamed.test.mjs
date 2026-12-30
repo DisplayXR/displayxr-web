@@ -183,12 +183,12 @@ function fakePc(resource) {
   return { pc, rec };
 }
 
-function octreeResource({ camera, files = 5, loaded = 2 } = {}) {
+function octreeResource({ camera, counts, files = 5, loaded = 2 } = {}) {
   return {
     octree: { nodes: [], lodLevels: 5, files: Array.from({ length: files }, () => ({})), fileResources: new Map(Array.from({ length: loaded }, (_, i) => [i, {}])) },
     numSplats: 364374,
     aabb: { center: { x: 0, y: 0, z: 0 }, halfExtents: { x: 240, y: 240, z: 240 } },
-    data: { version: 1, count: 705975, lodLevels: 5, tree: null, ...(camera ? { camera } : {}) },
+    data: { version: 1, count: 705975, lodLevels: 5, tree: null, ...(camera ? { camera } : {}), ...(counts ? { counts } : {}) },
   };
 }
 
@@ -247,8 +247,9 @@ test('stats(): shape, resident/peak/firstFrameMs from the renderer, octree file 
   await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: pc, focusInput: false }, []);
   const s0 = out.stats();
   assert.deepEqual(Object.keys(s0).sort(), [
-    'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
+    'autoQuality', 'budget', 'files', 'filesLoaded', 'firstFrameMs', 'kind', 'lodLevels', 'numSplats', 'peakResident', 'resident', 'views',
   ]);
+  assert.equal(s0.autoQuality, null, 'only with the option');
   assert.equal(s0.kind, 'streamed');
   assert.equal(s0.budget, STREAMED_SPLAT_BUDGET);
   assert.equal(s0.numSplats, 364374);
@@ -386,4 +387,51 @@ test('a placed opening view is SIZED at load, before the panel facts answer; a l
   assert.ok(Math.abs(shown() - first) > 1e-6, 'resized on the real panel facts');
   assert.equal(out.viewer._targetYaw, yaw, 'the orbit made meanwhile stands');
   out.remove();
+});
+
+test('autoQuality: starts low, never touches what the page chose, and lets go on remove()', async () => {
+  installDom();
+  const seen = [];
+  const mk = async (opts) => {
+    const f = fakePc(octreeResource({ counts: [1000000, 400000, 290000, 100000] }));
+    const out = {};
+    await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, ...opts }, []);
+    return { out, budget: () => f.rec.app.scene.gsplat.splatBudget };
+  };
+  const a = await mk({ autoQuality: { count: true, onChange: (c) => seen.push(c), remember: false } });
+  assert.equal(a.budget(), 295800); // the finest level of at most 300k, and 2 % room
+  assert.deepEqual(seen, [{ scale: 1, count: 290000, previous: null, reason: 'start' }]);
+  assert.equal(a.out.stats().autoQuality.state, 'measuring');
+  // the page's own scale: from here only the count is automatic
+  a.out.setRenderScale(0.8);
+  assert.equal(a.out.renderScaleRequested, 0.8);
+  a.out.viewer.onBoxChange({ mode: 'mono', px: 1e9 });
+  assert.equal(a.out.renderScaleRequested, 0.8);
+  a.out.remove();
+  assert.equal(a.out.viewer?.onDrawn ?? null, null);
+
+  const b = await mk({ autoQuality: { count: true, remember: false }, perf: { splatBudget: 200000 }, renderScale: 0.6 });
+  assert.equal(b.budget(), 200000);
+  assert.equal(b.out.renderScaleRequested, 0.6);
+  assert.equal(b.out.stats().autoQuality.count, null);
+  b.out.remove();
+
+  // without `count` the budget is not touched
+  const c = await mk({ autoQuality: { remember: false } });
+  assert.equal(c.budget(), STREAMED_SPLAT_BUDGET);
+  assert.equal(c.out.stats().autoQuality.count, null);
+  c.out.remove();
+});
+
+test('autoQuality: a buffer limit is the ceiling, and the floor means the same with both methods', async () => {
+  for (const method of ['resize', 'stretch']) {
+    installDom();
+    const f = fakePc(octreeResource());
+    const out = {};
+    await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'https://cdn/x/lod-meta.json', { playcanvas: f.pc, focusInput: false, autoQuality: { method, remember: false } }, []);
+    out.viewer.scaleCap = 0.8;
+    out.viewer.onBoxChange({ mode: 'mono', px: 1e9 });
+    assert.equal(out.renderScaleRequested, 0.8, method);
+    out.remove();
+  }
 });
