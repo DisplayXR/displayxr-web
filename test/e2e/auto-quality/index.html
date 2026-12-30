@@ -3,7 +3,7 @@
 <title>Automatic quality check</title>
 <!--
   autoQuality on a heavy splat scene, for a person with a 3D display.
-    ?mode=auto (default) | scale (all splats, only the render scale moves) | full (everything, fixed) | lite (the reduced level) | step (render scale jumps every 5 s: does it flash?)
+    ?mode=scale (default: all splats, only the render scale moves) | auto (the splat count too) | full (everything, fixed) | lite (the reduced level) | step (render scale jumps every 5 s: does it flash?)
     ?method=resize (default) | stretch      how the render scale changes
     ?floor=0.375        the lowest scale auto may use (default 0.5)
     ?scene=original | clean   the website's /browser hero, or the same with a clean reduced level (its files are
@@ -12,7 +12,7 @@
     ?max=600000         the most splats auto may use
     ?url=<lod-meta.json or .sog>   any other scene
     ?every=5 &from=1 &to=0.5       the forced step
-    ?target=60|30|auto  auto: 30 a second and a better picture, where 60 is out of reach ("Automatic, balanced")
+    ?target=60|30|auto  auto: 30 a second and a better picture, where 60 is out of reach
     ?pace=0             at 30: frames as they come, not evenly spaced
     ?level=1            show exactly this level of the scene (0 = finest), with mode=full, lite or step
     ?scroll=1           a long page that scrolls itself up and down past the scene (2 s moving, 3 s still);

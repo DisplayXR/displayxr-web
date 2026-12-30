@@ -507,16 +507,32 @@ test('a slideshow: heavy scenes hardly miss, and light ones after them get the f
   assert.equal(qualityOf(range, c.load, c.split).scale, 1, 'after a longer scene: at once');
 });
 
+test('too slow at any scale, with an uneven frame rate: it comes to rest, whatever the mix of costs', () => {
+  for (const target of [60, 30, 'auto']) for (const whole of [false, true]) for (const [fixed, pixels] of [[42.9, 32.6], [30, 38], [40, 62], [45, 38], [20, 62], [25, 44], [45, 8], [30, 8]]) for (const noise of [0.03, 0.08]) {
+    let seed = 7919 + fixed;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    let t = 0;
+    let scale = 1;
+    let late = 0;
+    const page = createPageQuality({ store: { getItem: () => null, setItem() {} }, key: 'p', wall: () => 1e12, scrolling: () => false });
+    const tile = { target, range: () => ({ levels: [], scale: 0.8 }), apply: (q) => { scale = q.scale; if (t > 120000) late++; } };
+    page.add(tile);
+    while (t < 600000) {
+      const ms = (fixed + pixels * scale * scale) * (1 + noise * (2 * random() - 1));
+      page.frame(tile, (t += whole ? Math.ceil(ms / (1000 / 60)) * (1000 / 60) : ms), 1);
+    }
+    assert.ok(late <= 8, `${late} changes in 8 minutes: target ${target}, ${fixed} + ${pixels} ms, noise ${noise}, ${whole ? 'whole refreshes' : 'free'}`);
+  }
+});
+
 const shared = JSON.parse(readFileSync(new URL('./fixtures/auto-render-scale-cases.json', import.meta.url), 'utf8'));
 const DIFFERENT = {
-  'only just fits at 120 Hz, and 120 Hz is wanted': 'this controller aims at 60',
   'gets slower later (heat), then recovers': 'at t = 130 it is trying one step up (0.8), and goes back to 0.75 at 133',
   'the same panel, when 120 Hz is wanted': 'this controller aims at 60',
   'slow for 12 s after a load: lowered, soon back at 1, and nothing of it remembered': 'it waits at 0.95 and is back at 1 with the extra look 30 s after the load',
   'slower after a load: the first raise comes too early, and it is still back at 1 soon': 'the same',
   'not pixel-bound: nothing low is remembered': 'it remembers the full picture, which is right here',
   'raises that fail, then a lighter scene without a reset: the larger raise step comes back': 'at t = 100 it is at 0.95, one step from 1',
-  'confirmed at the lowest state, back at 1, then a slow spell and 33.5 ms whatever is drawn': 'it climbs slowly after so long at the floor, and is at 1 by t = 212',
   '33.5 ms whatever is drawn, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
   'mostly fixed cost, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
   'too slow in whole refreshes, with a reset every 10.5 s: never sent up to 1': 'it looks up again now and then where native\'s default stays at the lowest scale',
@@ -529,14 +545,13 @@ const DIFFERENT = {
   'too slow at any scale after a load that counts for 60 s: confirmed sooner, but nothing of that time counts': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
   'one re-test does not confirm the lowest state, two that agree do': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
   'confirmed at the lowest state, then a lighter scene that misses a window now and then': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'mostly fixed cost: small gains, step after step: the scale goes back up as far as the budget allows': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost, at rest where the climb ended, then a little slower: accepted': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost: from 0.5 to 1 the interval grows by 20 % in small steps, and most of the way is not worth it': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost: from 0.5 to 1 the interval grows by 45 % in small steps, and most of the way is not worth it': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost, then 43 ms whatever is drawn: what was spent does not keep the scale down': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost, and a reset: the way up has its whole budget again': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost, then everything costs twice as much: the way up has its whole budget again': 'the way up may cost what `watch` allows, not 10 %',
-  'mostly fixed cost with an uneven frame rate: the last step inside the budget, not one more': 'the way up may cost what `watch` allows, not 10 %',
+  'mostly fixed cost: small gains, step after step: the scale goes back up as far as the budget allows': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost, at rest where the climb ended, then a little slower: accepted': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost: from 0.5 to 1 the interval grows by 20 % in small steps, and most of the way is not worth it': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost: from 0.5 to 1 the interval grows by 45 % in small steps, and most of the way is not worth it': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost, then 43 ms whatever is drawn: what was spent does not keep the scale down': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost, and a reset: the way up has its whole budget again': 'it goes to the floor first and looks up again from there, at other times and with other steps',
+  'mostly fixed cost, then everything costs twice as much: the way up has its whole budget again': 'it goes to the floor first and looks up again from there, at other times and with other steps',
   'judged: 33.5 ms whatever is drawn, then pixel-bound content that is a little faster than that': 'it tests an accepted rate again only once, after the start',
   'judged: lowering is tried again while misses are accepted, ever more rarely': 'it tests an accepted rate again only once, after the start',
   'judged: no climb in the 30 s after a load, and then it goes up': 'it judges during the load too, and checks that once more (own tests above)',
@@ -546,7 +561,6 @@ const DIFFERENT = {
   '33.5 ms whatever is drawn, and 60 ms for 1.5 s in every 7 s: the re-tests still find the way back to 1': 'other waits before it looks up or goes down again',
   'confirmed at the lowest state, then 33.5 ms whatever is drawn, without a reset: back at 1, and no longer held': 'other waits before it looks up or goes down again',
   'a limit that came back five times, 65 s on time, and then pixel-bound content': 'other waits before it looks up or goes down again',
-  'too slow for five minutes, a minute on time, then a slow spell and 33.5 ms whatever is drawn': 'other waits before it looks up or goes down again',
   'on time at 1, then a much heavier scene with a reset every 40 s: 1 does not stay the state to remember': 'only its latest state counts as held, from the first change on',
   'on time at 1, and 12 s of a heavier scene: 1 stays the state to remember': 'the same, and it waits 120 s before it looks up',
   'on time at 1, then 3 s of a heavier scene, a reset, and the same again: the time below 1 adds up': 'it is held for 30 s after loading, not from t = 0',

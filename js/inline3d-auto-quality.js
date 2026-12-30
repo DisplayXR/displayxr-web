@@ -80,7 +80,9 @@ export const AUTO_QUALITY = Object.freeze({
   leap: 1.22, // a raise that costs more than this is a leap
   fits: 0.9, // … and fits when the unpaced rate is this share of what it needs
   probe: 1.5, // the one step up from the lowest setting, to see whether it helps at all
-  probeAfter: 5, // … after this many windows there
+  probeFree: 1.04, // … it costs nothing when the rate drops by less than this
+  probeAfter: 5, // … after this many windows there; twice as many after every verdict
+  climb: 0.9, // from there up: the whole way may cost this much of the rate, not more
   againMs: 10000, // smooth for this long before a page judged 'not the limit' twice is judged again; doubles
   pauseMs: 250, // a longer gap is a pause (hidden tab, scrolled away), not a slow frame
   trial: 1.15, // a trial's step up
@@ -404,8 +406,9 @@ export function createAutoQuality(o) {
       return;
     }
     if (probeFps) {
-      const free = !near && fps * C.helps > probeFps;
+      const free = !near && fps * C.probeFree > probeFps;
       const sure = !near;
+      const top = Math.max(fps, probeFps);
       probeFps = 0;
       if (!free) {
         paid = sure;
@@ -414,7 +417,7 @@ export function createAutoQuality(o) {
         settle();
         return;
       }
-      aim = fps;
+      aim = top;
       verdicts++;
       unsure ||= starting();
       tooMuch = Infinity; // that was not the load either
@@ -425,7 +428,7 @@ export function createAutoQuality(o) {
       beginLowering();
     }
     // A rate the page merely reaches (not the display's own) wanders: allow it more.
-    const smooth = fps >= (aim < goal ? C.watch : isLow() ? C.lowSmooth : C.smooth) * aim;
+    const smooth = fps >= (aim < goal ? (state === 'measuring' || trialFrom ? C.climb : C.watch) : isLow() ? C.lowSmooth : C.smooth) * aim;
     if (trialFrom) {
       const from = trialFrom;
       trialFrom = 0;
@@ -468,7 +471,7 @@ export function createAutoQuality(o) {
       }
       if (onMs && (verdicts < 2 || onMs >= C.againMs * 2 ** (verdicts - 2))) aim = goal; // what held the rate down is gone
       floorRun = load <= min && min < 1 && !smooth && !near && !(C.low && goal > C.low) ? floorRun + 1 : 0;
-      if (floorRun === C.probeAfter && !paid) {
+      if (floorRun >= C.probeAfter * 2 ** Math.min(verdicts, 6) && !paid) {
         const to = other(load * C.probe);
         const was = fps;
         if (to !== null) {
@@ -477,7 +480,7 @@ export function createAutoQuality(o) {
           return;
         }
       }
-      slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
+      slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() && aim >= goal ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
       if (slowRun >= (grew ? 1 : 2)) {
         slowRun = 0;
         if (load <= min) {

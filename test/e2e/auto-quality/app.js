@@ -3,7 +3,7 @@ import { addSplat } from '@displayxr/inline3d/splat/playcanvas';
 const q = new URLSearchParams(location.search);
 const $ = (i) => document.getElementById(i);
 const num = (k, d) => (Number(q.get(k)) > 0 ? Number(q.get(k)) : d);
-const mode = q.get('mode') || 'auto';
+const mode = q.get('mode') || 'scale';
 const method = q.get('method') || 'resize';
 const scene = q.get('scene') || (mode === 'auto' || mode === 'lite' ? 'clean2' : 'original');
 const level = q.has('level') ? Number(q.get('level')) : null;
@@ -17,7 +17,7 @@ addEventListener('error', (e) => ($('line').textContent = 'ERROR ' + e.message))
 addEventListener('unhandledrejection', (e) => ($('line').textContent = 'ERROR ' + (e.reason?.message || e.reason)));
 if (q.has('fresh')) for (const k of Object.keys(localStorage)) if (k.startsWith('dxr-auto-quality:')) localStorage.removeItem(k);
 
-for (const [name, m, w, sc, tg = '60'] of [['Automatic', 'auto', method, 'clean2'], ['Automatic, balanced', 'auto', method, 'clean2', 'auto'], ['Automatic, all splats', 'scale', method, 'original'], ['Full quality', 'full', 'resize', 'original'], ['Lighter scene', 'lite', 'resize', 'clean2'], ['Step test A', 'step', 'resize', 'original'], ['Step test B', 'step', 'stretch', 'original']]) {
+for (const [name, m, w, sc, tg = '60'] of [['Automatic', 'scale', method, 'original'], ['Automatic, fewer splats', 'auto', method, 'clean2'], ['Full quality', 'full', 'resize', 'original'], ['Lighter scene', 'lite', 'resize', 'clean2'], ['Step test A', 'step', 'resize', 'original'], ['Step test B', 'step', 'stretch', 'original']]) {
   const a = document.createElement('a');
   a.textContent = name;
   a.href = `?mode=${m}&method=${w}&scene=${sc}${scroll ? `&scroll=${scroll}` : ''}${m === 'auto' ? `&target=${tg}` : ''}${q.has('pace') ? `&pace=${q.get('pace')}` : ''}&fresh`;
