@@ -479,6 +479,13 @@ function addSplatUnguarded(wall, canvas, src, opts = {}) {
           "(addSplat(…, { engine:'playcanvas' })).",
       );
     },
+    /** Not on this backend: a live convergence plane is a PlayCanvas-backend feature. */
+    setConvergence() {
+      throw new Error(
+        "@displayxr/inline3d/splat: setConvergence() is implemented on the PlayCanvas backend only " +
+          "(addSplat(…, { engine:'playcanvas' })).",
+      );
+    },
     /** Not on this backend (splat effects are PlayCanvas-only in this version). */
     playEffect() {
       throw effectsNotOnSpark('playEffect()');

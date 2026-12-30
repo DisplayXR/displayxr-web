@@ -198,6 +198,8 @@ export interface ResolvedRig {
   focusDistances: { subject_m: number | null; near_m: number | null; far_m: number | null } | null;
   /** Focus distance along the rest camera's view axis — the zero-disparity PLANE. */
   convergence: number;
+  /** The asset's own convergence — what `setConvergence(null)` restores until a `setFocus`. PlayCanvas backend. */
+  convergenceDefault?: number;
   /** In force — `setStereo`'s values when set, else `stereoDefault`'s. */
   ipdFactor: number;
   parallaxFactor: number;
@@ -1315,6 +1317,17 @@ export interface SplatHandle {
    */
   releaseEntity(entity: unknown, opts?: { asset?: unknown }): { programs: number; container: 'unloaded' | 'in-use' | null };
   setStereo(opts: SplatStereoOptions | null): SplatHandle;
+  /**
+   * PlayCanvas backend only — throws on Spark, and with `controls:'page'` (pass `convergence` to
+   * `setCameraPose` there). Move ONLY the zero-disparity plane of a camera rig: a "focus" slider.
+   * `distance` is in the splat's units along the rest camera's axis, as `rig.convergence`; the
+   * focus point, orbit pivot, pose, lens and stereo scalars stay (`setFocus` also moves the pivot).
+   * Eased unless `snap`. `null` returns to the focus's own distance; so does every `setSource`,
+   * `setRig`, `setView` and `setFocus` (a double-click included). Not clamped: a nearer plane adds
+   * depth behind the glass (`convergenceDiopters` × `ipdFactor` × 0.6 above 1 = the background
+   * diverges on a desktop panel). On a display rig: ignored, with one warning.
+   */
+  setConvergence(distance: number | null, opts?: { snap?: boolean }): SplatHandle;
   /**
    * The `depth` option's comfort factor in force, in (0, 1]: what the display rig's ipdFactor and
    * parallaxFactor are multiplied by (under `setStereo`'s values). 1 without the option, before

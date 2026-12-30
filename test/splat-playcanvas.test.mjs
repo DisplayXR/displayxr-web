@@ -4718,3 +4718,119 @@ test('PlayCanvasSplatViewer.getSubjectBounds: a 90° roll swaps the x and y exte
   near(v.getSubjectBounds().extent.z, z0, 1e-12, 'depth under yaw+pitch is roll-invariant');
   out.remove();
 });
+
+// ── setConvergence, and calls queued before the adapter has loaded ──────────────────────────
+
+test('setStereo / setDepthEnvelope / setConvergence queued before load: the scene loads, and its first declared rig carries them', async () => {
+  installDom();
+  const { pc, rec } = makeFakePc();
+  rec.resource = camFlat();
+  const { wall, pushed } = rigWall();
+  const out = {};
+  await attachPlayCanvasSplat(out, wall, makeCanvas(320, 180), 'a.sog', { playcanvas: pc, focusInput: false }, [
+    ['setStereo', [{ ipdFactor: 0.4 }]],
+    ['setDepthEnvelope', [{ maxFrontM: 0.01 }]],
+    ['setConvergence', [3]],
+  ]);
+  const cams = pushed.filter((r) => r.type === 'camera');
+  for (const r of cams) {
+    assert.equal(r.ipdFactor, 0.4);
+    near(r.convergenceDiopters, 1 / 3, 1e-12, 'from the first push');
+  }
+  assert.ok(cams.length > 0);
+  near(out.rig.convergenceDefault, 2.5, 1e-9);
+  assert.deepEqual(out.getFocus().map((x) => +x.toFixed(6) + 0), [0, 0, 2.5], 'the focus is the asset\'s');
+  out.remove();
+});
+
+test('a queued call that throws is reported and skipped; the scene still loads', async (t) => {
+  installDom();
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { pc, rec } = makeFakePc();
+  rec.resource = camFlat();
+  const out = {};
+  await attachPlayCanvasSplat(out, null, makeCanvas(320, 180), 'a.sog', { playcanvas: pc, focusInput: false }, [
+    ['setDepthEnvelope', [{ nope: 1 }]],
+    ['setPose', [{ yaw: 7 }]],
+  ]);
+  assert.equal(out.viewer.getPose().yaw, 7);
+  assert.ok(warn.mock.calls.some((c) => /setDepthEnvelope\(\), called before/.test(c.arguments[0])));
+  out.remove();
+});
+
+test('setConvergence moves only convergenceDiopters: eased, snap, null, and setFocus / setSource take over', async () => {
+  installDom();
+  const { pc, rec } = makeFakePc();
+  rec.queue = [camFlat(), camFlat()];
+  const { wall, pushed } = rigWall();
+  const out = {};
+  await attachPlayCanvasSplat(out, wall, makeCanvas(320, 180), 'a.sog', { playcanvas: pc, focusInput: false, idleSpin: 0 }, []);
+  const v = out.viewer;
+  out.setPose({ yaw: 10 }); // turned: setFocus would swing the scene here
+  v._tick();
+  const still = () => ({ rig: Array.from(v.rigMatrix()), focus: v.getFocus(), centre: { ...v._orbitCentre }, view: viewState(v), handleFocus: out.getFocus() });
+  const only = ({ convergenceDiopters, ...rest }) => rest;
+  const before = still();
+  const decl = pushed.at(-1);
+  near(decl.convergenceDiopters, 1 / 2.5, 1e-9);
+
+  assert.equal(out.setConvergence(3.75), out);
+  const seen = [];
+  for (let i = 0; i < 200; i++) {
+    v._tick();
+    seen.push(1 / pushed.at(-1).convergenceDiopters);
+  }
+  assert.ok(seen[0] > 2.5 && seen[0] < 3.75, 'eased, not a jump');
+  assert.ok(seen.every((d, i) => i === 0 || d >= seen[i - 1] - 1e-9), 'monotonic');
+  near(seen.at(-1), 3.75, 1e-9, 'arrives');
+  near(out.rig.convergence, 3.75, 1e-9);
+  assert.deepEqual(only(pushed.at(-1)), only(decl), 'nothing else in the declared rig');
+  assert.deepEqual(still(), before, 'pose, pivot, focus, lens untouched');
+  const n = pushed.length;
+  for (let i = 0; i < 10; i++) v._tick();
+  assert.equal(pushed.length, n, 'no push once settled');
+
+  out.setStereo({ ipdFactor: 0.5 });
+  near(1 / pushed.at(-1).convergenceDiopters, 3.75, 1e-9, 'setStereo keeps it');
+  out.setStereo(null);
+
+  out.setConvergence(null);
+  for (let i = 0; i < 200; i++) v._tick();
+  near(1 / pushed.at(-1).convergenceDiopters, 2.5, 1e-9, 'back to the asset');
+
+  out.setConvergence(2, { snap: true });
+  near(pushed.at(-1).convergenceDiopters, 0.5, 1e-12, 'snap: now');
+  out.setConvergence(null, { snap: true });
+  near(1 / pushed.at(-1).convergenceDiopters, 2.5, 1e-9);
+
+  out.setConvergence(2, { snap: true });
+  out.setFocus([0, 0, 4]);
+  for (let i = 0; i < 400; i++) v._tick();
+  near(1 / pushed.at(-1).convergenceDiopters, 4, 1e-3, 'setFocus takes the glass with it');
+
+  out.setConvergence(2, { snap: true });
+  await out.setSource('b.sog');
+  near(1 / pushed.at(-1).convergenceDiopters, 2.5, 1e-9, 'a new asset brings its own');
+  for (let i = 0; i < 20; i++) v._tick();
+  near(1 / pushed.at(-1).convergenceDiopters, 2.5, 1e-9);
+
+  for (const bad of [0, -1, NaN, Infinity, '2', undefined]) assert.throws(() => out.setConvergence(bad), RangeError);
+  out.remove();
+});
+
+test('setConvergence on a display rig: ignored, one warning', async (t) => {
+  installDom();
+  const { pc, rec } = makeFakePc();
+  rec.resource = fakeFlat(600, 0);
+  const { wall, pushed } = rigWall();
+  const out = {};
+  await attachPlayCanvasSplat(out, wall, makeCanvas(320, 180), 'a.sog', { playcanvas: pc, rig: 'display', focusInput: false }, []);
+  const n = pushed.length;
+  const warn = t.mock.method(console, 'warn', () => {});
+  out.setConvergence(2);
+  out.setConvergence(3);
+  out.viewer._tick();
+  assert.equal(pushed.length, n);
+  assert.equal(warn.mock.calls.filter((c) => /setConvergence/.test(c.arguments[0])).length, 1);
+  out.remove();
+});
