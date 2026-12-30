@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.74.0 — 2026-12-29
+
 ### Added — `./splat` (PlayCanvas engine): `autoQuality`
 
 - With `autoQuality: true` the SDK finds out how much this device can draw smoothly, by measuring the
