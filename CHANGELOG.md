@@ -11,6 +11,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 - A fast device that was busy while the page loaded is back at the full resolution about 20 s sooner, and a
   remembered lower setting is tried one step up after 30 s instead of 2 minutes.
+- A device that is too slow at any resolution is remembered after about 10 s at the lowest one (it took over a
+  minute), and the next visit starts there without trying a higher one in the first 2 minutes.
 - At 30 frames a second it no longer rests a little under the target when a device warms up: it goes one small
   step lower.
 

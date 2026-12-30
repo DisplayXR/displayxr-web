@@ -96,6 +96,8 @@ export const AUTO_QUALITY = Object.freeze({
   quickMs: 30000, // a new scene this soon after the last one: what was too much there probably is here too
   quickWaitMs: 4000, // … so go up by trials, the first after this long; doubles with every one that fails
   rememberMs: 30000, // only a state that held this long is worth remembering
+  rememberLimitMs: 10000, // … or this long, at the lowest setting when a step up was shown to cost
+  probeKnown: 60, // that step up again on the next visit: after this many windows, not probeAfter
   trialNextMs: 2000, // after a trial that held: there may be more room
 });
 
@@ -484,7 +486,7 @@ export function createAutoQuality(o) {
       }
       if (onMs && (verdicts < 2 || onMs >= C.againMs * 2 ** (verdicts - 2))) aim = goal; // what held the rate down is gone
       floorRun = load <= min && min < 1 && !smooth && !near && !(C.low && goal > C.low) ? floorRun + 1 : 0;
-      if (floorRun >= C.probeAfter * 2 ** Math.min(verdicts, 6) && !paid) {
+      if (floorRun >= (C.restored?.limit && !verdicts ? C.probeKnown : C.probeAfter) * 2 ** Math.min(verdicts, 6) && !paid) {
         const to = other(load * C.probe);
         const was = fps;
         if (to !== null) {
@@ -505,22 +507,23 @@ export function createAutoQuality(o) {
       slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() && aim >= goal ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
       if (slowRun >= (grew ? 1 : 2)) {
         slowRun = 0;
-        if (load <= min) {
-          if (C.low && goal > C.low && min < 1) goLow();
+        if (load <= min && C.low && goal > C.low && min < 1) return void goLow();
+        if (load > min) {
+          state = 'measuring';
+          hot = true;
+          aim = goal; // judge from scratch
+          good = 0;
+          bad = load;
+          beginLowering();
+          lowerFrom('slower');
           return;
         }
-        state = 'measuring';
-        hot = true;
-        aim = goal; // judge from scratch
-        good = 0;
-        bad = load;
-        beginLowering();
-        lowerFrom('slower');
-        return;
       }
       calmMs = smooth ? calmMs + C.windowMs : 0;
       heldMs = smooth || (isLow() && fps >= C.smooth * aim) || (load <= min && paid) ? heldMs + C.windowMs : 0;
-      if (heldMs >= C.rememberMs && heldMs < C.rememberMs + C.windowMs) C.onHeld?.({ load, split, ceil, goal });
+      const limit = load <= min && paid; // too slow at any setting: that hardly changes
+      const hold = limit ? C.rememberLimitMs : C.rememberMs;
+      if (heldMs >= hold && heldMs < hold + C.windowMs) C.onHeld?.({ load, split, ceil, goal, limit });
       if (load < ceil && calmMs >= waitMs && !full()) {
         const to = other(load * C.trial);
         calmMs = 0;
@@ -704,10 +707,10 @@ export function createPageQuality({ store = storage(), key = '', wall = () => Da
       return null;
     }
   };
-  const write = ({ load, split, ceil, goal }) => {
+  const write = ({ load, split, ceil, goal, limit }) => {
     if (![...tiles.keys()].some((t) => t.remember !== false)) return;
     try {
-      store?.setItem(id(), JSON.stringify({ load: Math.round(load * 1000) / 1000, split, ceil, goal, at: wall() }));
+      store?.setItem(id(), JSON.stringify({ load: Math.round(load * 1000) / 1000, split, ceil, goal, limit, at: wall() }));
     } catch {
       /* private mode, full store: it only costs a new search next time */
     }

@@ -562,6 +562,17 @@ test('target 30 on a tablet that warms up: one small step down instead of a rest
   for (let i = 1; i < log.length; i++) if (log[i].t > 30) assert.ok(Math.abs(log[i].scale - log[i - 1].scale) < 0.11, JSON.stringify(log));
 });
 
+test('too slow at any scale: remembered within half a minute, and the next visit starts there and stays quiet', () => {
+  const store = memory();
+  const slow = (t, s) => 20 + 37.6 * s * s;
+  scaleOnly(slow, { scale: 0.75, seconds: 32, store });
+  const next = scaleOnly(slow, { scale: 0.75, seconds: 110, store });
+  assert.deepEqual(next.map((x) => [x.scale, x.reason]), [[0.5, 'restored']]);
+  // And when the device has become fast, it is not held down.
+  const fast = scaleOnly((t, s) => 3 + 4 * s * s, { scale: 0.75, store });
+  assert.ok(fast.at(-1).scale === 0.75 && fast.at(-1).t < 75, JSON.stringify(fast));
+});
+
 const shared = JSON.parse(readFileSync(new URL('./fixtures/auto-render-scale-cases.json', import.meta.url), 'utf8'));
 const DIFFERENT = {
   'gets slower later (heat), then recovers': 'at t = 130 it is trying one step up (0.8), and goes back to 0.75 at 133',
@@ -573,15 +584,16 @@ const DIFFERENT = {
   '33.5 ms whatever is drawn, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
   'mostly fixed cost, without judging: the lowest scale, and it stays there': 'it looks up again now and then where native\'s default stays at the lowest scale',
   'too slow in whole refreshes, with a reset every 10.5 s: never sent up to 1': 'it looks up again now and then where native\'s default stays at the lowest scale',
-  'too slow at any scale: 5 periods': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale: 12 periods': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale: the lowest state is remembered after 30 s there': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale, with an extra step: the lowest state is the one with it': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale after a load: the 30 s start when the load is over': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale after a load: the 30 s start when the load is over and it is confirmed': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'too slow at any scale after a load that counts for 60 s: confirmed sooner, but nothing of that time counts': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'one re-test does not confirm the lowest state, two that agree do': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
-  'confirmed at the lowest state, then a lighter scene that misses a window now and then': 'it remembers the lowest scale after 30 s there, once one step up did not pay',
+  'too slow at any scale: 5 periods': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale: 12 periods': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale: the lowest state is remembered after 30 s there': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale, with an extra step: the lowest state is the one with it': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale after a load: the 30 s start when the load is over': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale after a load: the 30 s start when the load is over and it is confirmed': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'too slow at any scale after a load that counts for 60 s: confirmed sooner, but nothing of that time counts': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'one re-test does not confirm the lowest state, two that agree do': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'confirmed where a climb ended, then a much heavier scene: the lowest state has to be confirmed too': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
+  'confirmed at the lowest state, then a lighter scene that misses a window now and then': 'it remembers the lowest scale after 10 s there, once one step up did not pay',
   'mostly fixed cost: small gains, step after step: the scale goes back up as far as the budget allows': 'it goes to the floor first and looks up again from there, at other times and with other steps',
   'mostly fixed cost, at rest where the climb ended, then a little slower: accepted': 'it goes to the floor first and looks up again from there, at other times and with other steps',
   'mostly fixed cost: from 0.5 to 1 the interval grows by 20 % in small steps, and most of the way is not worth it': 'it goes to the floor first and looks up again from there, at other times and with other steps',
