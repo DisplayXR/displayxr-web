@@ -1,9 +1,9 @@
-// DisplayXR auto-3D 0.9.11 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
+// DisplayXR auto-3D 0.9.12 — built by tools/auto3d-shim/build.mjs from displayxr-web. Do not edit: fix the source, rebuild, re-vendor.
 (function (cfg, cap, S) {
 'use strict';
 function dxrCore(cfg, cap, S) {
   const TAG = '[dxr-auto3d]';
-  const VERSION = '0.9.11'; // stamped by build.mjs from manifest.json
+  const VERSION = '0.9.12'; // stamped by build.mjs from manifest.json
 
   const DEFAULT_DEPTH = { camera: 0.5, display: 1.0 };
   const DEPTH_MIN = 0.02, DEPTH_MAX = 1;
@@ -3122,7 +3122,7 @@ function dxrThree(core) {
     if (o.isWebGPURenderer) { trackCommon(o); return; }
     if (o.isWebGLRenderer || (o.domElement && typeof o.render === 'function' && typeof o.getContext === 'function')) track(o);
   };
-  const GPU_MIN = 178, GPU_VERIFIED = 187;
+  const GPU_MIN = 178, GPU_VERIFIED = 188;
   const COMMON_API = ['render', 'setSize', 'setPixelRatio', 'getPixelRatio', 'getSize', 'getDrawingBufferSize', 'setViewport', 'setScissor', 'setScissorTest', 'getRenderTarget', 'setRenderTarget', 'getContext'];
   function missingHooks(r) {
     const miss = [];
@@ -3419,6 +3419,10 @@ function dxrThree(core) {
     const top = () => st.depth === 0;
     const v4 = (x, y, w, h) => (x && x.isVector4 ? [x.x, x.y, x.z, x.w] : [x, y, w, h]);
 
+    if (st.common) W('init', (...a) => {
+      const p = st.call('init', ...a);
+      return p && typeof p.then === 'function' ? p.then((v) => { hookNodeTextures(st); return v; }) : p;
+    });
     W('setSize', (w, h, updateStyle = true) => {
       if (!top()) return st.call('setSize', w, h, updateStyle);
       st.L.w = w; st.L.h = h; st.L.vp = [0, 0, w, h]; // three resets the viewport on setSize

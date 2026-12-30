@@ -461,11 +461,11 @@ Tests: `chip-window-2d`, `chip-mode-event-not-flat`.
 | a chain whose camera keeps a sub-pixel jitter set across frames (a page's own TAA that never clears it) | **2D** since v0.6.4, the same `flat` reason; a live canvas that starts it stands down. Harness cases `e-postfx-taa`, `e-postfx-taa-late`, `e-postfx-taa-short`, `e-postfx-taa-half`. Before (v0.6.3), it converted and froze once the accumulation settled (#226) |
 | a camera whose `setViewOffset` moves by sub-pixel steps along one axis, turning back often (a lerped mouse parallax, a spring's tail, an idle bob) | **3D** since v0.6.5: framing, not jitter. Harness cases `e-postfx-bob`, `e-postfx-spring`, `e-postfx-parallax`. In v0.6.4 it was taken for jitter within 8 frames and stayed 2D for good (#231) |
 | a chain that flips its picture left-right (a pass sampling `1.0 - vUv.x`: `visual-learning.app/sandworm`) | **3D** since v0.6.3, each eye drawn mirrored so that the page's own flip gives the right pair (see [mirroring chains](#chains-that-mirror-their-picture-v063)). Harness cases `e-postfx-mirror`, `-mirror-eyes`, control `-mirror-ctl`. Before, the pair came out pseudoscopic (seen on the panel) |
-| `WebGPURenderer` r178+ (harness-verified through r187), WebGPU backend or the WebGL2 fallback (`forceWebGL`, or no adapter) | **3D** since v0.6.1 (see [three.js WebGPURenderer](#threejs-webgpurenderer-v061)); before, 2D with `WebGPURenderer — the prototype drives WebGL renderers only` (v0.5.7) |
+| `WebGPURenderer` r178+ (harness-verified through r188), WebGPU backend or the WebGL2 fallback (`forceWebGL`, or no adapter) | **3D** since v0.6.1 (see [three.js WebGPURenderer](#threejs-webgpurenderer-v061)); before, 2D with `WebGPURenderer — the prototype drives WebGL renderers only` (v0.5.7) |
 | `WebGPURenderer` + three's `RenderPipeline` / `PostProcessing` (TSL `pass(scene, camera)` node chains: bloom, blur, RTT, …) | **3D** since v0.8.2, the whole chain run once per eye (see [three.js RenderPipeline](#threejs-renderpipeline--postprocessing-v082)). Harness cases `three-webgpu-chain*`, `three-webgpu-postfx`; live: `bruno-simon.com`, threejs.org `webgpu_postprocessing_bloom`. **Not yet seen on the panel**. Before, 2D with `WebGPU PostProcessing — not split yet …` |
 | the same, with a node that carries a history from frame to frame (`TRAANode`, `TAAUNode`, `AfterImageNode`, `RecurrentDenoiseNode`, `TemporalReprojectNode`) or makes its own stereo pair (`StereoPassNode`, `AnaglyphPassNode`, `ParallaxBarrierPassNode`, `StereoCompositePassNode`) | **2D**, reported `flat` with `WebGPU RenderPipeline with a node of type … — not split (…)`. Harness case `three-webgpu-chain-temporal` |
 | `WebGPURenderer` + the page's own chain of top-level `render()` calls into targets, then a quad to the screen (a TSL node material: `norio.github.io/tokyo-platform`) | **3D** since v0.9.8, the WebGL chain path with the quad's texture nodes swapped per eye (see [the page's own top-level chain](#the-pages-own-top-level-chain-on-webgpurenderer-v098)). Harness cases `three-webgpu-topchain`, `-live`, `-compiled`, `-raw`, controls `-raw-ctl`, `-nohook`. Before, 2D with `WebGPU post chain drawn as top-level render() calls into targets — not split …` |
-| `WebGPURenderer` newer than the last verified revision (`GPU_VERIFIED`, r187) | **3D** since v0.7.3, with one console note (`WebGPURenderer r188 is newer than the last verified r187; converting …`), as long as every hook the driver uses is present. Through v0.7.2 a revision ceiling (r186) left every newer release 2D, which is how threejs.org's `webgpu_loader_gltf` went 2D when the examples moved to r187. Harness case `three-webgpu-newer` |
+| `WebGPURenderer` newer than the last verified revision (`GPU_VERIFIED`, r188) | **3D** since v0.7.3, with one console note (`WebGPURenderer r189 is newer than the last verified r187; converting …`), as long as every hook the driver uses is present. Through v0.7.2 a revision ceiling (r186) left every newer release 2D, which is how threejs.org's `webgpu_loader_gltf` went 2D when the examples moved to r187. Harness case `three-webgpu-newer` |
 | `WebGPURenderer` from a build that dropped three's module-level `register` event (tree-shaken side effects: lepoly.com, r187 through Vite / Rolldown), so no revision is ever known | **3D** since v0.9.2 (v0.8.3 behind `gpuUnannounced`, off: one eye came out blank; fixed by a frame-buffer target per eye, `gpuEyeFb`): the renderer still announces itself from its constructor, which three does from r178 on only, so it is gated on the hooks alone, with one console note (`WebGPURenderer r? (revision not announced): …; converting`). Harness case `three-webgpu-norev` (the test page's `?norev=1` drops the event). Before: 2D, `WebGPURenderer r? — the driver needs r178 or later` |
 | `WebGPURenderer` below r178 (never announced in practice), or one missing a hook the driver uses (the common `Renderer` API, `hasInitialized()` / `_initialized`, `needsFrameBufferTarget` / `_getFrameBufferTarget()`) | **2D**, reported `flat` with the reason, naming what is missing (`WebGPURenderer r190 without what the driver uses: …`). Nothing on the renderer or its canvas is touched. Harness cases `p-webgpu`, `p-webgpu-api` |
 | r104 and older, OffscreenCanvas / worker rendering | **2D** / not seen |
@@ -2647,6 +2647,16 @@ right = left shifted by the fake's parallax. Controls: `-raw-ctl` (`gpuClearFix:
 the whole canvas and wipes the left eye) and `-nohook` (`gpuNodeTex: false`, test only: as if the renderer had no
 `getForRender` to wrap: flat with the v0.9.7 reason, nothing converted).
 
+### three.js r188 (v0.9.12)
+
+The harness runs on r188 (`GPU_VERIFIED` 188). One thing had changed: a page with its own chain of `render()` calls that
+builds its materials with `compileAsync()` first stayed flat. three now hands the render objects `compileAsync()` made
+to the first `render()`, so `Nodes.getForRender` is not called again, and `hookNodeTextures`, installed at that
+`render()`, never saw which textures the chain's quad samples. It is now installed as soon as `init()` resolves.
+
+**Test.** `three-webgpu-topchain-compiled` on r188. r188 also moved the node system into a file of its own
+(`three.nodes.js`); `deps.mjs` now stages whatever build files three's own files import.
+
 ### A model that arrives after the test (v0.9.11)
 
 three.js's `webgpu_loader_gltf` example on the panel, 2026-12-26: the background only, on the camera rig. The model's
@@ -2765,7 +2775,7 @@ rm -rf .deps/three && THREE_VERSION=0.188.0 node deps.mjs && node run.mjs
 ```
 
 (`THREE_VERSION` takes an npm version or `latest`; `.deps/three` must be cleared, since `deps.mjs`
-keeps files already present. r187 also needs `three.tsl.js`, which three.webgpu.js imports since then.)
+keeps files already present. `deps.mjs` also stages the other build files these import, such as r188's `three.nodes.js`.)
 
 ## PlayCanvas `CameraFrame` (v0.6.2)
 
