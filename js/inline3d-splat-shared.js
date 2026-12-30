@@ -699,6 +699,14 @@ export function validateSetStereo(o, prev, tag = '@displayxr/inline3d/splat') {
   return Object.keys(next).length ? next : null;
 }
 
+/** `handle.setConvergence`'s distance: a finite number > 0, or null (throws at the call). */
+export function validateConvergence(distance) {
+  if (distance === null) return;
+  if (typeof distance !== 'number' || !Number.isFinite(distance) || !(distance > 0)) {
+    throw new RangeError(`@displayxr/inline3d/splat: setConvergence — expected a finite distance > 0, or null (got ${distance}).`);
+  }
+}
+
 /** One scalar under a setStereo override: its absolute value, else `base` × its scale, else `base`. */
 export function stereoScalarOf(o, base, k) {
   if (o?.[`${k}Factor`] != null) return o[`${k}Factor`];

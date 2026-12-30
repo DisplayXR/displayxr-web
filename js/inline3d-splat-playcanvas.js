@@ -146,6 +146,7 @@ import {
   coverageExponent,
   declareViewRig,
   parseClearColor,
+  validateConvergence,
   validateSetStereo,
   stereoScalarOf,
   attachComfortDepth,
@@ -4284,6 +4285,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       out.rig.focus = model;
       out.rig.focusSource = point == null ? out.rig.focusDefaultSource : 'set';
       out.rig.convergence = planeDistance(out.rig.rest, model);
+      releaseConvergence(o); // the latest call wins: the glass goes back to following the focus
       viewer.setFocus(modelToContent(model), o);
       return out;
     },
@@ -4321,6 +4323,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       return removed ? { programs: 0, container: null } : viewer.releaseEntity(entity, o);
     },
     setStereo,
+    setConvergence,
     setDepthEnvelope,
     /**
      * This tile in physical units (core TileHandle.displayMetrics, from getDisplayInfo()). Never
@@ -4613,16 +4616,6 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const o = Array.isArray(d) ? {} : Object.fromEntries(Object.entries(d).filter(([k]) => k !== 'layers'));
     for (const l of list) out.setLayerRig(l, 'display', o);
   }
-  // Replay what the page did before this module arrived — exclude() above all, which a product
-  // page calls on the very next line after addSplat.
-  for (const [name, args] of pending) {
-    if (name === 'remove') {
-      out.remove();
-      break;
-    }
-    out[name]?.(...args);
-  }
-
   // ── controls:'page': focus = the convergence point on the page camera's view axis ──
   /** The convergence distance for THIS frame, in page units, and where it came from. */
   function pageConvergence() {
@@ -4722,16 +4715,79 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   // as the explicit descriptor it is shorthand for (displayRig: identity pose, factors 1).
   let camRigObj = null;
   let declaredDisplay = pageMode ? 'page' : 'shorthand';
+  // handle.setConvergence: the glass at a distance of its own instead of at the focus. `target`
+  // null = follow the focus; `cur` is what is declared (NaN = no override, nothing easing). Both in
+  // MODEL units along the rest camera's axis, as rig.convergence. `early`: set before the first asset.
+  const conv = { target: null, cur: Number.NaN, early: false };
+  let warnedConvDisplay = false;
+  /** The focus's distance along the rest camera's view axis — the PLANE, not the ray length. */
+  function focusPlaneDistance() {
+    const pose = viewer.mono.pose;
+    const f = viewer.getFocus();
+    // three looks down −z
+    return (f.x - pose[12]) * -pose[8] + (f.y - pose[13]) * -pose[9] + (f.z - pose[14]) * -pose[10];
+  }
+  /** Back to following the focus: eased by the tick, or now. */
+  function releaseConvergence({ snap = false } = {}) {
+    conv.target = null;
+    conv.early = false;
+    if (snap) conv.cur = Number.NaN;
+  }
+  /**
+   * handle.setConvergence(distance | null, { snap }) — move ONLY the zero-disparity plane of a
+   * camera rig (a "focus" slider). The focus point, the orbit pivot, the pose, the lens and the
+   * stereo scalars stay; setFocus moves the pivot too. null: back to the focus's own distance, as
+   * is every new asset (setSource), setRig, setView and setFocus. Never clamped.
+   */
+  function setConvergence(distance, { snap = false } = {}) {
+    if (pageMode) {
+      throw new Error("@displayxr/inline3d/splat: setConvergence() is not available with controls:'page' — pass `convergence` to setCameraPose().");
+    }
+    validateConvergence(distance);
+    if (out.rig && out.rig.type !== 'camera') {
+      if (!warnedConvDisplay) {
+        warnedConvDisplay = true;
+        console.warn('[inline3d/splat] setConvergence: a display rig has no convergence distance (its glass is the virtual display) — ignored.');
+      }
+      return out;
+    }
+    if (distance === null) releaseConvergence({ snap: snap || !out.rig });
+    else {
+      conv.target = distance;
+      conv.early = !out.rig;
+      if (snap || !out.rig) conv.cur = distance;
+      // From where the glass is now (an ease already running carries on from its own value).
+      else if (!Number.isFinite(conv.cur)) conv.cur = out.rig.convergence;
+    }
+    if (snap) pushViewRig(true);
+    return out;
+  }
+  /** Per tick: ease the override toward its distance, or back to the focus, and declare it. */
+  function convergenceTick() {
+    if (!Number.isFinite(conv.cur)) return;
+    // Held while something else owns the rig (the mono pose is not the photo's then either).
+    if (vid?.on || viewLive || out.rig?.type !== 'camera') return;
+    const goal = conv.target ?? focusPlaneDistance();
+    if (!(goal > 0)) {
+      conv.cur = Number.NaN;
+      return;
+    }
+    const dd = goal - conv.cur;
+    const there = Math.abs(dd) <= 1e-4 * goal;
+    conv.cur = there ? goal : conv.cur + dd * FOCUS_EASE;
+    // Relative, not pushViewRig's absolute threshold: a scene can be 0.005 units deep.
+    const moved = !(Math.abs(conv.cur - lastConvergence) <= 1e-9 * goal);
+    if (there && conv.target === null) conv.cur = Number.NaN; // the focus drives it again
+    if (moved) pushViewRig(true);
+  }
   function pushViewRig(force) {
     if (pageMode) return; // pageTick declares the rig every frame
     if (vid?.on) return; // setVideo holds the display rig; exit re-declares what was there
     if (viewLive) return; // a setView flight declares its own rig every frame
     if (!out.rig || out.rig.type !== 'camera') return;
     const pose = viewer.mono.pose;
-    const f = viewer.getFocus();
-    // three looks down −z; convergence is the focus's distance along that axis (the PLANE).
-    const fwd = [-pose[8], -pose[9], -pose[10]];
-    const d = (f.x - pose[12]) * fwd[0] + (f.y - pose[13]) * fwd[1] + (f.z - pose[14]) * fwd[2];
+    // Convergence: setConvergence's distance while one is in force, else the focus's.
+    const d = Number.isFinite(conv.cur) ? conv.cur : focusPlaneDistance();
     // A focus at or behind the camera has no zero-disparity plane in front of it: a transient
     // before the first focus lands, or a focus moved behind the camera. Keep the rig as declared;
     // convergence at infinity would put the whole scene in front of the glass.
@@ -4942,6 +4998,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
         out.rig.focus = m;
         out.rig.focusSource = 'picked';
         out.rig.convergence = planeDistance(out.rig.rest, out.rig.focus);
+        releaseConvergence();
         viewer.setFocus(modelToContent(m));
         return true;
       },
@@ -5090,7 +5147,6 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
       // on load and on setSource, never per frame). Until the page's first setCameraPose the
       // camera sits at the asset's rest pose (the block's, else the origin looking down +z) with
       // the resolved lens, so the first frame is not an empty tile.
-      resolved.convergenceDefault = resolved.convergence;
       pageFocus.target = pageFocus.d = resolved.convergence;
       pageFocus.fired = Number.NaN;
       if (!lastPagePose) {
@@ -5123,6 +5179,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     applyStereoTo(resolved);
     resolved.focusDefault = resolved.focus.slice();
     resolved.focusDefaultSource = resolved.focusSource;
+    resolved.convergenceDefault = resolved.convergence;
     return resolved;
   }
 
@@ -5171,6 +5228,10 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
    */
   function applyRig(resolved, bounds, reset) {
     const disp = rigOverride?.type === 'display' ? rigOverride.o : null;
+    // A new rig brings its own convergence; only a setConvergence made before the first asset
+    // (it was made FOR it) stands.
+    if (conv.early && resolved.type === 'camera') conv.early = false;
+    else releaseConvergence({ snap: true });
     if (reset) viewer.resetPose();
     if (resolved.type === 'camera') {
       setFraming(bootFraming);
@@ -5428,6 +5489,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
   viewer.onTick = pageMode
     ? viewer.onTick
     : () => {
+        convergenceTick();
         const display = rigOverride?.type === 'display';
         const want = display && !splatShown() ? rigOverride.o.toneMapping : baseToneMapping;
         if (want !== viewer.toneMapping) viewer.setToneMapping(want);
@@ -5637,6 +5699,7 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     applyStereoTo(r);
     r.focusDefault = r.focus.slice();
     r.focusDefaultSource = r.focusSource;
+    r.convergenceDefault = r.convergence;
     if (r.type === 'display') decorateDisplayView(r, block);
     return r;
   }
@@ -6017,6 +6080,23 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     }
     if (!viewUi) viewUi = buildViewChrome(canvas, { onPrev: () => stepView(-1), onNext: () => stepView(1), onHome: homeView, onPick: (i) => setView(i).catch((err) => console.warn('[inline3d/splat] viewpoint pick failed', err)), exclude: (el) => out.exclude?.(el) });
     viewUi.setViews(() => ({ list: viewList, current: viewTarget >= 0 ? viewTarget : viewList.findIndex((v) => v.id === viewId) }));
+  }
+
+  // Replay what the page did before this module arrived — exclude() above all, which a product
+  // page calls on the very next line after addSplat. HERE, below every `let` of this function and
+  // just above the boot: a replayed setStereo / setDepthEnvelope writes state declared above, and
+  // replaying earlier threw (temporal dead zone) and took the whole load with it. A call that
+  // throws (a bad argument) is reported and skipped; it must not cost the page its scene.
+  for (const [name, args] of pending) {
+    if (name === 'remove') {
+      out.remove();
+      break;
+    }
+    try {
+      out[name]?.(...args);
+    } catch (err) {
+      console.warn(`[inline3d/splat] ${name}(), called before the scene had loaded, was ignored:`, err);
+    }
   }
 
   let pcModule = null;

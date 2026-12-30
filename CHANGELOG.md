@@ -7,6 +7,18 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `/splat` (PlayCanvas): `handle.setConvergence(distance | null, { snap })`
+
+- Moves only the zero-disparity plane of a camera rig, eased: a "focus" slider next to a depth slider.
+  Unlike `setFocus` it leaves the orbit pivot alone. `null`, a new asset, `setRig`, `setView` and
+  `setFocus` return to their own convergence. `handle.rig.convergenceDefault` is the asset's own.
+
+### Fixed — `/splat` (PlayCanvas): `setStereo()` right after `addSplat()` made the scene fail to load
+
+- `setStereo` or `setDepthEnvelope` called before the engine had loaded threw during start-up and
+  took the scene with it. They now apply from the first frame. A bad `setStereo` argument throws at
+  the call; any other queued call that fails is reported and skipped.
+
 ## 1.74.0 — 2026-12-29
 
 ### Added — `./splat` (PlayCanvas engine): `autoQuality`

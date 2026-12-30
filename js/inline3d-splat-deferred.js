@@ -5,7 +5,7 @@
 // or through anything it imports: that is what lets ./splat/playcanvas keep both off the page
 // (test/splat-pc-entry.test.mjs walks the import graph to hold it to that).
 
-import { normalizeCameraPose } from './inline3d-splat-shared.js';
+import { normalizeCameraPose, validateConvergence, validateSetStereo } from './inline3d-splat-shared.js';
 import { validateEffectCall } from './inline3d-splat-effects.js';
 
 /**
@@ -106,11 +106,21 @@ export function addSplatDeferred(wall, canvas, src, opts) {
     setView: page ? pageOnly('setView') : (v, o) => out.ready.then(() => out.setView(v, o)),
     // Stereo strength / the depth envelope before the adapter has loaded: queued, replayed in
     // order once it has (both are sticky handle state, applied to the first asset from its first
-    // frame). Validated by the adapter at replay.
+    // frame). setStereo is validated NOW (a bad call throws at its own line), the envelope by the
+    // adapter at replay.
     setStereo: (...args) => {
+      validateSetStereo(args[0], null);
       pending.push(['setStereo', args]);
       return out;
     },
+    // The convergence plane, likewise: applied to the first asset from its first frame.
+    setConvergence: page
+      ? pageOnly('setConvergence')
+      : (...args) => {
+          validateConvergence(args[0]);
+          pending.push(['setConvergence', args]);
+          return out;
+        },
     setDepthEnvelope: (...args) => {
       pending.push(['setDepthEnvelope', args]);
       return out;
