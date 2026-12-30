@@ -671,6 +671,30 @@ export function dropUnusedCodebookHelper(chunks) {
 }
 
 /**
+ * Are these splat centres all zero? The engine computes a .sog's centres on the GPU and sorts by
+ * them. When that shader does not compile, everything still draws, with the same counts and no
+ * error, but in the wrong order: parts of the scene can be missing, and it looks FASTER than it is.
+ */
+export function centresAreBlank(xyz) {
+  const n = Math.floor((xyz?.length ?? 0) / 3);
+  if (n < 2) return false; // one splat may sit at the origin
+  for (let i = 0; i < n * 3; i++) if (xyz[i] !== 0) return false; // a real scene: over at the first few
+  return true;
+}
+
+let warnedUnsorted = false;
+function warnUnsorted(gl) {
+  if (warnedUnsorted) return;
+  warnedUnsorted = true;
+  console.warn(
+    '[inline3d/splat] engine:playcanvas — the splat centres are all zero, so splats are NOT drawn back to front: ' +
+      'parts of the scene can be missing or wrong, and the frame rate says nothing. Most likely the shader that ' +
+      'computes them did not compile in this browser. Update the browser and @displayxr/inline3d.',
+    gl ? { version: gl.getParameter(gl.VERSION), userAgent: globalThis.navigator?.userAgent } : '',
+  );
+}
+
+/**
  * Apply patchGsplatFootprint to the engine's GLSL chunk store (anything with get/set): rewrite the
  * chunk on an engine that has the bug (≤ 2.22), leave it alone on one that fixed it (≥ 2.23,
  * `native`), and warn once only when neither shape is there. Feature-detected on the chunk text,
@@ -2259,6 +2283,13 @@ export class PlayCanvasSplatViewer {
     this.resident = n;
     if (n > this.peakResident) this.peakResident = n;
     if (n > 0 && this.firstFrameAt === null) this.firstFrameAt = now();
+    if (n > 0 && !this._centresChecked) {
+      const xyz = this.centres?.();
+      if (xyz?.length) {
+        this._centresChecked = true;
+        if (centresAreBlank(xyz)) warnUnsorted(this.app?.graphicsDevice?.gl);
+      }
+    }
   }
 
   /** A camera entity under the rig node. Tonemapping OFF: splat colours are already display-referred. */
@@ -4775,6 +4806,14 @@ export function attachPlayCanvasSplat(out, wall, canvas, src, opts, pending = []
     const len = Math.hypot(d[0], d[1], d[2]) || 1;
     return { o, d: [d[0] / len, d[1] / len, d[2] / len] };
   }
+
+  /** The centres the engine sorts by, of the scene on screen (a Streamed SOG: of one loaded chunk). */
+  viewer.centres = () => {
+    const files = current?.kind === 'streamed' ? current.res?.octree?.fileResources : null;
+    if (!files) return current?.res?.centers ?? null;
+    for (const chunk of files.values?.() ?? []) if (chunk?.centers?.length) return chunk.centers;
+    return null;
+  };
 
   /**
    * EXACT nearest-centre pick over the FULL centre set, at pick time: the engine keeps every
