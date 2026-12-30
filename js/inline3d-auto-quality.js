@@ -59,6 +59,7 @@ export const AUTO_QUALITY = Object.freeze({
   lowBelow: 1 / 1.2, // … under this share of the first target
   lowSmooth: 0.98, // the same two for the low target: a dropped frame shows more there
   lowWatch: 0.87,
+  lowMiss: 0.96, // … and under this share for three windows: one step down, for good
   up: 2,
   down: 0.7,
   raise: 1.25, // back up after a slow window: in steps small enough not to stutter
@@ -86,6 +87,7 @@ export const AUTO_QUALITY = Object.freeze({
   againMs: 10000, // smooth for this long before a page judged 'not the limit' twice is judged again; doubles
   pauseMs: 250, // a longer gap is a pause (hidden tab, scrolled away), not a slow frame
   trial: 1.15, // a trial's step up
+  stale: 1.3, // smooth at this many times the load that was slow before: that measurement no longer holds
   trialWaitMs: 120000, // after it got slower (heat passes)
   trialKnownMs: 240000, // after a search that just measured the next load as slow
   trialWaitMaxMs: 960000,
@@ -186,6 +188,7 @@ export function createAutoQuality(o) {
   let prevFps = null;
   let uselessRun = 0;
   let slowRun = 0;
+  let missRun = 0; // at the low target: a little under it
   let trialFrom = 0; // > 0: on trial, and this is the load to go back to
   let calmMs = 0;
   let waitMs = C.trialWaitMs;
@@ -231,6 +234,7 @@ export function createAutoQuality(o) {
     if (C.low && C.restored.goal === C.low) aim = goal = C.low;
     ceil = clamp(C.restored.ceil ?? 1, load, 1);
     state = 'settled';
+    if (load < ceil) waitMs = early = C.warmMs; // the device may have been busy then
   }
 
   const clearWindow = () => {
@@ -256,7 +260,7 @@ export function createAutoQuality(o) {
   };
   const settle = () => {
     state = 'settled';
-    slowRun = 0;
+    slowRun = missRun = 0;
     calmMs = 0;
   };
   /** The first load from `to` on, up or down, that draws something else than now; null when none does. */
@@ -436,6 +440,15 @@ export function createAutoQuality(o) {
       early = 0;
       if (smooth) {
         waitMs = C.trialNextMs;
+        paid = false; // smooth above the lowest setting: that was another scene, or another time
+        if (!quick && aim >= goal && load < ceil && load >= C.stale * bad) {
+          // Something else kept the device busy then. Search again instead of one small step after the other.
+          state = 'measuring';
+          good = load;
+          bad = tooMuch = Infinity;
+          judge();
+          return;
+        }
         if (quick) quick = C.quickWaitMs;
       } else {
         if (quick) quick = Math.min(C.quickMs, quick * 2);
@@ -479,6 +492,15 @@ export function createAutoQuality(o) {
           probeFps = was;
           return;
         }
+      }
+      missRun = isLow() && aim >= goal && load > min && !near && fps < C.lowMiss * aim ? missRun + 1 : 0;
+      if (missRun >= 3 && fps >= C.lowWatch * aim) {
+        const to = other(load / C.trial, how());
+        bad = Math.min(bad, load);
+        waitMs = failMs = C.trialKnownMs;
+        set(to ?? min, 'slower', how());
+        settle();
+        return;
       }
       slowRun = fps < (load <= min && C.low && goal > C.low ? C.lowBelow : isLow() && aim >= goal ? C.lowWatch : C.watch) * aim ? slowRun + 1 : 0;
       if (slowRun >= (grew ? 1 : 2)) {
