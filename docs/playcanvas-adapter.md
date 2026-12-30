@@ -1210,6 +1210,42 @@ engine defaults, untouched. `splatBudget` is a no-op on a flat `.sog`: 1,179,648
 drawn at a 600k budget. It only acts on a Streamed SOG, where it defaults to **600k per tile**
 (both eyes included) instead of the engine's 1M; `perf: false` keeps the 1M (§Streamed SOG).
 
+## Automatic quality (`autoQuality`)
+
+```js
+addSplat(wall, canvas, url, { autoQuality: { onChange: ({ scale, count, reason }) => console.log(scale, count, reason) } });
+```
+
+Off by default. The SDK measures the frames that arrive and settles on the most detail that stays smooth
+(60 a second, or the rate the page can reach). A device that is far too slow is near its answer after
+about two seconds. The scale starts at the
+display's recommended view scale in 3D and never goes below half the window (`floor`). If three steps
+down gain nothing, or the floor gains nothing, the limit is elsewhere and the detail comes back.
+
+**`target: 'auto'`**, for a device that stays under about 50 frames a second even at the lowest setting: it
+then aims for an even 30 (`pace: false` lets frames come as they do) and gives what is left back to the
+picture, the scale first and then the splats. Decided once per scene. `target: 30` starts there. `first: 'splats'` turns that
+order round, and `target: 25` accepts a slower, less even picture for more detail.
+
+**Scrolling** shows a missed frame most, so its frames are judged apart, added up over several scrolls. If
+they are slow the load goes down (`reason: 'scroll'`), and it does not go back up to that load when the
+scroll ends. If that gains nothing, scrolling is slow for another reason and is ignored.
+
+**Fewer splats too: `autoQuality: { count: true }`**, for a Streamed SOG. It shows whole levels of the
+scene: first the finest with at most 300k splats (or the coarsest), then finer ones while it is smooth;
+once something was slow, count and scale come down together. Levels at about 100, 35 and 25 % work well. It is off by default because it shows the scene's coarser levels, and those
+are not always clean: levels made with splat-transform 3.6.1 showed dark specks in a bright sky at every
+count below the full one. Reduce with 3.13.1 or later and `--decimate-adaptive`, each level from the full
+scene. Keeping more of the near, detailed parts and thinning sky and water harder looks much sharper at
+the same count. Then look at the coarsest level (`perf: { splatBudget: 1 }`) before you turn it on.
+
+`stats().autoQuality.state` is `'limit'` when it is at its lowest and still not smooth.
+
+There is one controller per page, because all tiles share one frame rate. It does not measure during
+loading, a reveal or a transition. The answer is kept in `localStorage` for a day (`remember: false`
+turns that off). `renderScale`, `setRenderScale()` and `perf.splatBudget` are your choice and are never
+overridden. `js/inline3d-auto-quality.js` has the search and its reasons.
+
 ## View offset (2D tilt parallax)
 
 `handle.setViewOffset({ x, y })` moves the **mono** camera's eye in its own plane, a head-parallax
@@ -1439,7 +1475,8 @@ h.stats(); // { kind:'streamed', resident, peakResident, budget, numSplats, view
 
 splat-transform's `lod-meta.json` writer takes **PLY inputs only**, one per `--tag-lod` level.
 `-d` must be the last action and must write a `.ply`. The recipe (5 levels, uniform decimation,
-splat-transform's default chunking of 512K gaussians / 16 m):
+splat-transform's default chunking of 512K gaussians / 16 m; use 3.13.1 or later, and
+`--decimate-adaptive` instead of `-d` for skies and other mixed scenes):
 
 ```bash
 splat-transform -w scene.sog  levels/lod0.ply
