@@ -1215,7 +1215,59 @@ what the dials do, though: they leave the geometry and the 2D view untouched, bu
 flatten for the viewer much as they do under a `scale.z`. A rigid, re-oriented subject is still the
 way to keep its shape.
 
-### A user depth slider
+### Let the visitor set the 3D depth
+
+*(`@displayxr/inline3d/depth-control`, preview tier.)* People differ in how much depth they like, and
+displays differ in how much they show cleanly. One line gives your visitors the choice:
+
+```js
+import { addDepthControl } from '@displayxr/inline3d/depth-control';
+
+const wall = await createInline3D();
+addDepthControl(wall);      // a "..." button: 3D depth, Restore 3D defaults
+```
+
+- **One value for the page**: every model, splat (either engine) and `addScene` window is scaled together,
+  also those you add later, on top of the depth you authored. 100 % is your page as you made it.
+- **Remembered** for your site in `localStorage`, and followed by its other open tabs. Restoring the
+  defaults forgets it.
+- **Shown only when it does something**: a rendered scene is on the page and the display is in 3D. In a
+  2D browser nothing appears. Photos and videos are not scaled (their depth is in the picture), so a page
+  with only those shows no button.
+- **Opt-in**: the SDK never adds it by itself, and a remembered value applies only on a page that uses
+  this module.
+
+| option | default | |
+|---|---|---|
+| `container` | the window's corner | an element with `position: relative`: the button sits in its corner. Needed when you take an element full screen: put the button inside it |
+| `position`, `offset`, `zIndex` | `'bottom-right'`, 12 px, 900 | |
+| `min`, `max`, `step` | 0.1, 1, 0.1 | above 1 exaggerates; check that on a display first |
+| `labels` | English | `{ button, depth, reset }` |
+| `storageKey`, `remember` | `'dxr-3d-depth'`, `true` | |
+
+Restyle it with the CSS variables `--dxr-depth-bg`, `-fg`, `-border`, `-accent`, `-x`, `-y` and `-z`.
+
+**Your own UI**, a slider in a settings page for example, uses the same value (and stays in step with the
+button if you have both):
+
+```js
+import { depthSetting } from '@displayxr/inline3d/depth-control';
+
+const depth = depthSetting(wall);                     // applies the remembered value
+slider.oninput = () => depth.set(Number(slider.value));  // 0.1 … 1
+resetButton.onclick = () => depth.reset();
+depth.on('change', (e) => {
+  slider.value = String(e.value);
+  settingsRow.hidden = !e.available;                  // nothing to see in 2D
+});
+```
+
+Under both is the core's `wall.setDepthScale(k)`, which remembers nothing. It multiplies `ipdFactor` and
+`parallaxFactor` of each rig on its way to the display, so it combines with a rig you set every frame, with
+`handle.setStereo()` and with `depth: 'auto'`. The next section is what it does, and how to do it for one
+scene only.
+
+### A user depth slider for one scene
 
 A "3D depth" control (0 = flat, 1 = as authored, a little above for more) is two rig fields
 moved **together**, everything else held:
@@ -1293,6 +1345,15 @@ thin tail does not count.
 `handle.frame` reports what was used: `center` (the pivot), `extent`, `screenPlaneZ` (the plane at yaw 0, pitch 0), `depthRange`
 (the 1st–99th percentile depth, which `depth: 'auto'` measures against the screen plane) and the
 original `box`.
+
+Where the glass sits is yours to change, at load or live (a slider for "in front of the screen", say):
+
+```js
+const h = addModel(wall, canvas, 'dino.glb', { glass: { front: 0.5 } });  // half the depth in front
+h.setGlass({ front: 0 });          // all of it behind the glass; eased
+h.setGlass({ follow: false });     // keep the front view's position while the model turns
+h.setGlass(null);                  // back to a third in front, at every angle
+```
 
 To override:
 

@@ -202,7 +202,11 @@ const TRACKING_STATES = ['unknown', 'tracking', 'searching'];
 // the page hears what the user chose and adapts its UI; it cannot veto it.
 const LIFT_EVENT = 'liftchange';
 const LIFT_ATTR = 'dxr-lift';
-const MANAGER_EVENTS = [...DISPLAY_EVENTS, TRACKING_EVENT, LIFT_EVENT];
+// USER DEPTH. `wall.setDepthScale(k)`: one multiplier on every rendered scene's stereo, on top of
+// what the page authored (./inline3d-depth-control.js is the ready-made UI over it). Reported when
+// the scale changes and when it starts or stops having something to act on.
+const DEPTH_SCALE_EVENT = 'depthscalechange';
+const MANAGER_EVENTS = [...DISPLAY_EVENTS, TRACKING_EVENT, LIFT_EVENT, DEPTH_SCALE_EVENT];
 
 // While any window of any manager is registered, `<html data-inline3d-weaving>` tells the
 // browser's built-in conversion that this page weaves its own 3D: its media is ranked after
@@ -481,6 +485,12 @@ function scaledRig(rig, factor) {
   const parallax = Number.isFinite(rig.parallaxFactor) ? rig.parallaxFactor : 1;
   return { ...rig, ipdFactor: ipd * factor, parallaxFactor: parallax * factor };
 }
+
+// Which windows `wall.setDepthScale()` reaches: scenes the page renders from the session's views. A
+// photo's or a video's disparity is in its pixels (blending the two eyes toward each other, as the
+// 180 ms 2D<->3D ramp does, would ghost if it were held), and a scene declared viewer-independent
+// draws a fixed pair for the same reason.
+const takesDepthScale = (win) => win.kind === 'scene' && !win.viewerIndependent;
 
 // How often the fallback tick advances a transition when session frames are NOT arriving (a
 // background tab, every tile scrolled away). Roughly one 60 Hz frame — the ramp is time-based, so
@@ -1094,6 +1104,8 @@ class Inline3D {
       resolveModeSwitchEasing(msOpts.easing)
     );
     this._stereoFactor = 1; // what every window's ipd/parallax is multiplied by on the way out
+    this._depthScale = 1; // the page's / visitor's own multiplier on rendered scenes (setDepthScale)
+    this._depthScaleAvailable = false; // as last reported by `depthscalechange`
     this._msFire = null; // a ->2D request HELD until the ramp-down lands
     this._msArmedUp = false; // a ->3D request went out; the up-ramp waits for the panel to say 3D
     this._msLastMs = null; // wall clock of the previous advance (null = the ramp has not ticked)
@@ -1551,6 +1563,7 @@ class Inline3D {
        */
       setViewerIndependent: (flag) => {
         win.viewerIndependent = flag === true;
+        this._checkDepthScaleAvailable();
         const layer = win.layer;
         if (!layer || typeof layer.setViewerIndependent !== 'function') return false;
         try {
@@ -1896,6 +1909,52 @@ class Inline3D {
     return { active: this._msTransitionActive(), factor: this._stereoFactor };
   }
 
+  /**
+   * The multiplier on every rendered scene's stereo depth, on top of what the page authored: 1 =
+   * as authored (the default), 0 = flat. See {@link setDepthScale}.
+   */
+  get depthScale() {
+    return this._depthScale;
+  }
+
+  /**
+   * True while {@link depthScale} has something to act on: this browser takes view rigs, the
+   * display is not in a 2D mode, and the page has at least one rendered scene (a model, a splat,
+   * an addScene window). Photos and videos carry their depth in the picture and do not count.
+   */
+  get depthScaleAvailable() {
+    if (!this._running || !hasViewRig() || this._stereoCollapsed) return false;
+    for (const win of this._windows.values()) if (takesDepthScale(win)) return true;
+    return false;
+  }
+
+  /**
+   * Scale the depth of every rendered scene on this wall, now and for scenes added later: each
+   * window's `ipdFactor` and `parallaxFactor` are multiplied by `k` together on the way to the
+   * layer, so the point on the glass stays where it is and the look-around shrinks with the
+   * stereo. The page's own rigs are never written to. Applied from the next frame. Fires
+   * `depthscalechange`. Not remembered: `@displayxr/inline3d/depth-control` does that.
+   */
+  setDepthScale(k) {
+    if (typeof k !== 'number' || !Number.isFinite(k) || k < 0) {
+      throw new RangeError(`[inline3d] setDepthScale() takes a finite number >= 0 (got ${String(k)}).`);
+    }
+    if (k === this._depthScale) return;
+    this._depthScale = k;
+    for (const win of this._windows.values()) if (takesDepthScale(win)) this._pushViewRig(win);
+    this._emitDepthScale();
+  }
+
+  _emitDepthScale() {
+    this._depthScaleAvailable = this.depthScaleAvailable;
+    this._emitDisplay({ type: DEPTH_SCALE_EVENT, scale: this._depthScale, available: this._depthScaleAvailable });
+  }
+
+  /** Tell listeners when `depthScaleAvailable` moved (a scene came or went, 2D <-> 3D, the end). */
+  _checkDepthScaleAvailable() {
+    if (this.depthScaleAvailable !== this._depthScaleAvailable) this._emitDepthScale();
+  }
+
   close() {
     try {
       this.session.end();
@@ -1912,14 +1971,15 @@ class Inline3D {
   /**
    * The rig this window's layer should actually be holding right now: what the page asked for,
    * scaled by the manager's current stereo factor (0 while a 1-view mode is active, 1 in 3D, and
-   * everything between during an eased transition). Null means "say nothing" — leave the browser
+   * everything between during an eased transition) and, for a rendered scene, by `depthScale`. Null means "say nothing" — leave the browser
    * on the `virtualDisplayHeight` shorthand it was built with.
    *
    * Used in BOTH directions (push at a live layer, build a new one), which is the point: a tile
    * that scrolls away and rebuilds while stereo is off must not come back in 3D.
    */
   _effectiveViewRig(win) {
-    if (this._stereoFactor >= 1) {
+    const depth = takesDepthScale(win) ? this._depthScale : 1;
+    if (this._stereoFactor >= 1 && depth === 1) {
       // `stereoSynthRig`: this window never had a rig of its own, so going flat had to SEND one
       // (there is no way to say "the default, but flat" as a scalar). Coming back therefore has
       // to send the un-flat version explicitly too — returning null here would leave the layer
@@ -1933,7 +1993,7 @@ class Inline3D {
     // hold the flattened rig forever. Recorded here rather than in the collapse itself because a
     // window CREATED while the panel is already flat goes down this path on its first activate.
     if (!win.viewRig) win.stereoSynthRig = true;
-    return scaledRig(win.viewRig || defaultDisplayRig(win), this._stereoFactor);
+    return scaledRig(win.viewRig || defaultDisplayRig(win), this._stereoFactor * depth);
   }
 
   /**
@@ -1972,6 +2032,7 @@ class Inline3D {
       }
       this._pushViewRig(win);
     }
+    this._checkDepthScaleAvailable();
   }
 
   /**
@@ -2837,6 +2898,7 @@ class Inline3D {
     } else {
       this._activate(win);
     }
+    this._checkDepthScaleAvailable();
     return win;
   }
 
@@ -2851,6 +2913,7 @@ class Inline3D {
     this._settleFirstWoven(win, false, 'removed');
     this._dropCover(win);
     this._restoreCanvasStyle(win);
+    this._checkDepthScaleAvailable();
   }
 
   /**
@@ -4477,6 +4540,7 @@ class Inline3D {
       this._noteLayerFramed(win, false);
       this._restoreCanvasStyle(win);
     }
+    this._checkDepthScaleAvailable(); // before the windows and listeners go
     markWeaving(-this._windows.size);
     this._windows.clear();
     this._claims.clear();

@@ -39,6 +39,10 @@ Five mistakes a page makes most often (each looks fine in a 2D browser):
 - page chrome over a tile (sticky header, buy card, caption) is fine as ordinary HTML, opaque or
   translucent, as long as it covers part of the tile; no filter/blend on it, frost only a partial region.
 
+Visitors' own 3D depth, opt-in: addDepthControl(wall) from @displayxr/inline3d/depth-control adds a "..." button
+(3D depth, Restore 3D defaults; remembered; only shown in 3D); depthSetting(wall) is the same for your own UI.
+Offer it on viewers and shops; never lower your authored depth instead.
+
 ## Samples (they show the API, not a look to copy)
 - samples/model/, samples/splat/, samples/hello-cube/, samples/camera-rig/, samples/display-modes/
 
@@ -48,5 +52,5 @@ Five mistakes a page makes most often (each looks fine in a 2D browser):
 - docs/content-lifecycle-rules.md — swapping content in a window: release programs, textures, containers (handle.releaseEntity)
 - docs/porting-three-js-apps.md — moving an existing three.js app over
 - docs/authoring-motion-and-effects.md, docs/splat-effects.md — motion, reveals, depth envelopes
-- index.d.ts, three.d.ts, viewer.d.ts, model.d.ts, splat.d.ts — the public API with JSDoc
+- index.d.ts, three.d.ts, viewer.d.ts, depth-control.d.ts, model.d.ts, splat.d.ts — the public API with JSDoc
 - CHANGELOG.md — what changed per release

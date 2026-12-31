@@ -44,7 +44,7 @@ import { EyeCamera, EdgeFeather, DepthCursor, raycastHitTest, displayRig } from 
 import { resolveCursorOption } from './inline3d-cursor-depth.js';
 import { CURSOR_MODEL_RAYS_PER_FRAME } from './inline3d-cursor-perf.js';
 import { SceneViewer } from './inline3d-viewer.js';
-import { robustFrame, meshesOfThreeObject, resolveFraming, fitOptionsOf } from './inline3d-model-frame.js';
+import { robustFrame, meshesOfThreeObject, resolveFraming, fitOptionsOf, attachModelGlass } from './inline3d-model-frame.js';
 // Procedural — built in memory, no asset to serve. Imported eagerly rather than lazily because it
 // is the default lighting path, so deferring it would only add a frame of unlit content.
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -470,6 +470,8 @@ function addModelUnguarded(wall, canvas, src, opts = {}) {
     apply: (k) => stereo.setBase(k),
     tag: '[inline3d/model]',
   });
+  // `glass` / handle.setGlass: the share in front of the glass, and whether it follows the turn.
+  const glass = attachModelGlass(out, { viewer, option: opts.glass, refresh: () => depth.refresh(), tag: '[inline3d/model]' });
 
   // Window first, content when it lands — same reasoning as ./splat: a grid should not appear
   // one tile at a time in download order.
@@ -552,6 +554,7 @@ function addModelUnguarded(wall, canvas, src, opts = {}) {
       const fo = fitOptionsOf(bounds);
       if (fo) viewer.fitTo(bounds.center, bounds.extent, fo);
       else viewer.fitTo(bounds.center, bounds.extent);
+      glass.framed();
       depth.refresh();
     }
     return out;
