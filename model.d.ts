@@ -37,6 +37,12 @@ export interface ModelOptions {
    * the box (one console line) when the triangles cannot be read. Anything else throws at the call.
    */
   framing?: 'robust' | 'area' | 'box';
+  /**
+   * Where the model sits about the glass, with the default `framing`: `front` is the share of its
+   * depth in front (0 to 1, default a third), `follow` whether that share is kept as the model turns
+   * (default true; `false` keeps the front view's position). Live: {@link ModelHandle.setGlass}.
+   */
+  glass?: { front?: number; follow?: boolean };
   /** Degrees/second of turntable once idle (default 8). */
   idleSpin?: number;
   orbit?: boolean;
@@ -268,6 +274,15 @@ export interface ModelHandle {
    * `controls: 'page'` (PlayCanvas) the page's camera rig takes them, ABSOLUTE.
    */
   setStereo(opts: { ipdFactor?: number | null; parallaxFactor?: number | null; ipdScale?: number | null; parallaxScale?: number | null } | null): ModelHandle;
+  /**
+   * Move the glass through the model, eased over 250 ms. Keys merge; `null` = the defaults (a third
+   * in front, following the turn). Size and turn pivot do not change. No effect, with one warning,
+   * where the plane is not read from the surface (`framing: 'area' | 'box'`, your own `frame`,
+   * `controls: 'page'`).
+   */
+  setGlass(glass: { front?: number; follow?: boolean } | null): ModelHandle;
+  /** The placement in force; null until framed, and where `setGlass` has no effect. */
+  readonly glass: { readonly front: number; readonly follow: boolean } | null;
   /** The rig's stereo in force (read back; `setStereo` writes it). Null until the backend has loaded. */
   readonly rig: {
     readonly type: 'display' | 'camera';

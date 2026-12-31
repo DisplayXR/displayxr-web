@@ -218,6 +218,12 @@ every stereo value derived from the camera from the frame being drawn. Scene uni
   use a near-solid `rgba(…, .92)` bar without blur.
 - Hide chrome with `display: none`, not `opacity: 0`. Ask `inline3dOcclusionByDrawOrder()` only to
   drop legacy calls. The checker scrolls the page and reports chrome that passes over a tile.
+- **Let visitors set the 3D depth** (SDK 1.75.0+): on a page with models, splats or `addScene` windows, offer
+  `addDepthControl(wall)` from `@displayxr/inline3d/depth-control` (import-map entry
+  `…/js/inline3d-depth-control.js`): a "..." button with "3D depth" and "Restore 3D defaults", remembered,
+  there only in 3D. For the page's own slider use `depthSetting(wall)` (`value`, `set(0.1…1)`, `reset()`,
+  `on('change')`). Do not hand-write one, and do not lower the authored depth instead. Photos and videos
+  are not scaled. If the pinned SDK is older, leave it out.
 - HUD text and values: HTML beside or over the tile, readable size, not drawn into the 3D scene.
 - Labels that name a point of the model are in-scene (HTML has no depth): `placeSceneLabel(sampleSurface(model), camera, anchor)`
   (SDK 1.61.0+) puts each just in front of the surface under it.

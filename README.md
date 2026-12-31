@@ -250,6 +250,8 @@ js/
   inline3d.js         the SDK: createInline3D() → { addImage, addVideo, addScene }, feature-detect,
                       SBS buffer management, and a lazy create/close lifecycle for many windows
   inline3d-three.js   optional three.js helper (EyeCamera: off-axis projection from the session's eyes)
+  inline3d-depth-control.js  preview: addDepthControl() — a "..." button for the visitor's 3D depth, or
+                      depthSetting() for your own UI (./depth-control)
   inline3d-viewer.js  experimental: SceneViewer — framing, orbit, idle turntable, mono fallback,
                       and the placement readback (getSubjectBounds / getPose / depthOffset)
   inline3d-splat.js   experimental: addSplat() — a Gaussian splat window (PlayCanvas; Spark legacy)
