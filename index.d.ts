@@ -731,6 +731,13 @@ export interface TileHandle {
   rewoven(): Promise<FirstWovenResult>;
 }
 
+/** What `wall.on('depthscalechange')` hands you. */
+export interface DepthScaleChange {
+  type: 'depthscalechange';
+  scale: number;
+  available: boolean;
+}
+
 /** An open inline-3D session you add weaved windows to. Returned by {@link createInline3D}. */
 export interface Inline3D {
   readonly supported: true;
@@ -777,10 +784,13 @@ export interface Inline3D {
   on(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): () => void;
   /** A page element started or stopped being converted to 3D. See {@link LiftChange}. */
   on(type: 'liftchange', cb: (e: LiftChange) => void): () => void;
+  /** `depthScale` changed, or `depthScaleAvailable` did. */
+  on(type: 'depthscalechange', cb: (e: DepthScaleChange) => void): () => void;
   off(type: 'renderingmodechange', cb: (e: RenderingModeChange) => void): void;
   off(type: 'hardwaredisplaystatechange', cb: (e: HardwareDisplayStateChange) => void): void;
   off(type: 'trackingstatechange', cb: (state: XRTrackingState, e: TrackingStateChange) => void): void;
   off(type: 'liftchange', cb: (e: LiftChange) => void): void;
+  off(type: 'depthscalechange', cb: (e: DepthScaleChange) => void): void;
   /** As last REPORTED by `hardwaredisplaystatechange` — never what was last requested. */
   readonly hardwareDisplayState: XRHardwareDisplayMode | null;
   /**
@@ -801,6 +811,23 @@ export interface Inline3D {
    * phases. Read-only and purely informational — the SDK adds no UI of its own for this.
    */
   readonly modeSwitch: { active: boolean; factor: number };
+  /**
+   * The multiplier on the stereo depth of every scene the page renders (models, splats, `addScene`
+   * windows), on top of what the page authored. 1 = as authored (the default).
+   */
+  readonly depthScale: number;
+  /**
+   * True while {@link Inline3D.depthScale} has something to act on: view rigs are supported, the
+   * display is not in a 2D mode and the page has a rendered scene. Photos and videos do not count.
+   */
+  readonly depthScaleAvailable: boolean;
+  /**
+   * Scale every rendered scene's `ipdFactor` and `parallaxFactor` together, now and for scenes added
+   * later: 1 as authored, below 1 shallower, 0 flat. What sits on the glass stays there, and your own
+   * rigs are not written to. From the next frame. Throws unless `scale` is a finite number >= 0. Not remembered:
+   * `@displayxr/inline3d/depth-control` has the ready-made button and the memory.
+   */
+  setDepthScale(scale: number): void;
 
   /**
    * What this build can lift into the floating native viewer, or `null` on a browser with no

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { SparkRenderer, SplatMesh } from '@sparkjsdev/spark';
 import { createInline3D } from '@displayxr/inline3d';
 import { addModel } from '@displayxr/inline3d/model';
+import { addDepthControl } from '@displayxr/inline3d/depth-control';
 import { addSplat, measureSplatBounds } from '@displayxr/inline3d/splat';
 
 // Khronos DamagedHelmet (glTF-Sample-Assets, pinned commit; credit on the page and in
@@ -22,6 +23,8 @@ const DECODER_PATH = { draco: new URL('../../vendor/draco/', import.meta.url).pa
 
 const wall = await createInline3D({ lazy: false });
 const woven = wall.supported;
+// The visitor's 3D depth for all three tiles: a "..." button in the corner, there only in 3D.
+addDepthControl(wall);
 // Which engine renders the page. Unset is the SDK default (PlayCanvas, from 1.12) for every tile.
 // `?engine=three` (or `?engine=spark`) is the three.js twin: tiles A and C on the 1.11 three
 // renderer, tile B as a three scene with a Spark splat in it.

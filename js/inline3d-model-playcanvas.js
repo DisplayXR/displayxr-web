@@ -40,7 +40,7 @@
 import { PlayCanvasSplatViewer, pageRigTRS, pageViewAxis, pageViewRig } from './inline3d-splat-playcanvas.js';
 import { resolveControls, normalizeCameraPose, now, MAX_DT_S, declareViewRig, attachModelStereo, attachComfortDepth, resolveDepthOption, framedSubjectBounds } from './inline3d-splat-shared.js';
 import { displayRig } from './inline3d-three.js';
-import { robustFrame, meshesOfPlayCanvasEntity, resolveFraming, fitOptionsOf } from './inline3d-model-frame.js';
+import { robustFrame, meshesOfPlayCanvasEntity, resolveFraming, fitOptionsOf, attachModelGlass } from './inline3d-model-frame.js';
 import { resolveDiag, DiagRecorder, startDiagLoop, registerDiag, watchContent } from './inline3d-splat-diag.js';
 import {
   NEUTRAL_STUDIO,
@@ -580,6 +580,8 @@ export function attachPlayCanvasModel(out, wall, canvas, src, opts, pending = []
     apply: (k) => stereo.setBase(k),
     tag: TAG,
   });
+  // `glass` / handle.setGlass: the share in front of the glass, and whether it follows the turn.
+  const glass = attachModelGlass(out, { viewer, option: opts.glass, refresh: () => depth.refresh(), tag: TAG });
   if (pageMode) depth.ignore("controls:'page' (the page's camera rig)");
 
   const onFrame = diag
@@ -743,6 +745,7 @@ export function attachPlayCanvasModel(out, wall, canvas, src, opts, pending = []
       const fo = fitOptionsOf(bounds);
       if (fo) viewer.fitTo(bounds.center, bounds.extent, fo);
       else viewer.fitTo(bounds.center, bounds.extent);
+      glass.framed();
       depth.refresh();
     }
     return out;

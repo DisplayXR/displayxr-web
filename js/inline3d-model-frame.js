@@ -319,7 +319,48 @@ export class GlassFollower {
     this._z = new Float32Array(k);
     this._yaw = NaN;
     this._pitch = NaN;
-    this._depth = 0;
+    this._range = [0, 0];
+    this._rest = null; // the range at yaw 0, pitch 0, read once if asked for
+    // The placement in force (set()): the share in front, and how much of the turn is followed.
+    this._front = GLASS_FRONT;
+    this._follow = 1;
+    this._ease = null;
+  }
+
+  /**
+   * Another share in front (0..1) and / or whether the plane follows the turn (`false`: it stays
+   * where the front view puts it). `ms` glides there; 0 is at once.
+   */
+  set({ front = GLASS_FRONT, follow = true } = {}, ms = 0) {
+    this._advance();
+    const to = { front, follow: follow ? 1 : 0 };
+    if (ms > 0) this._ease = { from: { front: this._front, follow: this._follow }, to, t0: performance.now(), ms };
+    else {
+      this._ease = null;
+      this._front = to.front;
+      this._follow = to.follow;
+    }
+  }
+
+  _advance() {
+    const e = this._ease;
+    if (!e) return;
+    const t = Math.min(1, Math.max(0, (performance.now() - e.t0) / e.ms));
+    if (t >= 1) {
+      this._front = e.to.front;
+      this._follow = e.to.follow;
+      this._ease = null;
+      return;
+    }
+    const s = t * t * (3 - 2 * t);
+    this._front = e.from.front + (e.to.front - e.from.front) * s;
+    this._follow = e.from.follow + (e.to.follow - e.from.follow) * s;
+  }
+
+  /** The depth on the glass at yaw 0, pitch 0 for a share `front`: where a plane that does not follow sits. */
+  restDepth(front = this._front) {
+    if (!this._rest) this._rest = this._read(0, 0);
+    return this._rest[1] - front * (this._rest[1] - this._rest[0]);
   }
 
   /**
@@ -327,20 +368,107 @@ export class GlassFollower {
    * viewers' R = Rz(roll) · Rx(pitch) · Ry(yaw), degrees. Read again only when the angles change.
    */
   depthAt(yaw, pitch) {
-    if (yaw === this._yaw && pitch === this._pitch) return this._depth;
-    this._yaw = yaw;
-    this._pitch = pitch;
+    this._advance();
+    if (this._follow === 0) return this.restDepth();
+    if (yaw !== this._yaw || pitch !== this._pitch) {
+      this._yaw = yaw;
+      this._pitch = pitch;
+      this._range = this._read(yaw, pitch);
+    }
+    const [lo, hi] = this._range;
+    const depth = hi - this._front * (hi - lo);
+    if (this._follow === 1) return depth;
+    const rest = this.restDepth();
+    return rest + (depth - rest) * this._follow;
+  }
+
+  /** The subject's [back, front] depth at an orientation (the trimmed range of the points). */
+  _read(yaw, pitch) {
     const { _p: P, _z: z, n } = this;
-    if (!n) return this._depth;
+    if (!n) return [0, 0];
     const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
     // R's third row: the display's +z (toward the viewer) in the model's axes.
     const dx = f32(-Math.cos(p) * Math.sin(y)), dy = f32(Math.sin(p)), dz = f32(Math.cos(p) * Math.cos(y));
     for (let i = 0; i < n; i++) z[i] = f32(f32(P[3 * i] * dx) + f32(P[3 * i + 1] * dy)) + f32(P[3 * i + 2] * dz);
     const lo = selectKth(z, n, percentileIndex(n, GLASS_TRIM));
     const hi = selectKth(z, n, percentileIndex(n, 1 - GLASS_TRIM));
-    this._depth = hi - GLASS_FRONT * (hi - lo);
-    return this._depth;
+    return [lo, hi];
   }
+}
+
+/** How long `handle.setGlass()` takes to move the plane. */
+export const GLASS_EASE_MS = 250;
+
+/**
+ * addModel's `glass` option / `handle.setGlass()` argument, validated and merged onto `current`
+ * (throws at the call). `null` = the defaults: a third in front, following the turn.
+ */
+export function resolveGlass(o, current, tag = '@displayxr/inline3d/model') {
+  const base = current || { front: GLASS_FRONT, follow: true };
+  if (o === undefined) return base;
+  if (o === null) return { front: GLASS_FRONT, follow: true };
+  if (typeof o !== 'object' || Array.isArray(o)) throw new TypeError(`${tag}: glass takes { front, follow } or null.`);
+  const unknown = Object.keys(o).filter((k) => k !== 'front' && k !== 'follow');
+  if (unknown.length) throw new Error(`${tag}: glass — unknown option(s) ${unknown.join(', ')}.`);
+  const out = { ...base };
+  if (o.front !== undefined) {
+    if (typeof o.front !== 'number' || !(o.front >= 0 && o.front <= 1)) {
+      throw new RangeError(`${tag}: glass.front is the share of the model's depth in front of the glass, 0 to 1 (got ${String(o.front)}).`);
+    }
+    out.front = o.front;
+  }
+  if (o.follow !== undefined) {
+    if (typeof o.follow !== 'boolean') throw new TypeError(`${tag}: glass.follow must be true or false (got ${String(o.follow)}).`);
+    out.follow = o.follow;
+  }
+  return out;
+}
+
+/**
+ * `handle.setGlass()` and `handle.glass`, shared by both engines. `framed()` runs once the model is
+ * framed; until then a call is kept. A subject whose plane is not read from its surface
+ * (`framing: 'area' | 'box'`, a `frame:` of the page's own, `controls: 'page'`) has nothing to
+ * move: `handle.glass` stays null, with one warning if the page asked.
+ */
+export function attachModelGlass(out, { viewer, option, refresh = () => {}, tag = '[inline3d/model]' }) {
+  let want = option === undefined ? null : resolveGlass(option);
+  let base = null; // the frame as loaded
+  let warned = false;
+  const apply = (ms) => {
+    const g = viewer._glass;
+    if (!g || !base) return;
+    const rest = g.restDepth(want.front);
+    const plane = base.center[2] + rest;
+    const from = out.frame.screenPlaneZ;
+    g.set(want, ms);
+    // The `depth` option measures the subject relative to the glass: move its range along.
+    if (viewer._framedDepth) viewer._framedDepth = viewer._framedDepth.map((z) => z + from - plane);
+    out.frame = want.front === GLASS_FRONT ? base : { ...base, screenPlaneZ: plane };
+    refresh();
+  };
+  const check = () => {
+    if (!base || viewer._glass || !want || warned) return;
+    warned = true;
+    console.warn(`${tag} glass has no effect here: the plane is not read from the model's surface (framing 'area' or 'box', a frame of your own, or controls:'page').`);
+  };
+  Object.defineProperty(out, 'glass', {
+    get: () => (base && viewer._glass ? Object.freeze(resolveGlass(undefined, want)) : null),
+    enumerable: true,
+    configurable: true,
+  });
+  out.setGlass = (o) => {
+    want = resolveGlass(o === undefined ? {} : o, want);
+    apply(GLASS_EASE_MS);
+    check();
+    return out;
+  };
+  return {
+    framed() {
+      base = out.frame;
+      if (want) apply(0);
+      check();
+    },
+  };
 }
 
 /**

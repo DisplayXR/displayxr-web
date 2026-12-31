@@ -7,6 +7,27 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+### Added — `./depth-control` (preview): let visitors set the 3D depth
+
+- `addDepthControl(wall)` adds a "..." button with "3D depth" and "Restore 3D defaults". One value for
+  every model, splat and `addScene` window on the page, on top of the depth you authored, remembered for
+  your site. It shows only while such a scene is on the page in 3D. Position, range, texts and colours
+  can be changed.
+- `depthSetting(wall)` is the same without our UI: `value`, `set()`, `reset()`, `on('change')`.
+- Photos and videos are not scaled: their depth is in the picture.
+
+### Added — core: `wall.setDepthScale(k)`
+
+- Multiplies every rendered scene's `ipdFactor` and `parallaxFactor` together on the way to the display;
+  your own rigs are not written to. `wall.depthScale`, `wall.depthScaleAvailable` and the
+  `depthscalechange` event read it. 1 is the default and changes nothing.
+
+### Added — `/model` (preview): `glass: { front, follow }` and `handle.setGlass()`
+
+- `front` is the share of the model's depth in front of the glass (default a third); `follow: false`
+  keeps the front view's position instead of keeping that share as the model turns. The defaults are
+  unchanged.
+
 ### Changed — `./splat` (PlayCanvas engine): `autoQuality`
 
 - A fast device that was busy while the page loaded is back at the full resolution about 20 s sooner, and a

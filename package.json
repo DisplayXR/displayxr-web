@@ -23,6 +23,10 @@
       "types": "./depth.d.ts",
       "import": "./js/inline3d-depth-budget.js"
     },
+    "./depth-control": {
+      "types": "./depth-control.d.ts",
+      "import": "./js/inline3d-depth-control.js"
+    },
     "./viewer": {
       "types": "./viewer.d.ts",
       "import": "./js/inline3d-viewer.js"
@@ -96,6 +100,7 @@
     "js/inline3d-frame-clock.js",
     "js/inline3d-depth-budget.js",
     "js/inline3d-depth-prims.js",
+    "js/inline3d-depth-control.js",
     "js/inline3d-rig-hint.js",
     "js/inline3d-mode-switch.js",
     "js/inline3d-buffer-limit.js",
@@ -157,6 +162,7 @@
     "index.d.ts",
     "three.d.ts",
     "depth.d.ts",
+    "depth-control.d.ts",
     "cursor-depth.d.ts",
     "viewer.d.ts",
     "hands.d.ts",

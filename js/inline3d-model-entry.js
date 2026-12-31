@@ -22,7 +22,7 @@
 // neither, `ready` rejects naming both. An explicit `engine` never falls back.
 
 import { guardedAttach, validateSetStereo, resolveDepthOption } from './inline3d-splat-shared.js';
-import { resolveFraming } from './inline3d-model-frame.js';
+import { resolveFraming, resolveGlass } from './inline3d-model-frame.js';
 /** The engines `addModel` renders with; the first is the default. */
 export const MODEL_ENGINES = Object.freeze(['playcanvas', 'three']);
 
@@ -74,6 +74,7 @@ export function validateModelCall(canvas, src, opts, route) {
   }
   resolveDepthOption(opts.depth, '@displayxr/inline3d/model');
   resolveFraming(opts.framing);
+  resolveGlass(opts.glass);
   if (route.engine === 'three' && route.explicit) {
     const bad = PLAYCANVAS_ONLY.filter((k) => opts[k] !== undefined && !(k === 'controls' && opts[k] === 'viewer'));
     if (bad.length) {
@@ -150,6 +151,12 @@ function addModelUnguarded(wall, canvas, src, opts = {}) {
       pending.push(['setStereo', [o]]);
       return out;
     },
+    setGlass(o) {
+      resolveGlass(o === undefined ? {} : o);
+      pending.push(['setGlass', [o]]);
+      return out;
+    },
+    glass: null,
     rig: null,
     // The `depth` option's comfort factor in force (1 until measured, and always without it).
     depthFactor: 1,
@@ -250,10 +257,11 @@ async function attachThree(out, wall, canvas, src, opts, pending, mod) {
   }
   out.backend = 'three';
   out.engine = null;
-  for (const k of ['rig', 'viewRig', 'depthFactor']) {
+  for (const k of ['rig', 'viewRig', 'depthFactor', 'glass']) {
     Object.defineProperty(out, k, { get: () => inner[k], enumerable: true, configurable: true });
   }
   out.setStereo = (o) => (inner.setStereo(o), out);
+  out.setGlass = (o) => (inner.setGlass(o), out);
   out.setPose = inner.setPose;
   out.resetPose = inner.resetPose;
   out.remove = inner.remove;
