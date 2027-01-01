@@ -7,6 +7,8 @@ which tier they touch, because that is what tells you whether an upgrade can mov
 
 ## Unreleased
 
+## 1.75.0 — 2026-12-31
+
 ### Added — `./depth-control` (preview): let visitors set the 3D depth
 
 - `addDepthControl(wall)` adds a "..." button with "3D depth" and "Restore 3D defaults". One value for
