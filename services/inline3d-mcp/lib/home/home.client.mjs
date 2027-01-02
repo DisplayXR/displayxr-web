@@ -111,9 +111,8 @@ function start() {
     post: (m) => host.postMessage(m, '*'), // the host's origin is not known here; nothing sent is private
     onContext: (c) => { context = c; layout(); },
   });
-  let online = false;
   const connected = framed ? bridge.connect() : Promise.reject(new Error('no host'));
-  connected.then(() => { online = true; }, () => {});
+  connected.catch(() => {}); // handled where it is used
   window.addEventListener('message', (e) => { if (framed && e.source === host) bridge.receive(e.data); });
   window.addEventListener('resize', layout);
 
@@ -168,11 +167,12 @@ function start() {
       else say(card, 'If the prompt is not in a new chat, paste it there:', prompt);
       return;
     }
-    // Links open through the host. Without one (the page opened on its own) they are plain links.
+    // In a frame, links open through the host: the sandbox may block them otherwise. On its own, the
+    // page has plain links.
     const link = e.target.closest('a[href]');
-    if (!link || !online) return;
+    if (!link || !framed) return;
     e.preventDefault();
-    try { await bridge.request('ui/open-link', { url: link.href }); } catch {
+    try { await connected; await bridge.request('ui/open-link', { url: link.href }); } catch {
       say(link.closest('.card, .more, header'), 'If the page did not open, copy this link into your browser:', link.href);
     }
   });
