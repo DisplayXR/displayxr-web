@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{TITLE}}</title>
+<style>
+{{STYLE}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Make a web page in 3D</h1>
+    <p>The pages are ordinary web pages everywhere, and show in 3D on a spatial display with <a href="{{BROWSER_URL}}" target="_blank" rel="noopener noreferrer">DisplayXR Browser</a>.</p>
+  </header>
+  <section aria-labelledby="templates">
+    <h2 id="templates">Start from a template</h2>
+    <ul class="grid">
+{{TEMPLATES}}
+    </ul>
+  </section>
+  <section aria-labelledby="examples">
+    <h2 id="examples">Examples</h2>
+    <ul class="grid">
+{{EXAMPLES}}
+    </ul>
+    <p class="more"><a href="{{SAMPLES_URL}}" target="_blank" rel="noopener noreferrer">More examples and credits</a></p>
+  </section>
+</main>
+<p id="status" role="status"></p>
+<script type="module">
+{{SCRIPT}}
+</script>
+</body>
+</html>

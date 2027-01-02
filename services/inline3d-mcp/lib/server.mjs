@@ -7,6 +7,7 @@
 //   check_files          the checker on page files passed inline         (GPU worker)
 //   check_url            the checker on a public page URL                (GPU worker)
 //   get_check_result     collect a check that was still running          (GPU worker)
+//   open_home            the page behind ChatGPT's sidebar entry          (no GPU, lib/home.mjs)
 //
 // guide and scaffold calls warm the GPU worker in the background, because a check usually follows
 // within minutes: that hides most of the worker's ~1 minute cold start. A check that is still
@@ -19,6 +20,7 @@ import * as z from 'zod';
 import { formatHuman } from '../node_modules/@displayxr/inline3d-tools/lib/check/run.mjs';
 import { assetCheck, formatAssetReport } from '../node_modules/@displayxr/inline3d-tools/lib/assets/asset-check.mjs';
 import { scaffold } from '../node_modules/@displayxr/inline3d-tools/lib/scaffold.mjs';
+import { registerHome } from './home.mjs';
 import { parsePublicUrl, assertResolvesPublic, guardedGet, GuardError } from './url-guard.mjs';
 
 export const TOOLS_VERSION = '0.1.14';
@@ -320,6 +322,8 @@ export function createServer({ runpod, limits, clientIp = 'unknown', log = () =>
       return fail(`get_check_result: ${e.message}`);
     }
   });
+
+  registerHome(server);
 
   return server;
 }

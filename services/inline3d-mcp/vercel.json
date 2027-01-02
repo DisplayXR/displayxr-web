@@ -8,7 +8,8 @@
   ],
   "functions": {
     "api/mcp.mjs": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "lib/home/**"
     }
   },
   "headers": [

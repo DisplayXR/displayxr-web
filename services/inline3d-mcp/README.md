@@ -14,13 +14,14 @@ page checker.
 | `check_files` | the page checker on the page's own files, passed inline | GPU worker |
 | `check_url` | the page checker on a public page URL | GPU worker |
 | `get_check_result` | collect a check that outlived the call | GPU worker |
+| `open_home` | the home page behind ChatGPT's sidebar entry ([below](#home-page-chatgpts-sidebar)) | Vercel |
 
 Pages made with the connector carry one invisible line in `<head>`, so they can be told apart later:
 `<meta name="generator" content="DisplayXR connector (inline3d-tools X.Y.Z)">`. `scaffold_page` puts
 it in, the guide asks for it in every page, and `check_files` adds a note when it is missing. It holds
 no user or page data, and the author may remove it.
 
-`get_authoring_guide`, `scaffold_page` and `get_check_result` are read-only. The three check tools set
+`get_authoring_guide`, `scaffold_page`, `get_check_result` and `open_home` are read-only. The three check tools set
 `readOnlyHint: false` and `idempotentHint: false`: each call starts a new check whose report is kept
 for later retrieval (OpenAI directory review, 2026-12-04). No tool is destructive (`destructiveHint: false`);
 `openWorldHint` is explicit on every tool.
@@ -38,7 +39,9 @@ and the report is kept only 30 minutes. Binary assets must be at public URLs.
 
 ```
 api/mcp.mjs          Vercel function: stateless streamable HTTP, JSON responses
-lib/server.mjs       the six tools
+lib/server.mjs       the six model-facing tools
+lib/home.mjs         the home page: its tool, UI resource, templates and examples
+lib/home/            the page itself (html, css, script, pictures), inlined into one document
 lib/budget.mjs       spend estimate, daily/monthly cap, alert, per-IP limits
 lib/store.mjs        counters (Neon Postgres in production, memory in tests)
 lib/runpod.mjs       RunPod queue-endpoint client
@@ -52,6 +55,29 @@ worker/              the GPU worker image (RunPod serverless, queue type)
 public/index.html    the landing page at https://mcp.displayxr.org/
 test/                unit tests (npm test) and test/live.mjs (against a deployment)
 ```
+
+## Home page (ChatGPT's sidebar)
+
+`open_home` opens a full-screen page from ChatGPT's sidebar: templates whose button opens a new chat
+with a ready prompt, and examples that open in a browser tab. It is an
+[MCP App](https://github.com/modelcontextprotocol/ext-apps) with OpenAI's
+[global entrypoint](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#global-entrypoint).
+
+- **Other clients:** the tool is app-only (`visibility: ["app"]`), so hosts that know MCP Apps do not
+  offer it to the model. Clients that ignore that field list one more read-only tool, which answers
+  with the same templates and links as text. No other tool has UI metadata.
+- **The prompt:** where the host advertises `experimental["openai/message"]`, the button opens an
+  editable draft in a new chat (`target: "new"`, `send: false`). Otherwise it sends a standard
+  `ui/message`. If that fails, the card shows the prompt with a copy button. A refused draft is never
+  retried as a plain message, which would be sent at once.
+- **Self-contained:** styles, script and pictures are inlined and the CSP declares no domain. No
+  nested frames, no browser permissions, no added dependency.
+- **Changing it:** `TEMPLATES` and `EXAMPLES` are in `lib/home.mjs`. A template needs an SDK call that
+  the authoring guide covers, and its prompt must make sense sent as it is. An example must be linked
+  from the public samples page (`index.html` at the repo root) and needs a 640x400
+  `lib/home/img/<id>.webp`. The tests check all of this.
+- **Cache:** hosts cache the page by its URI (`HOME_URI`). Give it a new version for a breaking change,
+  and keep serving the old URI until the directory's review of the new tool definition is done.
 
 ## Cold starts and the warm-up
 
