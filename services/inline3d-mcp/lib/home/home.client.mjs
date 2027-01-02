@@ -6,8 +6,12 @@ const PROTOCOL_VERSION = '2026-01-26';
 const MESSAGE = 'openai/message';
 const RECTS = 'openai/occludingRects';
 
+// The host may put a question to the person before it does one of these ("You'll lose this unsent
+// draft", "Open external link?"), and answers only after that.
+const ASKS_PERSON = new Set(['ui/message', 'ui/open-link']);
+
 // `post` sends one JSON-RPC message to the host; give its answers to `receive`.
-export function createBridge({ post, onContext = () => {}, timeoutMs = 10000 }) {
+export function createBridge({ post, onContext = () => {}, timeoutMs = 10000, personMs = 120000 }) {
   const pending = new Map();
   let nextId = 1;
   let context = {};
@@ -17,7 +21,7 @@ export function createBridge({ post, onContext = () => {}, timeoutMs = 10000 }) 
   function request(method, params) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method}: no answer`)); }, timeoutMs);
+      const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method}: no answer`)); }, ASKS_PERSON.has(method) ? personMs : timeoutMs);
       pending.set(id, (m) => {
         clearTimeout(timer);
         if (m.error || m.result?.isError) reject(new Error(m.error?.message || `${method}: refused`));
@@ -161,7 +165,7 @@ function start() {
       const card = button.closest('.card');
       if (how === 'draft') say(card, 'The prompt is in a new chat. Edit it if you like, then send it.');
       else if (how === 'sent') say(card, 'The prompt was sent to the chat.');
-      else say(card, 'If no chat opened, paste this prompt into a new chat:', prompt);
+      else say(card, 'If the prompt is not in a new chat, paste it there:', prompt);
       return;
     }
     // Links open through the host. Without one (the page opened on its own) they are plain links.

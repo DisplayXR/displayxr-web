@@ -107,6 +107,7 @@ function fakeHost(hostCapabilities, reply = () => ({ result: {} }), hostContext 
   const contexts = [];
   const bridge = createBridge({
     timeoutMs: 20,
+    personMs: 60,
     onContext: (c) => contexts.push(c),
     post: (m) => {
       sent.push(m);
@@ -148,6 +149,19 @@ test('a refused, failed or unanswered message leaves the prompt to copy, and is 
       assert.equal(h.messages().length, 1, name);
     }
   }
+});
+
+test('the host may ask the person first: an answer after the normal limit still counts', async () => {
+  let bridge;
+  const late = { 'ui/initialize': 0, 'ui/message': 50, 'ui/open-link': 50, 'tools/list': 50 };
+  bridge = createBridge({
+    timeoutMs: 20,
+    personMs: 1000,
+    post: (m) => { if (m.id) setTimeout(() => bridge.receive({ jsonrpc: '2.0', id: m.id, result: { hostCapabilities: { experimental: { 'openai/message': {} } } } }), late[m.method]); },
+  });
+  assert.equal(await startPrompt(bridge, bridge.connect(), 'Hi'), 'draft');
+  await bridge.request('ui/open-link', { url: 'https://displayxr.org/browser' });
+  await assert.rejects(bridge.request('tools/list', {}), /no answer/);
 });
 
 test('no host at all: the prompt is there to copy', async () => {
